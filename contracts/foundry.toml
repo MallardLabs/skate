@@ -1,0 +1,26 @@
+[profile.default]
+src = "src"
+out = "out"
+libs = ["lib"]
+script = "script"
+test = "test"
+# Match Morpho's production build settings (Morpho Blue, AdaptiveCurveIrm, Bundler3 all ship via-IR at 999999 runs).
+via_ir = true
+optimizer = true
+optimizer_runs = 999999
+bytecode_hash = "none"
+# Bundler3 uses transient storage (EIP-1153), so the target chain must support Cancun opcodes.
+evm_version = "cancun"
+ignored_error_codes = ["transient-storage", "code-size"]
+fs_permissions = [{ access = "read", path = "./out" }, { access = "read-write", path = "./deployments" }]
+remappings = [
+  "forge-std/=lib/forge-std/src/",
+  "@openzeppelin/contracts/=lib/bundler3/lib/openzeppelin-contracts/contracts/",
+  "solmate/=lib/morpho-blue-irm/lib/solmate/",
+]
+
+[rpc_endpoints]
+robinhood_testnet = "${RH_TESTNET_RPC_URL}"
+
+[fmt]
+wrap_comments = true

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Skate: leverage without the funding bill</title>
+    <meta name="description" content="Leveraged longs on Robinhood Chain by looping Morpho Blue in one transaction. Usually far cheaper than perpetual funding." />
+    <meta name="theme-color" content="#edf3f7" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#08141f" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <script>
+      (function () {
+        try {
+          var m = localStorage.getItem("skate.theme");
+          var dark = m === "dark" || (m !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.dataset.theme = dark ? "dark" : "light";
+        } catch (e) {
+          document.documentElement.dataset.theme = "light";
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

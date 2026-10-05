@@ -1,0 +1,79 @@
+# Skate
+
+Leveraged longs on Robinhood Chain by looping Morpho Blue lending markets, in **one transaction**, usually for much less than perp funding.
+
+Skate is a "Multiply" app in the mould of Euler / Kamino / Jupiter / Gearbox Multiply, built to sit on top of the USDG lending markets Mezo plans to launch on Robinhood Chain (cbBTC, NVDA, MSTR, …). It compares what your leverage costs on Skate against live funding on Hyperliquid, Lighter, Arcus, Binance and Bitget.
+
+> **v1 prototype, testnet only.** Mezo on Robinhood isn't live yet, so Skate runs against its own deployment of the audited Morpho stack on Robinhood Chain Testnet, with mock tokens, keeper-fed mock Chainlink feeds that mirror the real mainnet feeds, and an oracle-priced swap venue.
+
+## How leverage works
+
+```
+Bundler3.multicall([
+  pull equity into GeneralAdapter1
+  morphoSupplyCollateral(equity + extra, onBehalf: you, callback: [
+      morphoBorrow(USDG → swapper)              // Morpho already credited the full collateral
+      swapper.swapExactBalance(USDG → collateral → adapter)
+  ])                                            // Morpho pulls the collateral after the callback
+  morphoSupplyCollateral(surplus)               // skipRevert: re-supply any swap surplus
+  sweep leftovers to you
+])
+```
+
+No loop rounds and no flash loan: Morpho credits collateral before running the callback, so one supply + one borrow + one swap reaches the target leverage. Closing is the mirror image through the `onMorphoRepay` callback. First-time users sign a `setAuthorizationWithSig` message that rides in the same bundle.
+
+**Cost model.** A loop pays interest only on the borrowed `(L−1)×equity`; a perp pays funding on the full `L×equity`. The loop is cheaper whenever `funding > borrow × (L−1)/L` — e.g. 6.5% borrow at 3x beats anything above 4.3% funding.
+
+## What's audited vs new
+
+| Component | Source | Status |
+|---|---|---|
+| Morpho Blue | `morpho-org/morpho-blue` v1.0.0 | audited, unmodified |
+| AdaptiveCurveIrm | `morpho-org/morpho-blue-irm` v1.0.0 | audited, unmodified |
+| MorphoChainlinkOracleV2 (+Factory) | `morpho-org/morpho-blue-oracles` v2.0.0 | audited, unmodified |
+| Bundler3 + GeneralAdapter1 | `morpho-org/bundler3` (src unchanged since Spearbit/OZ audits) | audited, unmodified |
+| `SkateMockToken`, `SkateMockFeed`, `SkateOracleSwapper` | `contracts/src/mocks` | **testnet-only mocks** |
+
+Skate itself adds no on-chain logic: the bundles are built client-side by `@skate/sdk`.
+
+## Repo layout
+
+```
+contracts/        Foundry: deploy script, mocks, end-to-end tests against the real Morpho stack
+packages/sdk/     @skate/sdk: deployments, Morpho math, leverage planning, Bundler3 encoding, perp cost comparison
+apps/worker/      Cloudflare Worker: GET /v1/funding (5 venues) + cron keeper mirroring mainnet Chainlink → testnet feeds
+apps/web/         Vite + React + TanStack Router/Query + wagmi
+docs/             perp-funding-apis.md, robinhood-chain.md
+```
+
+## Run it locally
+
+```bash
+pnpm install
+(cd contracts && ./install-deps.sh && forge test)
+
+# Local chain with Skate deployed
+anvil --block-time 1 &
+(cd contracts && forge script script/DeploySkate.s.sol --rpc-url http://127.0.0.1:8545 --broadcast \
+  --private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80)
+pnpm --filter @skate/sdk sync-deployments
+pnpm --filter @skate/sdk test          # unit + anvil end-to-end
+
+pnpm --filter @skate/worker dev        # funding API on :8787
+VITE_ENABLE_ANVIL=1 pnpm dev           # web on :5173
+```
+
+## Deploy to Robinhood Chain Testnet
+
+```bash
+cd contracts
+source .env    # DEPLOYER_PK, RH_TESTNET_RPC_URL (gitignored)
+forge script script/DeploySkate.s.sol --rpc-url $RH_TESTNET_RPC_URL --broadcast --private-key $DEPLOYER_PK
+pnpm --filter @skate/sdk sync-deployments
+```
+
+Then set the worker's `FEED_*` vars to the new mock feed addresses and its `KEEPER_PK` secret to the deployer key so prices track mainnet.
+
+## Path to mainnet
+
+When Mezo's markets go live, the swap step changes from the testnet swapper to Uniswap (UniversalRouter, paying from contract balance) on the deep USDG pools (NVDA/USDG ~$3M, MSTR/USDG ~$1–2M, cbBTC/USDG ~$0.7M), and the deployment config points at Morpho's official Robinhood addresses (see `docs/robinhood-chain.md`). Stock tokens' ERC-8056 `uiMultiplier` is already reflected in the Chainlink stock feeds.

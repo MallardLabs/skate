@@ -1,0 +1,81 @@
+# Perp funding-rate APIs
+
+Verified with live calls on 2026-10-05. All five venues list BTC, NVDA and MSTR perps, allow unauthenticated reads, and return `Access-Control-Allow-Origin: *`. Sign convention everywhere: **positive = longs pay shorts** (a cost to a leveraged long).
+
+Overlap with Robinhood Chain stock tokens: TSLA, GOOGL, COIN, HOOD are on all five. SPY is on Binance, Bitget, Lighter, Arcus (Hyperliquid only has `xyz:SP500`).
+
+## Annualizing
+
+| Venue | Rate unit | Current-rate APR | Average over a window |
+|---|---|---|---|
+| Hyperliquid | decimal per 1h | `funding × 8760` | mean(hourly rows) × 8760 |
+| Lighter | `/funding-rates`: 8h-normalized decimal. `/fundings` history: **percent** per 1h | `rate × 3 × 365` | mean(±rate / 100) × 8760 |
+| Arcus | decimal per 1h | `fundingRate × 8760` | mean × 8760 |
+| Binance | decimal per settlement (usually 8h, can change) | `rate × 24/intervalHours × 365` | sum(rates in window) × 365 / days |
+| Bitget | decimal per settlement (8h) | `rate × 24/interval × 365` | sum(rates) × 365 / days |
+
+Use **time-weighted sums** (total funding paid over the window × 365 / days) for averages: weekend/off-hours behaviour differs per venue, so per-row means across venues with different intervals are not comparable.
+
+## Hyperliquid
+
+- `POST https://api.hyperliquid.xyz/info`, `Content-Type: application/json`. 1200 weight/min/IP (`metaAndAssetCtxs` = 20, `fundingHistory` = 20 + per-20-rows).
+- Main dex: BTC as `"BTC"`. Equity perps live on HIP-3 builder dexes, named `"<dex>:<TICKER>"`. Use **`xyz`** (trade.xyz): `xyz:NVDA`, `xyz:MSTR`, `xyz:TSLA`, `xyz:GOOGL`, `xyz:COIN`, `xyz:HOOD`, `xyz:SP500`. List dexes with `{"type":"perpDexs"}`.
+- Current: `{"type":"metaAndAssetCtxs","dex":"xyz"}` (omit `dex` for main) → `[meta, assetCtxs]`, zip `meta.universe[i].name` with `assetCtxs[i].funding`. Also `oraclePx`, `markPx`, `premium`.
+- History: `{"type":"fundingHistory","coin":"xyz:NVDA","startTime":ms,"endTime":ms}` → `[{coin,fundingRate,premium,time}]`. **Max 500 rows per call**, page with `startTime = last.time + 1`.
+- Baselines: main dex 0.01%/8h (≈10.95% APR). xyz applies a 0.5 multiplier (floor ≈5.5% APR).
+
+## Lighter
+
+- Base `https://mainnet.zklighter.elliot.ai`. 60 req/min for standard users.
+- Market ids (`GET /api/v1/orderBooks`): BTC=1, NVDA=110, MSTR=122, TSLA=112, GOOGL=116, COIN=109, HOOD=108, SPY=128. (Id 42 `SPX` is likely the SPX6900 memecoin, not the S&P.)
+- Current: `GET /api/v1/funding-rates` → all markets across `exchange` ∈ {binance, bybit, hyperliquid, lighter}: `{"market_id":110,"exchange":"lighter","symbol":"NVDA","rate":3.2e-05}`. `rate` is the **8h-equivalent decimal**.
+- History: `GET /api/v1/fundings?market_id=110&resolution=1h&start_timestamp=<sec>&end_timestamp=<sec>&count_back=1000` → `{"timestamp":sec,"value":"0.00094044","rate":"0.0004","direction":"long"}`. `rate` is **percent per hour**; `direction` `long` = longs pay (inferred, undocumented) so negate when `short`.
+- RWA base interest 0.0032%/8h (≈3.5% APR floor); BTC 0.01%/8h.
+
+## Arcus (on Robinhood Chain, ex-dYdX team)
+
+- Docs https://docs.arcus.xyz (OpenAPI at `/api-reference/openapi.yml`). Base `https://api.arcus.xyz`. Trading is invite-only; **public market data needs no auth**. 1500 weight/min/IP.
+- Markets: `GET /v1/markets` → BTC-USD (1), NVDA-USD (28), MSTR-USD (47), TSLA-USD (29), GOOGL-USD (14), COIN-USD (43), HOOD-USD (18), SPY-USD (23), QQQ-USD (24). Each object has `fundingRate`, `nextFundingRate`, `nextFundingAt`, `isOutsideRth`, `category`, `regularTradingHours`.
+- History: `GET /v1/fundingRates?market=NVDA-USD&from=<µs>&to=<µs>&limit=1000`. **Timestamps are microseconds.** Newest first, max 1000 rows.
+- RWA base = SOFR + 0.5%/yr (360-day basis), locked to base outside regular trading hours (20:00–04:00 ET, weekends, holidays). Dividends pass through funding.
+
+## Binance USDⓈ-M
+
+- Base `https://fapi.binance.com`. Stock perps: `contractType: "TRADIFI_PERPETUAL"`. Symbols `NVDAUSDT`, `MSTRUSDT`, `TSLAUSDT`, `GOOGLUSDT`, `COINUSDT`, `HOODUSDT`, `SPYUSDT`, `BTCUSDT`.
+- Current: `GET /fapi/v1/premiumIndex?symbol=NVDAUSDT` → `lastFundingRate` (live estimate for next settlement), `interestRate` (0 for TradFi perps), `nextFundingTime`, `markPrice`.
+- Interval: `GET /fapi/v1/fundingInfo` → `fundingIntervalHours` (default 8 if a symbol is absent).
+- History: `GET /fapi/v1/fundingRate?symbol=NVDAUSDT&startTime=ms&endTime=ms&limit=1000` → `{fundingTime, fundingRate, markPrice, rateType}`. `rateType: "Special"` rows (e.g. one-off corporate-action adjustments) should be excluded or flagged.
+
+## Bitget
+
+- Base `https://api.bitget.com`. Symbols `NVDAUSDT`, `MSTRUSDT`, … with `isRwa: "YES"`, `fundInterval: "8"`.
+- Current: `GET /api/v2/mix/market/current-fund-rate?symbol=NVDAUSDT&productType=USDT-FUTURES` → `fundingRate`, `fundingRateInterval`, `nextUpdate`.
+- History: `GET /api/v2/mix/market/history-fund-rate?symbol=NVDAUSDT&productType=usdt-futures&pageSize=100&pageNo=1` → newest first, **max 100 rows per page**, ~90 days available.
+
+## 30-day average funding measured on 2026-10-05 (APR)
+
+| | Hyperliquid | Lighter | Arcus | Binance | Bitget |
+|---|---|---|---|---|---|
+| BTC | 8.8% | 8.3% | 12.1% | 5.2% | 6.8% |
+| NVDA | 5.2% (xyz) | 8.5% | 18.4% | 8.7% | 8.0% |
+| MSTR | 12.5% (xyz) | 8.4% | 12.3% | 9.5% | 12.7% |
+
+## Worker implementation notes
+
+Found while building `apps/worker` (live calls on 2026-10-05). Code: `apps/worker/src/venues/*.ts`.
+
+- **Lighter `/fundings` ignores `count_back` when `start_timestamp` is set.** It returns the whole range in ascending order (30 days = about 720 hourly rows in one call). The worker pages forward only if a response stops more than 2h short of the end.
+- **Lighter history precision.** `rate` is rounded to 4 decimals of a percent (0.0001%/h, about 0.88% APR per step). `value` is the USD paid per 1 unit of base (≈ mark × rate / 100). Averages over hundreds of rows smooth the rounding out, but a single row is coarse.
+- **Lighter `/funding-rates` also lists other exchanges' rates** (binance, bybit, hyperliquid) under Lighter's own market ids. Filter on `exchange === "lighter"`. Mark price comes from `GET /api/v1/orderBookDetails?market_id=N` (`mark_price`). That response also has `base_interest_rate: "0.0032"` (percent per 8h).
+- **Arcus uses three time units.** `nextFundingAt` on `/v1/markets` is in **seconds**, history `time` is in **microseconds**, and the worker emits milliseconds. `fundingRate` is the rate just applied and `nextFundingRate` is the live estimate for the next settlement. `currentApr` uses `nextFundingRate`, which matches Binance's `lastFundingRate` and Hyperliquid's `funding` (both are predictions). `/v1/fundingRates` is newest-first and includes a `total` count. When `isOutsideRth` is true, every equity market sits at the same base rate (about 4.16% APR on the observation date).
+- **Binance `Special` rows are real and large.** Examples: NVDAUSDT −0.1117% on 2026-09-10 and SPYUSDT −0.2523% on 2026-09-18. The 30-day NVDA figure in the table above (8.7%) **includes** that row. Excluding it, as the worker does, gives about 10.1%: 0.1117% × 365/30 ≈ 1.36 points. `fundingTime` is stamped 1–2 ms after the hour, so infer intervals by rounding.
+- **Bitget stock perps report `fundingRate: "0"` off-hours.** All of NVDA, MSTR, TSLA, GOOGL, COIN, HOOD and SPY did so at 02:30 ET on a Monday, and many history rows are 0. Errors come back as HTTP 400 with `{code:"40034", msg, data:null}`. `productType=USDT-FUTURES` (upper case) also works for `history-fund-rate`.
+- **Hyperliquid**: `https://app.hyperliquid.xyz/trade/xyz:NVDA` is a valid deep link for HIP-3 markets. The xyz NVDA 30-day average from a correctly paginated pull (720 rows over 2 pages) was 5.7%, against 5.2% in the table above.
+- **Trading-page links used**: `app.hyperliquid.xyz/trade/<coin>`, `app.lighter.xyz/trade/<SYM>`, `app.arcus.xyz/trade/<SYM>-USD`, `binance.com/en/futures/<SYM>USDT`, `bitget.com/futures/usdt/<SYM>USDT`. All returned 200 (Binance returned 202).
+- **Error formats**: Binance returns HTTP 400 `{code:-1121,msg:"Invalid symbol."}`. Arcus returns HTTP 400 `{error:"invalid or missing market"}`.
+- **Robinhood Chain Chainlink feeds are deviation-triggered (0.5%) with a 24h heartbeat.** NVDA had no round from 17:07 to 20:00 UTC on Friday 2026-10-02, while the market was open. USDG updates once a day (~15:40 UTC). The NVDA feed's first round of the week landed exactly at Sunday 20:00 ET (00:00 UTC Monday). So mainnet `updatedAt` age cannot tell whether a market is open.
+- **Keeper semantics: testnet feed freshness = market open.** SkateOracleSwapper treats a feed older than 30 min as stale: it adds the stale-fee surcharge and the UI shows "market closed". Copying mainnet's `updatedAt` would make USDG stale nearly always and stocks look closed mid-session. So the keeper (`apps/worker/src/keeper/decide.ts`) works like this:
+  - **Market open:** Robinhood's 24/5 calendar (Sunday 20:00 to Friday 20:00 ET, holidays not modelled) for NVDA/MSTR; cbBTC and USDG are always open. It pushes `setAnswer(mainnetAnswer, testnetBlockTimestamp)` whenever the answer changed or the testnet round is at least `KEEPER_REFRESH_SECONDS` old (default 300).
+  - **Market closed:** it never refreshes. It pushes only a changed answer, stamped `min(mainnet updatedAt, testnet block time)`. The feed therefore goes stale about 30 min after the close.
+  - **Cost:** 4 feeds × 288 refreshes/day × ~38k gas (measured) × 0.01 gwei ≈ 0.0005 testnet ETH/day, plus Orbit's small L1 data component.
+  - `/v1/keeper/status` reports `marketOpen`, `testnetStale` and `testnetAgeSeconds` (both measured against the testnet block time, as the swapper does), and `mainnetAgeSeconds`.

@@ -1,0 +1,110 @@
+// Public response types for the Skate worker API. Dependency-free so the web app can copy this file verbatim.
+
+export type Venue = 'hyperliquid' | 'lighter' | 'arcus' | 'binance' | 'bitget';
+
+export const VENUES: readonly Venue[] = ['hyperliquid', 'lighter', 'arcus', 'binance', 'bitget'];
+
+export interface VenueFunding {
+  venue: Venue;
+  /** Skate asset key, e.g. 'NVDA'. */
+  asset: string;
+  /** Venue-native market name, e.g. 'xyz:NVDA', 'NVDAUSDT', 'NVDA-USD'. */
+  symbol: string;
+  /** Human trading page on the venue. */
+  marketUrl: string;
+  /** Annualized decimal (0.0548 = 5.48%/yr). Positive = longs pay shorts. */
+  currentApr: number | null;
+  /** Time-weighted: total funding paid over the trailing 7 days × 365 / days. */
+  apr7d: number | null;
+  /** Time-weighted: total funding paid over the trailing 30 days × 365 / days. */
+  apr30d: number | null;
+  /** Settlement interval in hours. */
+  intervalHours: number;
+  /** Next settlement, unix ms. */
+  nextFundingTime: number | null;
+  markPrice: number | null;
+  /** Caveats, e.g. 'Off-hours: funding locked to base rate'. */
+  notes?: string[];
+  /**
+   * Set when the venue's current-rate request failed. Current fields are then null; apr7d/apr30d are still
+   * filled if the (separately cached) history succeeded.
+   */
+  error?: string;
+}
+
+export interface FundingResponse {
+  /** Unix ms. */
+  updatedAt: number;
+  /** Keyed by asset. Venues that do not list an asset are omitted from its array. */
+  assets: Record<string, VenueFunding[]>;
+}
+
+export type FeedKey = 'NVDA' | 'MSTR' | 'CBBTC' | 'USDG';
+
+export interface FeedReading {
+  address: string;
+  /** Raw int256 answer as a decimal string (bigint-safe). */
+  answer: string;
+  /** answer / 10^decimals. */
+  price: number;
+  decimals: number;
+  /** Unix seconds, as reported by latestRoundData(). */
+  updatedAt: number;
+}
+
+export interface KeeperFeedStatus {
+  feed: FeedKey;
+  mainnet: FeedReading | null;
+  /** Null when the testnet feed address is not configured or the read failed. */
+  testnet: FeedReading | null;
+  /**
+   * Underlying market is trading: Robinhood's 24/5 session (Sun 20:00 → Fri 20:00 ET) for stock feeds, always true
+   * for CBBTC/USDG. Mainnet staleness can't tell this: the feeds are deviation-triggered (0.5%) with a 24h heartbeat,
+   * so multi-hour gaps between rounds are normal while open.
+   *
+   * The keeper turns this into testnet feed freshness: while open it re-stamps each testnet feed with the testnet
+   * block time every KEEPER_REFRESH_SECONDS (default 300) or on any answer change, so it stays < 30 min old.
+   * While closed it only pushes changed answers, stamped with mainnet's publish time, so the testnet feed goes stale
+   * ~30 min after the close and SkateOracleSwapper.isStale (stale-fee surcharge, "market closed" UI) kicks in.
+   */
+  marketOpen: boolean;
+  /** Seconds since the mainnet round was published. Informational only. */
+  mainnetAgeSeconds: number | null;
+  /** Latest testnet block timestamp minus the testnet round's updatedAt. */
+  testnetAgeSeconds: number | null;
+  /** Testnet round older than 30 min, i.e. what SkateOracleSwapper.isStale sees (null when not configured). */
+  testnetStale: boolean | null;
+  /** Testnet carries the same answer as mainnet. Timestamps intentionally differ (see marketOpen). */
+  inSync: boolean;
+  error?: string;
+}
+
+export type KeeperAction =
+  | {
+      feed: FeedKey;
+      action: 'updated';
+      /** 'refresh' = same answer re-stamped to keep an open market's feed fresh. */
+      reason: 'answer changed' | 'refresh';
+      txHash: string;
+      answer: string;
+      publishedAt: number;
+      clamped: boolean;
+    }
+  | { feed: FeedKey; action: 'skipped'; reason: string }
+  | { feed: FeedKey; action: 'failed'; error: string };
+
+export interface KeeperRunSummary {
+  /** Unix ms. */
+  startedAt: number;
+  durationMs: number;
+  keeper: string | null;
+  /** Set when the whole run aborted (e.g. KEEPER_PK unset, RPC down). */
+  error?: string;
+  results: KeeperAction[];
+}
+
+export interface KeeperStatusResponse {
+  updatedAt: number;
+  lastRun: KeeperRunSummary | null;
+  feeds: KeeperFeedStatus[];
+}

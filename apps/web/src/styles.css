@@ -1,0 +1,231 @@
+@import "tailwindcss";
+@import "@fontsource-variable/archivo/wdth.css";
+@import "@fontsource-variable/archivo/wdth-italic.css";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/*
+ * Skate tokens. The palette comes from an ice rink: the sheet of ice, the navy boards,
+ * the blue lines (brand) and the red centre line (danger only).
+ */
+:root {
+  --ice: #edf3f7;
+  --sheet: #fbfdfe;
+  --sunk: #e1eaf0;
+  --line: #cbd8e1;
+  --line-strong: #9fb3c3;
+  --ink: #0c2236;
+  --ink-2: #405a6f;
+  --ink-3: #4f6578;
+  --blue: #1e40d8;
+  --blue-strong: #1733b0;
+  --on-blue: #ffffff;
+  --blue-wash: #dfe6ff;
+  --red: #c8202f;
+  --red-wash: #fbe2e5;
+  --amber: #8f5300;
+  --amber-wash: #fdeccd;
+  --scrim: rgb(12 34 54 / 0.45);
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --ice: #08141f;
+  --sheet: #0e1e2d;
+  --sunk: #13283a;
+  --line: #1f3649;
+  --line-strong: #35526b;
+  --ink: #e4eef5;
+  --ink-2: #a5bac9;
+  --ink-3: #8399ab;
+  --blue: #7d95ff;
+  --blue-strong: #9bafff;
+  --on-blue: #07122a;
+  --blue-wash: #17265a;
+  --red: #ff6b78;
+  --red-wash: #3b1621;
+  --amber: #f2b35b;
+  --amber-wash: #392a10;
+  --scrim: rgb(0 0 0 / 0.6);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-ice: var(--ice);
+  --color-sheet: var(--sheet);
+  --color-sunk: var(--sunk);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-blue: var(--blue);
+  --color-blue-strong: var(--blue-strong);
+  --color-on-blue: var(--on-blue);
+  --color-blue-wash: var(--blue-wash);
+  --color-red: var(--red);
+  --color-red-wash: var(--red-wash);
+  --color-amber: var(--amber);
+  --color-amber-wash: var(--amber-wash);
+  --color-scrim: var(--scrim);
+
+  --font-sans: "Archivo Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Menlo, Consolas, monospace;
+}
+
+@theme {
+  --radius-panel: 1.125rem;
+  --radius-control: 0.625rem;
+  --z-index-header: 30;
+  --z-index-tabbar: 30;
+  --z-index-dialog: 50;
+}
+
+@layer base {
+  html {
+    background: var(--ice);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    min-height: 100dvh;
+    background: var(--ice);
+  }
+  ::selection {
+    background: var(--blue-wash);
+    color: var(--ink);
+  }
+  :focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+}
+
+/* Figures: Archivo's tabular numerals, slightly wider so columns of numbers read as data. */
+@utility num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+  font-stretch: 106%;
+}
+
+/* Expanded italic display cut of Archivo: the "glide" voice used for headlines and the wordmark. */
+@utility display {
+  font-stretch: 125%;
+  font-style: italic;
+  font-weight: 800;
+  line-height: 0.98;
+}
+
+@utility wide {
+  font-stretch: 112%;
+}
+
+/* Diagonal hatching = "thin ice": used for the liquidation zone on sliders and gauges. */
+@utility hatch {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in oklab, var(--red) 55%, transparent) 0 2px,
+    transparent 2px 7px
+  );
+}
+
+/* ---------- Leverage slider (native range, puck thumb) ---------- */
+.lev-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  width: 100%;
+  height: 44px;
+  margin: 0;
+  position: relative;
+}
+.lev-range:focus-visible {
+  outline: none;
+}
+.lev-range::-webkit-slider-runnable-track {
+  height: 44px;
+  background: transparent;
+}
+.lev-range::-moz-range-track {
+  height: 44px;
+  background: transparent;
+}
+.lev-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 30px;
+  height: 30px;
+  margin-top: 7px;
+  border-radius: 999px;
+  background: radial-gradient(circle at 50% 42%, #3a5269 0 38%, #0c2236 40%);
+  border: 3px solid var(--sheet);
+  box-shadow: 0 0 0 1.5px var(--ink), 0 3px 8px rgb(12 34 54 / 0.35);
+  transition: transform 120ms ease-out;
+}
+.lev-range::-moz-range-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: radial-gradient(circle at 50% 42%, #3a5269 0 38%, #0c2236 40%);
+  border: 3px solid var(--sheet);
+  box-shadow: 0 0 0 1.5px var(--ink), 0 3px 8px rgb(12 34 54 / 0.35);
+}
+:root[data-theme="dark"] .lev-range::-webkit-slider-thumb {
+  background: radial-gradient(circle at 50% 42%, #ffffff 0 36%, #c9d8e4 38%);
+  border-color: var(--ice);
+  box-shadow: 0 0 0 1.5px var(--ink), 0 3px 10px rgb(0 0 0 / 0.5);
+}
+:root[data-theme="dark"] .lev-range::-moz-range-thumb {
+  background: radial-gradient(circle at 50% 42%, #ffffff 0 36%, #c9d8e4 38%);
+  border-color: var(--ice);
+}
+.lev-range:active::-webkit-slider-thumb {
+  transform: scale(1.08);
+}
+.lev-range:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 1.5px var(--ink), 0 0 0 5px var(--blue);
+}
+.lev-range:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 1.5px var(--ink), 0 0 0 5px var(--blue);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* One orchestrated moment: the hero lanes "glide" in on first paint. */
+@keyframes glide {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+.lane-bar {
+  transform-origin: left center;
+  animation: glide 700ms ease-out both;
+}

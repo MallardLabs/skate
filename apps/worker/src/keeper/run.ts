@@ -1,0 +1,134 @@
+import { createWalletClient, type Hex } from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
+import { robinhoodTestnet } from 'viem/chains';
+import { cacheGet, cachePut } from '../cache';
+import type { Env } from '../env';
+import type { KeeperAction, KeeperRunSummary } from '../types';
+import { readFeeds, shortError, testnetClient, testnetTransport } from './chain';
+import { FEED_ABI, FEED_KEYS, feedMarketOpen, refreshSeconds, testnetFeeds } from './config';
+import { decideUpdate } from './decide';
+
+const LAST_RUN_KEY = 'keeper:lastRun:v1';
+const RECEIPT_TIMEOUT_MS = 20_000;
+
+/** Isolate-local copy; the Cache API copy lets other isolates (e.g. the one serving /v1/keeper/status) see it. */
+let lastRun: KeeperRunSummary | null = null;
+
+export async function getLastRun(): Promise<KeeperRunSummary | null> {
+  const cachedRun = await cacheGet<KeeperRunSummary>(LAST_RUN_KEY);
+  if (cachedRun && (!lastRun || cachedRun.startedAt >= lastRun.startedAt)) return cachedRun;
+  return lastRun;
+}
+
+/** Accepts the key with or without 0x; returns null if unset or malformed. */
+export function normalizePrivateKey(pk: string | undefined): Hex | null {
+  const s = pk?.trim();
+  if (!s) return null;
+  const hex = s.startsWith('0x') ? s : `0x${s}`;
+  return /^0x[0-9a-fA-F]{64}$/.test(hex) ? (hex as Hex) : null;
+}
+
+export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
+  const startedAt = Date.now();
+  const finish = async (keeper: string | null, results: KeeperAction[], error?: string): Promise<KeeperRunSummary> => {
+    const summary: KeeperRunSummary = { startedAt, durationMs: Date.now() - startedAt, keeper, results, ...(error && { error }) };
+    lastRun = summary;
+    await cachePut(LAST_RUN_KEY, summary, 86_400);
+    console.log(formatSummary(summary));
+    return summary;
+  };
+
+  const pk = normalizePrivateKey(env.KEEPER_PK);
+  if (!pk) return finish(null, [], env.KEEPER_PK ? 'KEEPER_PK is malformed; skipping run' : 'KEEPER_PK not set; skipping run');
+  const account = privateKeyToAccount(pk);
+
+  const configured = testnetFeeds(env);
+  if (!FEED_KEYS.some((k) => configured[k])) {
+    return finish(account.address, FEED_KEYS.map((feed) => ({ feed, action: 'skipped', reason: `FEED_${feed} not set` })));
+  }
+
+  const snapshot = await readFeeds(env);
+  const blockTs = snapshot.testnetBlockTimestamp;
+  if (blockTs === null) return finish(account.address, [], 'testnet RPC unavailable (no latest block)');
+
+  const publicClient = testnetClient(env);
+  const wallet = createWalletClient({ account, chain: robinhoodTestnet, transport: testnetTransport(env) });
+
+  const refresh = BigInt(refreshSeconds(env));
+  const nowMs = Date.now();
+  const results: KeeperAction[] = [];
+  const sent: { index: number; hash: Hex }[] = [];
+  let nonce: number | null = null;
+
+  // Sequential sends with a locally tracked nonce: no reliance on the RPC's pending-nonce view between txs.
+  for (const f of snapshot.feeds) {
+    if (!f.testnetAddress) {
+      results.push({ feed: f.key, action: 'skipped', reason: `FEED_${f.key} not set` });
+      continue;
+    }
+    if (!f.mainnet || !f.testnet) {
+      results.push({ feed: f.key, action: 'failed', error: f.error ?? 'feed read failed' });
+      continue;
+    }
+    const decision = decideUpdate({
+      mainnet: f.mainnet,
+      testnet: f.testnet,
+      testnetBlockTimestamp: blockTs,
+      marketOpen: feedMarketOpen(f.key, nowMs),
+      refreshSeconds: refresh,
+    });
+    if (!decision.update) {
+      results.push({ feed: f.key, action: 'skipped', reason: decision.reason });
+      continue;
+    }
+    try {
+      nonce ??= await publicClient.getTransactionCount({ address: account.address, blockTag: 'pending' });
+      const hash = await wallet.writeContract({
+        address: f.testnetAddress,
+        abi: FEED_ABI,
+        functionName: 'setAnswer',
+        args: [decision.answer, decision.publishedAt],
+        nonce,
+      });
+      nonce++;
+      sent.push({ index: results.length, hash });
+      results.push({
+        feed: f.key,
+        action: 'updated',
+        txHash: hash,
+        answer: decision.answer.toString(),
+        publishedAt: Number(decision.publishedAt),
+        clamped: decision.clamped,
+        reason: decision.reason,
+      });
+    } catch (err) {
+      results.push({ feed: f.key, action: 'failed', error: shortError(err) });
+      nonce = null; // resync from the chain before the next send
+    }
+  }
+
+  await Promise.all(
+    sent.map(async ({ index, hash }) => {
+      const feed = results[index]!.feed;
+      try {
+        const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
+        if (receipt.status !== 'success') results[index] = { feed, action: 'failed', error: `tx ${hash} reverted` };
+      } catch (err) {
+        results[index] = { feed, action: 'failed', error: `tx ${hash}: ${shortError(err)}` };
+      }
+    }),
+  );
+
+  return finish(account.address, results);
+}
+
+export function formatSummary(s: KeeperRunSummary): string {
+  const head = `[keeper] ${s.keeper ?? 'no key'} ${s.durationMs}ms`;
+  if (s.error) return `${head}: ${s.error}`;
+  const parts = s.results.map((r) => {
+    if (r.action === 'updated') return `${r.feed} ${r.reason} ${r.answer}@${r.publishedAt}${r.clamped ? ' (clamped)' : ''} ${r.txHash}`;
+    if (r.action === 'skipped') return `${r.feed} skipped (${r.reason})`;
+    return `${r.feed} FAILED (${r.error})`;
+  });
+  return `${head}: ${parts.join(' | ')}`;
+}

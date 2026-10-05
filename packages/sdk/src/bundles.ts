@@ -1,0 +1,231 @@
+import { encodeAbiParameters, encodeFunctionData, keccak256, maxUint256, type Address, type Hex } from "viem";
+import { bundler3Abi, generalAdapter1Abi, morphoAbi, swapperAbi } from "./abis";
+import type { MarketParams, SkateDeployment, SkateMarket } from "./deployments";
+
+/** Bundler3's Call struct. */
+export interface Call {
+  to: Address;
+  data: Hex;
+  value: bigint;
+  skipRevert: boolean;
+  callbackHash: Hex;
+}
+
+const ZERO_HASH = `0x${"00".repeat(32)}` as Hex;
+
+const callTupleType = [
+  {
+    type: "tuple[]",
+    components: [
+      { name: "to", type: "address" },
+      { name: "data", type: "bytes" },
+      { name: "value", type: "uint256" },
+      { name: "skipRevert", type: "bool" },
+      { name: "callbackHash", type: "bytes32" },
+    ],
+  },
+] as const;
+
+/** abi.encode(Call[]): the bytes GeneralAdapter1 forwards to Bundler3.reenter during a Morpho callback. */
+export const encodeCalls = (calls: Call[]): Hex => encodeAbiParameters(callTupleType, [calls]);
+
+const call = (to: Address, data: Hex, skipRevert = false): Call => ({
+  to,
+  data,
+  value: 0n,
+  skipRevert,
+  callbackHash: ZERO_HASH,
+});
+
+/** A call whose target will reenter Bundler3 with `inner`; Bundler3 checks the hash before running it. */
+const callWithCallback = (to: Address, data: Hex, inner: Call[]): Call => ({
+  to,
+  data,
+  value: 0n,
+  skipRevert: false,
+  callbackHash: keccak256(encodeCalls(inner)),
+});
+
+export interface BundleContext {
+  deployment: SkateDeployment;
+  market: SkateMarket;
+  user: Address;
+}
+
+const ga1 = (functionName: string, args: readonly unknown[]): Hex =>
+  // viem's overload inference struggles with a runtime function name; the ABI still validates args at encode time.
+  encodeFunctionData({ abi: generalAdapter1Abi, functionName, args } as never);
+
+const mp = (m: MarketParams) => m;
+
+/** Optional first call: Morpho.setAuthorizationWithSig, so first-time users skip a separate authorize transaction. */
+export interface SignedAuthorization {
+  authorization: { authorizer: Address; authorized: Address; isAuthorized: boolean; nonce: bigint; deadline: bigint };
+  signature: { v: number; r: Hex; s: Hex };
+}
+
+function authorizationCall(d: SkateDeployment, auth: SignedAuthorization): Call {
+  return call(
+    d.morpho,
+    encodeFunctionData({ abi: morphoAbi, functionName: "setAuthorizationWithSig", args: [auth.authorization, auth.signature] }),
+  );
+}
+
+export interface OpenArgs {
+  /** Collateral units pulled from the wallet (0 to add leverage to an existing position). */
+  equityCollateral: bigint;
+  /** USDG pulled from the wallet and swapped into collateral alongside the borrow (0 if none). */
+  equityLoan: bigint;
+  /** USDG borrowed and swapped into collateral. */
+  borrowAssets: bigint;
+  /** Minimum collateral the swap must produce; supplied on top of `equityCollateral`. */
+  minCollateralOut: bigint;
+  authorization?: SignedAuthorization;
+}
+
+/**
+ * Open or increase a leveraged long in one transaction:
+ *   pull equity -> supplyCollateral(equity + minOut) { borrow USDG -> swap to collateral } -> re-supply surplus -> sweep.
+ * Morpho credits the collateral before the callback, so the borrow inside it is already backed.
+ */
+export function buildOpenBundle(ctx: BundleContext, a: OpenArgs): Call[] {
+  const { deployment: d, market: m, user } = ctx;
+  const adapter = d.generalAdapter1;
+  const collateralToken = m.collateral.address;
+  const loanToken = m.loan.address;
+
+  const inner: Call[] = [
+    // Morpho rejects zero borrows, so a USDG-equity-only 1x open skips it.
+    ...(a.borrowAssets > 0n ? [call(adapter, ga1("morphoBorrow", [mp(m.params), a.borrowAssets, 0n, 0n, d.swapper]))] : []),
+    call(
+      d.swapper,
+      encodeFunctionData({
+        abi: swapperAbi,
+        functionName: "swapExactBalance",
+        args: [loanToken, collateralToken, a.minCollateralOut, adapter],
+      }),
+    ),
+  ];
+
+  const bundle: Call[] = [];
+  if (a.authorization) bundle.push(authorizationCall(d, a.authorization));
+  if (a.equityCollateral > 0n) {
+    bundle.push(call(adapter, ga1("erc20TransferFrom", [collateralToken, adapter, a.equityCollateral])));
+  }
+  if (a.equityLoan > 0n) {
+    // USDG equity goes straight to the swapper; the inner swap sells it together with the borrow.
+    bundle.push(call(adapter, ga1("erc20TransferFrom", [loanToken, d.swapper, a.equityLoan])));
+  }
+  bundle.push(
+    callWithCallback(
+      adapter,
+      ga1("morphoSupplyCollateral", [mp(m.params), a.equityCollateral + a.minCollateralOut, user, encodeCalls(inner)]),
+      inner,
+    ),
+  );
+  // Swap output above the minimum: add it to the position. Reverts (skipped) when there is no surplus.
+  bundle.push(call(adapter, ga1("morphoSupplyCollateral", [mp(m.params), maxUint256, user, "0x"]), true));
+  // Anything left (normally nothing) goes back to the wallet.
+  bundle.push(call(adapter, ga1("erc20Transfer", [collateralToken, user, maxUint256])));
+  return bundle;
+}
+
+export interface DeleverageArgs {
+  /** Borrow shares to burn. Pass the position's full share balance to clear the debt. */
+  repayShares: bigint;
+  /** Collateral withdrawn and sold for USDG. maxUint256 sells all of it. */
+  collateralToSell: bigint;
+  /** Minimum USDG the swap must return. Must cover the assets owed for `repayShares`. */
+  minLoanOut: bigint;
+  /** Withdraw all remaining collateral to the wallet afterwards (full close, keeping the asset). */
+  withdrawRest: boolean;
+  authorization?: SignedAuthorization;
+}
+
+/**
+ * Reduce or close a position in one transaction:
+ *   repay(shares) { withdraw collateral -> swap to USDG } -> [withdraw rest] -> sweep USDG.
+ * Morpho books the repayment before the callback, so the withdrawal inside it passes the health check.
+ */
+export function buildDeleverageBundle(ctx: BundleContext, a: DeleverageArgs): Call[] {
+  const { deployment: d, market: m, user } = ctx;
+  const adapter = d.generalAdapter1;
+
+  const inner: Call[] = [
+    call(adapter, ga1("morphoWithdrawCollateral", [mp(m.params), a.collateralToSell, d.swapper])),
+    call(
+      d.swapper,
+      encodeFunctionData({
+        abi: swapperAbi,
+        functionName: "swapExactBalance",
+        args: [m.collateral.address, m.loan.address, a.minLoanOut, adapter],
+      }),
+    ),
+  ];
+
+  const bundle: Call[] = [];
+  if (a.authorization) bundle.push(authorizationCall(d, a.authorization));
+  bundle.push(
+    callWithCallback(
+      adapter,
+      ga1("morphoRepay", [mp(m.params), 0n, a.repayShares, maxUint256, user, encodeCalls(inner)]),
+      inner,
+    ),
+  );
+  if (a.withdrawRest) {
+    bundle.push(call(adapter, ga1("morphoWithdrawCollateral", [mp(m.params), maxUint256, user])));
+  }
+  bundle.push(call(adapter, ga1("erc20Transfer", [m.loan.address, user, maxUint256])));
+  return bundle;
+}
+
+/** Calldata for Bundler3.multicall(bundle). */
+export const encodeMulticall = (bundle: Call[]): Hex =>
+  encodeFunctionData({ abi: bundler3Abi, functionName: "multicall", args: [bundle] });
+
+/** EIP-712 typed data for Morpho.setAuthorizationWithSig (Morpho's domain has no name/version). */
+export function authorizationTypedData(args: {
+  chainId: number;
+  morpho: Address;
+  authorizer: Address;
+  authorized: Address;
+  isAuthorized: boolean;
+  nonce: bigint;
+  deadline: bigint;
+}) {
+  return {
+    domain: { chainId: args.chainId, verifyingContract: args.morpho },
+    types: {
+      Authorization: [
+        { name: "authorizer", type: "address" },
+        { name: "authorized", type: "address" },
+        { name: "isAuthorized", type: "bool" },
+        { name: "nonce", type: "uint256" },
+        { name: "deadline", type: "uint256" },
+      ],
+    },
+    primaryType: "Authorization" as const,
+    message: {
+      authorizer: args.authorizer,
+      authorized: args.authorized,
+      isAuthorized: args.isAuthorized,
+      nonce: args.nonce,
+      deadline: args.deadline,
+    },
+  };
+}
+
+/**
+ * Gas limit for a bundle: the node's estimate plus 30%. Bundles nest several calls deep (Bundler3 → adapter → Morpho
+ * → callback → Bundler3 → swapper), and under the 63/64 forwarding rule a bare estimate can run out of gas in the
+ * innermost call once the state moves by a block.
+ */
+export async function estimateBundleGas(
+  client: { estimateGas: (args: { account: Address; to: Address; data: Hex }) => Promise<bigint> },
+  account: Address,
+  bundler3: Address,
+  bundle: Call[],
+): Promise<bigint> {
+  const estimate = await client.estimateGas({ account, to: bundler3, data: encodeMulticall(bundle) });
+  return (estimate * 13n) / 10n;
+}

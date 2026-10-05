@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+.env
+.env.*
+!.env.example
+*.log
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+contracts/deployments/31337.json
+.DS_Store

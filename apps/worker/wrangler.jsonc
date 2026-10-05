@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "skate-worker",
+  // Mallard Labs Cloudflare account.
+  "account_id": "df8279c833d38dca96f9a091ca3a9219",
+  "workers_dev": true,
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-01",
+  "observability": { "enabled": true },
+  // Price keeper: copy Robinhood Chain mainnet Chainlink answers onto the testnet mock feeds. While a market is open
+  // the keeper re-stamps each feed every KEEPER_REFRESH_SECONDS so it stays fresh (freshness = market open); off-hours
+  // it lets them go stale. Gas: ≈ 4 feeds × 288 refreshes/day × ~40k gas × 0.01 gwei ≈ 0.0005 testnet ETH/day.
+  "triggers": { "crons": ["* * * * *"] },
+  "vars": {
+    // Comma-separated; tried in order (the public Robinhood RPC intermittently rejects Cloudflare egress).
+    "MAINNET_RPC_URL": "https://rpc.mainnet.chain.robinhood.com,https://robinhood.drpc.org,https://4663.rpc.thirdweb.com",
+    "TESTNET_RPC_URL": "https://rpc.testnet.chain.robinhood.com,https://robinhood-testnet.drpc.org",
+    "KEEPER_REFRESH_SECONDS": "300",
+    // Testnet SkateMockFeed addresses. Empty = that feed is skipped.
+    "FEED_NVDA": "0xf5EBF95beB1797Ab0Ff573B81bE16F3d777E71AC",
+    "FEED_MSTR": "0xb9A4BC18fA1397eA8fE61Fc1f4f7fE57f704Fb19",
+    "FEED_CBBTC": "0xdD54B4990c036db4700d88D4Dd0001ac7755022d",
+    "FEED_USDG": "0xFae9CB07598c5693fb73940AD0A7aDC23F6e6c92"
+  }
+  // Secret (not a var): KEEPER_PK. Locally via .dev.vars; in production via `wrangler secret put KEEPER_PK`.
+}
