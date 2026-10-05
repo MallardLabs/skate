@@ -15,7 +15,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 import type { Address, PublicClient } from "viem";
 import { useAccount, usePublicClient } from "wagmi";
+import { ENABLE_LAB } from "./env";
+import { withLab } from "./lab";
 import { chains, defaultChainId } from "./wagmi";
+
+/** The SDK deployments, plus the dev-only LAB market when ENABLE_LAB. */
+const appDeployments = ENABLE_LAB ? withLab(deployments) : deployments;
 
 /** Market symbol → funding feed asset. */
 export const FUNDING_ASSET: Record<string, string> = { cbBTC: "BTC", NVDA: "NVDA", MSTR: "MSTR" };
@@ -25,8 +30,9 @@ export const MARKET_META: Record<string, { name: string; kind: "crypto" | "stock
   NVDA: { name: "NVIDIA", kind: "stock" },
   MSTR: { name: "Strategy", kind: "stock" },
   cbBTC: { name: "Coinbase Wrapped BTC", kind: "crypto" },
+  ...(ENABLE_LAB && { LAB: { name: "Liquidation Lab", kind: "crypto" as const } }),
 };
-export const MARKET_ORDER = ["NVDA", "cbBTC", "MSTR"];
+export const MARKET_ORDER = ["NVDA", "cbBTC", "MSTR", ...(ENABLE_LAB ? ["LAB"] : [])];
 
 export const sortMarkets = <T extends { symbol: string }>(ms: T[]) =>
   [...ms].sort((a, b) => MARKET_ORDER.indexOf(a.symbol) - MARKET_ORDER.indexOf(b.symbol));
@@ -44,7 +50,7 @@ export function useNetwork() {
   const { chainId: walletChainId, isConnected, address } = useAccount();
   const supported = walletChainId !== undefined && chains.some((c) => c.id === walletChainId);
   const chainId = isConnected && supported ? walletChainId! : defaultChainId;
-  const deployment = deployments[chainId];
+  const deployment = appDeployments[chainId];
   const status: NetworkStatus =
     isConnected && !supported
       ? { kind: "unsupported", chainId: walletChainId! }

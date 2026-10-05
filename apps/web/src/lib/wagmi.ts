@@ -8,10 +8,11 @@ import {
   walletConnectWallet,
 } from "@rainbow-me/rainbowkit/wallets";
 import { localAnvil, robinhoodTestnet } from "@skate/sdk";
-import type { Chain } from "viem";
+import { createWalletClient, type Chain } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 import { createConfig, createConnector, http } from "wagmi";
 import { mock } from "wagmi/connectors";
-import { ANVIL_ACCOUNT, ENABLE_ANVIL, ROBINHOOD_RPC_URL, WALLETCONNECT_PROJECT_ID } from "./env";
+import { ANVIL_ACCOUNT, DEV_WALLET_PK, ENABLE_ANVIL, ROBINHOOD_RPC_URL, WALLETCONNECT_PROJECT_ID } from "./env";
 
 /** Anvil first when enabled: the mock connector talks to chains[0]'s RPC. */
 export const chains = (ENABLE_ANVIL ? [localAnvil, robinhoodTestnet] : [robinhoodTestnet]) as [Chain, ...Chain[]];
@@ -19,24 +20,27 @@ export const chains = (ENABLE_ANVIL ? [localAnvil, robinhoodTestnet] : [robinhoo
 /** Chain used for reads while no wallet is connected (or the wallet is on an unsupported chain). */
 export const defaultChainId = chains[0].id;
 
-const ANVIL_FLAG = "skate.anvil.connected";
-const store = {
+const rpcUrl = (c: Chain) => (c.id === robinhoodTestnet.id && ROBINHOOD_RPC_URL) || c.rpcUrls.default.http[0];
+
+/** Remembers whether a dev wallet was connected, so it reconnects across reloads only then. */
+const flagStore = (key: string) => ({
   get: () => {
     try {
-      return localStorage.getItem(ANVIL_FLAG) === "1";
+      return localStorage.getItem(key) === "1";
     } catch {
       return false;
     }
   },
   set: (on: boolean) => {
     try {
-      if (on) localStorage.setItem(ANVIL_FLAG, "1");
-      else localStorage.removeItem(ANVIL_FLAG);
+      if (on) localStorage.setItem(key, "1");
+      else localStorage.removeItem(key);
     } catch {
       /* storage unavailable */
     }
   },
-};
+});
+const store = flagStore("skate.anvil.connected");
 
 const anvilIcon =
   "data:image/svg+xml;utf8," +
@@ -77,10 +81,61 @@ const anvilWallet = (): Wallet => ({
     }),
 });
 
+const devKeyIcon =
+  "data:image/svg+xml;utf8," +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28"><rect width="28" height="28" rx="6" fill="#3a1020"/><circle cx="11" cy="14" r="4" fill="none" stroke="#f5e4ea" stroke-width="2"/><path d="M15 14h8v3M20 14v2" stroke="#f5e4ea" stroke-width="2" fill="none"/></svg>`,
+  );
+
+/**
+ * Dev-only wallet for testnet: wagmi's mock connector for connect/chain plumbing, but transactions and signatures go
+ * through a viem wallet client holding the throwaway DEV_WALLET_PK, so they're signed locally and sent raw. Only
+ * listed when that key is set, which only `vite serve` can do.
+ */
+const devKeyWallet = (): Wallet => {
+  const account = privateKeyToAccount(DEV_WALLET_PK as `0x${string}`);
+  const devStore = flagStore("skate.devkey.connected");
+  return {
+    id: "dev-key",
+    name: `Dev key ${account.address.slice(0, 6)}…${account.address.slice(-4)}`,
+    iconUrl: devKeyIcon,
+    iconBackground: "#3a1020",
+    installed: true,
+    createConnector: (walletDetails) =>
+      createConnector((config) => {
+        const base = mock({ accounts: [account.address], features: { defaultConnected: true, reconnect: true } })(config);
+        return {
+          ...base,
+          ...walletDetails,
+          async connect(params) {
+            const r = await base.connect.call(this, params as never);
+            devStore.set(true);
+            return r;
+          },
+          async disconnect() {
+            devStore.set(false);
+            await base.disconnect.call(this);
+          },
+          async getAccounts() {
+            return [account.address];
+          },
+          async isAuthorized() {
+            return devStore.get();
+          },
+          async getClient({ chainId } = {}) {
+            const chain = config.chains.find((c) => c.id === chainId) ?? config.chains[0];
+            return createWalletClient({ account, chain, transport: http(rpcUrl(chain)) });
+          },
+        } as typeof base;
+      }),
+  };
+};
+
 const wallets: WalletList = [
   {
     groupName: "Wallets",
     wallets: [
+      ...(DEV_WALLET_PK ? [devKeyWallet] : []),
       ...(ENABLE_ANVIL ? [anvilWallet] : []),
       injectedWallet,
       metaMaskWallet,

@@ -87,6 +87,11 @@ export const PositionsIcon = (p: P) => (
     <path d="M3.5 10h17M8 14.5h4" />
   </svg>
 );
+export const ActivityIcon = (p: P) => (
+  <svg {...base} {...p}>
+    <path d="M3 12h4l3-7 4 14 3-7h4" />
+  </svg>
+);
 export const CompareIcon = (p: P) => (
   <svg {...base} {...p}>
     <path d="M4 8h12M4 16h7M19 6v4M14 14v4" />

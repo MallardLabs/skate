@@ -1,4 +1,5 @@
 export * from "./abis";
+export * from "./activity";
 export * from "./bundles";
 export * from "./compare";
 export * from "./deployments";

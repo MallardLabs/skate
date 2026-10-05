@@ -45,7 +45,7 @@ export const rawDeployments: RawDeployment[] = [
   },
   {
     "chainId": 46630,
-    "deployedAtBlock": 11847201,
+    "deployedAtBlock": 129128423,
     "morpho": "0x75150280a26Fda23697E4B06fe9DB46A4ce1D2A2",
     "adaptiveCurveIrm": "0xfe4d487C871A725C94f9684979c34cf026456d30",
     "bundler3": "0xFCB51706b2eac6d801E756FeE3578fB56A1de71A",

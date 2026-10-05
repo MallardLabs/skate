@@ -13,6 +13,15 @@ for (const file of readdirSync(srcDir).filter((f) => /^\d+\.json$/.test(f))) {
   // Quote big integers before parsing so lltv (1e18-scaled) survives as a string.
   const raw = readFileSync(join(srcDir, file), "utf8").replace(/:\s*(\d{16,})/g, ': "$1"');
   const d = JSON.parse(raw);
+  // On Arbitrum Orbit chains (Robinhood Chain) Solidity's block.number is the L1 block, so the script's
+  // deployedAtBlock is useless for log queries. The broadcast receipts carry the real L2 block.
+  try {
+    const run = JSON.parse(readFileSync(join(srcDir, `../broadcast/DeploySkate.s.sol/${d.chainId}/run-latest.json`), "utf8"));
+    const first = run.receipts?.[0]?.blockNumber;
+    if (first) d.deployedAtBlock = Number(BigInt(first));
+  } catch {
+    // No local broadcast (e.g. a fresh clone): keep the recorded value.
+  }
   const markets = Object.values(d.markets)
     .map((m) => ({
       symbol: m.symbol,

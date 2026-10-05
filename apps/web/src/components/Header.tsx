@@ -5,7 +5,7 @@ import { cn } from "../lib/cn";
 import { useNetwork } from "../lib/skate";
 import { setTheme, useTheme } from "../lib/theme";
 import { chainName } from "../lib/wagmi";
-import { CompareIcon, FaucetIcon, MarketsIcon, MoonIcon, MultiplyIcon, PositionsIcon, SunIcon } from "./icons";
+import { ActivityIcon, CompareIcon, FaucetIcon, MarketsIcon, MoonIcon, MultiplyIcon, PositionsIcon, SunIcon } from "./icons";
 
 type NavItem = {
   label: string;
@@ -19,6 +19,7 @@ const NAV: NavItem[] = [
   { label: "Markets", to: "/", match: (p) => p === "/", icon: MarketsIcon },
   { label: "Multiply", to: "/multiply/$symbol", params: { symbol: "NVDA" }, match: (p) => p.startsWith("/multiply"), icon: MultiplyIcon },
   { label: "Positions", to: "/positions", match: (p) => p.startsWith("/positions"), icon: PositionsIcon },
+  { label: "Activity", to: "/activity", match: (p) => p.startsWith("/activity"), icon: ActivityIcon },
   { label: "Compare", to: "/compare", match: (p) => p.startsWith("/compare"), icon: CompareIcon },
   { label: "Faucet", to: "/faucet", match: (p) => p.startsWith("/faucet"), icon: FaucetIcon },
 ];
@@ -121,7 +122,7 @@ export function TabBar() {
       className="fixed inset-x-0 bottom-0 z-tabbar border-t border-line bg-sheet/95 backdrop-blur-md md:hidden"
       style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
     >
-      <ul className="mx-auto grid max-w-md grid-cols-5">
+      <ul className="mx-auto grid max-w-md grid-cols-6">
         {NAV.map((n) => {
           const active = n.match(path);
           const Icon = n.icon;

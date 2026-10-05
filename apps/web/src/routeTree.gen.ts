@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as ActivityRouteImport } from './routes/activity'
 import { Route as CompareRouteImport } from './routes/compare'
 import { Route as FaucetRouteImport } from './routes/faucet'
 import { Route as PositionsRouteImport } from './routes/positions'
@@ -18,6 +19,11 @@ import { Route as MultiplySymbolRouteImport } from './routes/multiply.$symbol'
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ActivityRoute = ActivityRouteImport.update({
+  id: '/activity',
+  path: '/activity',
   getParentRoute: () => rootRouteImport,
 } as any)
 const CompareRoute = CompareRouteImport.update({
@@ -43,6 +49,7 @@ const MultiplySymbolRoute = MultiplySymbolRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/activity': typeof ActivityRoute
   '/compare': typeof CompareRoute
   '/faucet': typeof FaucetRoute
   '/positions': typeof PositionsRoute
@@ -50,6 +57,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/activity': typeof ActivityRoute
   '/compare': typeof CompareRoute
   '/faucet': typeof FaucetRoute
   '/positions': typeof PositionsRoute
@@ -58,6 +66,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/activity': typeof ActivityRoute
   '/compare': typeof CompareRoute
   '/faucet': typeof FaucetRoute
   '/positions': typeof PositionsRoute
@@ -65,12 +74,25 @@ export interface FileRoutesById {
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/compare' | '/faucet' | '/positions' | '/multiply/$symbol'
+  fullPaths:
+    | '/'
+    | '/activity'
+    | '/compare'
+    | '/faucet'
+    | '/positions'
+    | '/multiply/$symbol'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/compare' | '/faucet' | '/positions' | '/multiply/$symbol'
+  to:
+    | '/'
+    | '/activity'
+    | '/compare'
+    | '/faucet'
+    | '/positions'
+    | '/multiply/$symbol'
   id:
     | '__root__'
     | '/'
+    | '/activity'
     | '/compare'
     | '/faucet'
     | '/positions'
@@ -79,6 +101,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  ActivityRoute: typeof ActivityRoute
   CompareRoute: typeof CompareRoute
   FaucetRoute: typeof FaucetRoute
   PositionsRoute: typeof PositionsRoute
@@ -92,6 +115,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/activity': {
+      id: '/activity'
+      path: '/activity'
+      fullPath: '/activity'
+      preLoaderRoute: typeof ActivityRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/compare': {
@@ -127,6 +157,7 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  ActivityRoute: ActivityRoute,
   CompareRoute: CompareRoute,
   FaucetRoute: FaucetRoute,
   PositionsRoute: PositionsRoute,

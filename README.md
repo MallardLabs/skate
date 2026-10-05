@@ -94,6 +94,28 @@ pnpm --filter @skate/sdk sync-deployments
 
 Then point the worker's `FEED_*` vars at the new mock feeds and redeploy it. `SeedUtilization` borrows each market to 90% utilization so AdaptiveCurveIrm sits at its ~4% target rate, matching Mezo's planned vault.
 
+## Liquidation lab
+
+An isolated `LAB` market (LLTV 77%, $100 start price) whose feed only the deployer updates, so its price can be crashed without touching the real markets. It lives in `contracts/deployments/46630.lab.json`, which `sync-deployments` ignores, so the app only lists it in local dev with `pnpm dev:lab`.
+
+```bash
+cd contracts && forge script script/DeployLiquidationLab.s.sol --rpc-url $RH_TESTNET_RPC_URL --broadcast --private-key $DEPLOYER_PK  # once
+set -a; . contracts/.env; set +a; pnpm --filter @skate/sdk liquidation-lab
+```
+
+The lab funds a fresh borrower and liquidator, opens 3x through the normal bundle, shows Morpho refusing a healthy liquidation, drops the price 0.5% below the liquidation price, liquidates the full debt, prints the `Liquidate` event, and resets the price.
+
+To watch it in the browser, `pnpm dev:lab` (in `apps/web`) lists LAB in the local dev app only; production builds compile it out. To sign on testnet without a browser wallet, put a throwaway key, funded with a little testnet ETH, in the gitignored `apps/web/.env.lab.local` as `SKATE_DEV_WALLET_PK=0x…`, then pick "Dev key" in Connect. Only `vite serve` reads that key. Faucet LAB, open about 3x on `/multiply/LAB`, then drive the price from another terminal and reload `/positions`:
+
+```bash
+set -a; . contracts/.env; set +a
+pnpm --filter @skate/sdk lab:price liq <your address> 50   # 0.5% below your liquidation price: the meter reads "Liquidatable"
+pnpm --filter @skate/sdk lab:liquidate <your address>      # the deployer repays the debt and seizes collateral
+pnpm --filter @skate/sdk lab:price reset                   # back to $100 (or lab:price <usd>)
+```
+
+`node apps/web/e2e/lab.mjs --liquidate` runs the same flow end to end against `pnpm dev:lab` and saves screenshots to `apps/web/screenshots/`.
+
 ## Path to mainnet
 
 When Mezo's markets go live, the swap step changes from the testnet swapper to Uniswap (UniversalRouter, paying from contract balance) on the deep USDG pools (NVDA/USDG ~$3M, MSTR/USDG ~$1–2M, cbBTC/USDG ~$0.7M), and the deployment config points at Morpho's official Robinhood addresses (see `docs/robinhood-chain.md`). Stock tokens' ERC-8056 `uiMultiplier` is already reflected in the Chainlink stock feeds.

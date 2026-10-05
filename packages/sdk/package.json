@@ -11,7 +11,10 @@
     "test": "vitest run",
     "sync-deployments": "node scripts/sync-deployments.mjs",
     "smoke:testnet": "tsx scripts/testnet-smoke.ts",
-    "rates": "tsx scripts/rates.ts"
+    "rates": "tsx scripts/rates.ts",
+    "liquidation-lab": "tsx scripts/liquidation-lab.ts",
+    "lab:price": "tsx scripts/lab-price.ts",
+    "lab:liquidate": "tsx scripts/lab-liquidate.ts"
   },
   "peerDependencies": {
     "viem": "^2.0.0"

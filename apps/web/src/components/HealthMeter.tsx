@@ -28,7 +28,9 @@ export function HealthMeter({
   size?: "sm" | "md";
 }) {
   const { label, tone } = riskLevel(distance, healthFactor);
-  const filled = distance === null ? SEGMENTS : Math.max(0, Math.round((Math.min(distance, FULL_AT) / FULL_AT) * SEGMENTS));
+  const liquidatable = label === "Liquidatable";
+  // Past the liquidation price the bar would be empty; fill it red instead so the state reads at a glance.
+  const filled = distance === null || liquidatable ? SEGMENTS : Math.max(0, Math.round((Math.min(distance, FULL_AT) / FULL_AT) * SEGMENTS));
   const color =
     tone === "danger" ? "bg-red" : tone === "warn" ? "bg-amber" : tone === "good" ? "bg-blue" : "bg-line-strong";
   return (
@@ -47,7 +49,11 @@ export function HealthMeter({
           {label}
         </span>
         <span className="num text-xs text-ink-3">
-          {distance === null ? "No liquidation price" : `${fmtPct(Math.max(distance, 0), 1)} drop to liquidation`}
+          {distance === null
+            ? "No liquidation price"
+            : liquidatable
+              ? "Past the liquidation price"
+              : `${fmtPct(Math.max(distance, 0), 1)} drop to liquidation`}
         </span>
       </div>
       <div
