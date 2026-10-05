@@ -63,16 +63,36 @@ pnpm --filter @skate/worker dev        # funding API on :8787
 VITE_ENABLE_ANVIL=1 pnpm dev           # web on :5173
 ```
 
+## Deployments
+
+| | URL / address |
+|---|---|
+| Web app | https://skate.mallard.workers.dev (Cloudflare Workers static assets, Mallard Labs) |
+| Funding API + keeper | https://skate-worker.mallard.workers.dev (`/v1/funding`, `/v1/keeper/status`, cron every minute) |
+| Contracts | Robinhood Chain Testnet (46630), addresses in `contracts/deployments/46630.json` |
+
+Redeploy: `pnpm --filter @skate/worker exec wrangler deploy` and `pnpm --filter @skate/web run deploy`.
+
+## Keys and roles
+
+| Key | Holds | Stored |
+|---|---|---|
+| Deployer `0x48b8dEC6329b6514a56BF98aC2188602D4709cF7` | Owner of Morpho, mock tokens, swapper and feeds | Foundry encrypted keystore `skate-deployer` (`~/.foundry/keystores`) |
+| Keeper `0xed2F6344889DcFeCd9E56cA536035C300c8F00eb` | Only the updater role on the four mock feeds | Cloudflare secret `KEEPER_PK` on `skate-worker`; local copy in gitignored `apps/worker/.dev.vars` |
+
+The deployer is no longer a feed updater; it can re-grant or rotate the keeper with `setUpdater(address,bool)` on each feed.
+Top up the keeper with testnet ETH when it runs low (~0.0004 ETH/day).
+
 ## Deploy to Robinhood Chain Testnet
 
 ```bash
 cd contracts
-source .env    # DEPLOYER_PK, RH_TESTNET_RPC_URL (gitignored)
-forge script script/DeploySkate.s.sol --rpc-url $RH_TESTNET_RPC_URL --broadcast --private-key $DEPLOYER_PK
+forge script script/DeploySkate.s.sol --rpc-url https://rpc.testnet.chain.robinhood.com --broadcast   --account skate-deployer --sender 0x48b8dEC6329b6514a56BF98aC2188602D4709cF7 [KEEPER=0x...]
+forge script script/SeedUtilization.s.sol --rpc-url https://rpc.testnet.chain.robinhood.com --broadcast   --account skate-deployer --sender 0x48b8dEC6329b6514a56BF98aC2188602D4709cF7
 pnpm --filter @skate/sdk sync-deployments
 ```
 
-Then set the worker's `FEED_*` vars to the new mock feed addresses and its `KEEPER_PK` secret to the deployer key so prices track mainnet.
+Then point the worker's `FEED_*` vars at the new mock feeds and redeploy it. `SeedUtilization` borrows each market to 90% utilization so AdaptiveCurveIrm sits at its ~4% target rate, matching Mezo's planned vault.
 
 ## Path to mainnet
 
