@@ -486,6 +486,7 @@ abstract contract SkateSystem {
         VM.serializeAddress(root, "usdgFeed", address(d.usdgFeed));
         if (address(d.accountFactory) != address(0)) {
             VM.serializeAddress(root, "accountFactory", address(d.accountFactory));
+            VM.serializeAddress(root, "accountImplementation", d.accountFactory.IMPLEMENTATION());
         }
 
         string memory marketsJson;

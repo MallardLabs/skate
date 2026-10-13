@@ -1,0 +1,96 @@
+/**
+ * Live smoke test of skate9 accounts on Robinhood Chain Testnet: faucet → approve the (maybe undeployed) account →
+ * open 2x through it (deploying it on the first run) → close back to the collateral, paying skate9's fee from the
+ * sale. Uses SMOKE_PK (falls back to DEPLOYER_PK) from the environment; never logs it.
+ *
+ *   set -a; . contracts/.env; set +a; pnpm --filter @skate/sdk exec tsx scripts/account-smoke.ts
+ */
+import { createPublicClient, createWalletClient, encodeFunctionData, http, type Hex, type PublicClient } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import {
+  accountOpenTx,
+  accountReduceTx,
+  feeOwed,
+  getDeployment,
+  getMarket,
+  planClose,
+  planIncrease,
+  positionMetrics,
+  readAccountFeeState,
+  readHolder,
+  readMarketSnapshot,
+  readPosition,
+  readWallet,
+  robinhoodTestnet,
+  tokenAbi,
+  uniswapQuoter,
+  type AccountHolder,
+  type TxRequest,
+} from "../src";
+
+const pk = (process.env.SMOKE_PK ?? process.env.DEPLOYER_PK) as Hex | undefined;
+if (!pk) throw new Error("Set SMOKE_PK or DEPLOYER_PK");
+const signer = privateKeyToAccount(pk);
+const transport = http(process.env.RH_TESTNET_RPC_URL ?? robinhoodTestnet.rpcUrls.default.http[0]);
+const client = createPublicClient({ chain: robinhoodTestnet, transport, pollingInterval: 500 }) as PublicClient;
+const wallet = createWalletClient({ chain: robinhoodTestnet, transport, account: signer });
+
+const d = getDeployment(robinhoodTestnet.id);
+const market = getMarket(d, process.env.SMOKE_MARKET ?? "NVDA");
+const quoter = uniswapQuoter(client, d);
+const explorer = robinhoodTestnet.blockExplorers.default.url;
+
+async function send(label: string, tx: TxRequest) {
+  const gas = ((await client.estimateGas({ account: signer.address, to: tx.to, data: tx.data })) * 13n) / 10n;
+  const hash = await wallet.sendTransaction({ to: tx.to, data: tx.data, gas });
+  const r = await client.waitForTransactionReceipt({ hash });
+  console.log(`${r.status === "success" ? "✓" : "✗"} ${label}  gas ${r.gasUsed}  ${explorer}/tx/${hash}`);
+  if (r.status !== "success") throw new Error(`${label} reverted`);
+}
+
+const fmt = (x: bigint, dec: number) => (Number(x) / 10 ** dec).toLocaleString(undefined, { maximumFractionDigits: 4 });
+
+const holder = await readHolder(client, d, signer.address);
+if (holder.kind !== "account") throw new Error("This deployment has no skate9 accounts");
+console.log(`skate9 account smoke test as ${signer.address}, account ${holder.address} (${holder.deployed ? "deployed" : "not deployed yet"})`);
+
+const equity = 10n ** BigInt(market.collateral.decimals); // 1 whole token
+let w = await readWallet(client, d, market, signer.address, holder.address);
+if (w.collateralBalance < equity) {
+  await send(`faucet ${market.symbol}`, { to: market.collateral.address, data: encodeFunctionData({ abi: tokenAbi, functionName: "faucet" }) });
+}
+if (w.collateralAllowance < equity) {
+  await send(`approve ${market.symbol} → account`, {
+    to: market.collateral.address,
+    data: encodeFunctionData({ abi: tokenAbi, functionName: "approve", args: [holder.address, equity * 100n] }),
+  });
+}
+
+// Open 2x through the account.
+let snap = await readMarketSnapshot(client, d, market);
+let pos = await readPosition(client, d, snap, holder.address);
+const open = await planIncrease({ snap, position: pos, addCollateral: equity, targetLeverage: 2, quoter });
+console.log(`skate9 fee on ${market.symbol}: ${snap.skateFeeBps / 100}% of interest`);
+await send(
+  holder.deployed ? "open 2x through the account" : "deploy the account and open 2x (one transaction)",
+  accountOpenTx({ deployment: d, market, account: holder }, open.args, open.preview.maxLossBps),
+);
+
+const account: AccountHolder = { ...holder, deployed: true };
+snap = await readMarketSnapshot(client, d, market);
+pos = await readPosition(client, d, snap, account.address);
+const walletPos = await readPosition(client, d, snap, signer.address);
+const m = positionMetrics(market, pos, snap.oraclePrice);
+console.log(`  account holds ${fmt(pos.collateral, market.collateral.decimals)} ${market.symbol}, owes ${fmt(pos.debt, 6)} USDG, ${m.leverage.toFixed(2)}x`);
+console.log(`  wallet's own Morpho position in ${market.symbol}: ${fmt(walletPos.collateral, market.collateral.decimals)} (untouched)`);
+
+// Close back to the collateral, covering skate9's fee from the sale.
+const fee = feeOwed(snap, pos.borrowShares, await readAccountFeeState(client, account, market));
+const close = await planClose({ snap, position: pos, receive: "collateral", quoter, feeOwed: fee });
+await send("close to collateral through the account", accountReduceTx({ deployment: d, market, account }, close.args, close.preview.maxLossBps));
+
+snap = await readMarketSnapshot(client, d, market);
+pos = await readPosition(client, d, snap, account.address);
+w = await readWallet(client, d, market, signer.address, account.address);
+console.log(`  account position after close: ${fmt(pos.collateral, market.collateral.decimals)} ${market.symbol}, ${fmt(pos.debt, 6)} USDG`);
+console.log(`  fee owed at close: ${fmt(fee, 6)} USDG; wallet now holds ${fmt(w.collateralBalance, market.collateral.decimals)} ${market.symbol}`);

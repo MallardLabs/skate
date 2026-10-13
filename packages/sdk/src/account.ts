@@ -1,0 +1,219 @@
+import { concat, encodeFunctionData, getContractAddress, keccak256, maxUint256, pad, type Address, type Hex, type PublicClient } from "viem";
+import { accountAbi, accountFactoryAbi } from "./abis";
+import type { DeleverageArgs, OpenArgs, RepayArgs } from "./bundles";
+import type { SkateDeployment, SkateMarket } from "./deployments";
+import { BPS, ORACLE_PRICE_SCALE } from "./math";
+import type { MarketSnapshot } from "./reads";
+import { assertSkatePool, encodeRouterSwap, type SwapBounds } from "./swap";
+
+/**
+ * skate9 accounts (contracts/src/SkateAccount.sol). Each wallet gets one small contract, deployed by the factory at a
+ * CREATE2 address, that is the Morpho borrower for every position opened through it. It calls Morpho directly, takes
+ * skate9's share of the interest (10% on longs, 1% on Earn), and runs each swap through an allowlisted router with
+ * untrusted calldata: what arrives is checked against a minimum and the Morpho oracle on-chain, so a route can come
+ * from Uniswap, an aggregator or an RFQ maker. Positions opened before the factory existed stay on the wallet and keep
+ * using the Bundler3 bundles in bundles.ts.
+ */
+
+/** Where a position lives: on the wallet itself (legacy bundles) or in its skate9 account. */
+export type Holder = { kind: "wallet"; address: Address } | AccountHolder;
+export interface AccountHolder {
+  kind: "account";
+  address: Address;
+  /** False until the first trade deploys it (that trade goes through the factory's createAndCall). */
+  deployed: boolean;
+}
+
+/** ERC-1167 minimal proxy creation code around `implementation` (OpenZeppelin Clones). */
+const cloneInitCode = (implementation: Address): Hex =>
+  concat(["0x3d602d80600a3d3981f3363d3d373d3d3d363d73", implementation, "0x5af43d82803e903d91602b57fd5bf3"]);
+
+/** The account address for `owner`, deployed or not (the factory's accountOf, computed offline). */
+export function predictAccount(accounts: NonNullable<SkateDeployment["accounts"]>, owner: Address): Address {
+  return getContractAddress({
+    opcode: "CREATE2",
+    from: accounts.factory,
+    salt: pad(owner, { size: 32 }),
+    bytecodeHash: keccak256(cloneInitCode(accounts.implementation)),
+  });
+}
+
+/** The holder new positions go to: the wallet's account when the deployment has accounts, else the wallet. */
+export async function readHolder(client: PublicClient, d: SkateDeployment, owner: Address): Promise<Holder> {
+  if (!d.accounts) return { kind: "wallet", address: owner };
+  const address = predictAccount(d.accounts, owner);
+  const code = await client.getCode({ address });
+  return { kind: "account", address, deployed: !!code && code !== "0x" };
+}
+
+/** One route step for SkateAccount: an allowlisted router, whether to pay it up front, and the call. */
+export interface SwapLeg {
+  target: Address;
+  /** true: the account transfers the input to `target` first. false: it approves exactly the input, then resets. */
+  prefund: boolean;
+  data: Hex;
+}
+
+/**
+ * The market's own Uniswap v4 pool through UniversalRouter, paying `recipient` (the account). The router's own
+ * minimum, per-hop oracle floor and deadline still apply, on top of the account's check.
+ */
+export function uniswapLeg(d: SkateDeployment, m: SkateMarket, tokenIn: Address, recipient: Address, b: SwapBounds): SwapLeg {
+  assertSkatePool(m);
+  if (b.minAmountOut <= 0n || b.minPriceX36 <= 0n) throw new Error("Swap has no price floor");
+  if (b.deadline <= 0n) throw new Error("Swap has no deadline");
+  return { target: d.uniswap.universalRouter, prefund: true, data: encodeRouterSwap(m.pool, tokenIn, recipient, b) };
+}
+
+/** A placeholder for actions with nothing to swap (the account never calls it). */
+const NO_SWAP: SwapLeg = { target: "0x0000000000000000000000000000000000000000", prefund: false, data: "0x" };
+
+/** A transaction to send from the owner's wallet. */
+export interface TxRequest {
+  to: Address;
+  data: Hex;
+}
+
+export interface AccountContext {
+  deployment: SkateDeployment;
+  market: SkateMarket;
+  account: AccountHolder;
+}
+
+/** Call the account directly, or deploy it and call it in one transaction through the factory. */
+function viaAccount(d: SkateDeployment, account: AccountHolder, data: Hex): TxRequest {
+  if (account.deployed) return { to: account.address, data };
+  if (!d.accounts) throw new Error("This deployment has no skate9 accounts");
+  return { to: d.accounts.factory, data: encodeFunctionData({ abi: accountFactoryAbi, functionName: "createAndCall", args: [data] }) };
+}
+
+/** The account's oracle tolerance: the plan's on-chain loss limit, in whole bps. */
+function deviation(maxLossBps: number): number {
+  const v = Math.ceil(maxLossBps);
+  if (!Number.isFinite(v) || v < 0 || v > 10_000) throw new Error(`Invalid oracle tolerance: ${maxLossBps}`);
+  return v;
+}
+
+/**
+ * Open or increase through the account. `a` and `maxLossBps` come from planIncrease (its args and preview); `leg`
+ * defaults to the market's Uniswap pool.
+ */
+export function accountOpenTx(ctx: AccountContext, a: OpenArgs, maxLossBps: number, leg?: SwapLeg): TxRequest {
+  const { deployment: d, market: m, account } = ctx;
+  const amountIn = a.borrowAssets + a.equityLoan;
+  const swap =
+    amountIn === 0n
+      ? NO_SWAP
+      : (leg ??
+        uniswapLeg(d, m, m.loan.address, account.address, {
+          minAmountOut: a.minCollateralOut,
+          minPriceX36: a.minPriceX36,
+          deadline: a.deadline,
+        }));
+  const data = encodeFunctionData({
+    abi: accountAbi,
+    functionName: "open",
+    args: [
+      {
+        market: m.params,
+        depositCollateral: a.equityCollateral,
+        depositLoan: a.equityLoan,
+        borrowAssets: a.borrowAssets,
+        minCollateralOut: a.minCollateralOut,
+        maxOracleDeviationBps: deviation(maxLossBps),
+        swap,
+      },
+    ],
+  });
+  return viaAccount(d, account, data);
+}
+
+/**
+ * Reduce or close through the account. A close (everything sold, or the rest withdrawn) burns every share the account
+ * holds when it lands, so a fee the keeper borrowed in between can't leave dust behind.
+ */
+export function accountReduceTx(ctx: AccountContext, a: DeleverageArgs, maxLossBps: number, leg?: SwapLeg): TxRequest {
+  const { deployment: d, market: m, account } = ctx;
+  const closes = a.withdrawRest || a.collateralToSell === maxUint256;
+  const swap =
+    leg ??
+    uniswapLeg(d, m, m.collateral.address, account.address, {
+      minAmountOut: a.minLoanOut,
+      minPriceX36: a.minPriceX36,
+      deadline: a.deadline,
+    });
+  const data = encodeFunctionData({
+    abi: accountAbi,
+    functionName: "reduce",
+    args: [
+      {
+        market: m.params,
+        repayShares: closes ? maxUint256 : a.repayShares,
+        collateralToSell: a.collateralToSell,
+        minLoanOut: a.minLoanOut,
+        maxOracleDeviationBps: deviation(maxLossBps),
+        withdrawRest: a.withdrawRest,
+        swap,
+      },
+    ],
+  });
+  return viaAccount(d, account, data);
+}
+
+/** Repay from the wallet and/or withdraw collateral through the account. No swap. */
+export function accountRepayTx(ctx: AccountContext, a: RepayArgs): TxRequest {
+  const data = encodeFunctionData({
+    abi: accountAbi,
+    functionName: "repay",
+    args: [{ market: ctx.market.params, pull: a.pull, repayShares: a.repayShares, withdrawCollateral: a.withdrawCollateral }],
+  });
+  return viaAccount(ctx.deployment, ctx.account, data);
+}
+
+/** Add collateral without borrowing (lowers leverage): an open with nothing to swap. */
+export function accountSupplyCollateralTx(ctx: AccountContext, amount: bigint): TxRequest {
+  return accountOpenTx(
+    ctx,
+    { equityCollateral: amount, equityLoan: 0n, borrowAssets: 0n, minCollateralOut: 0n, minPriceX36: 0n, deadline: 0n },
+    0,
+  );
+}
+
+/* FEE */
+
+/** Morpho's borrow share price (assets per share, 1e36), as SkateAccount.borrowSharePrice computes it. */
+export const borrowSharePrice = (s: Pick<MarketSnapshot["state"], "totalBorrowAssets" | "totalBorrowShares">): bigint =>
+  ((s.totalBorrowAssets + 1n) * ORACLE_PRICE_SCALE) / (s.totalBorrowShares + 10n ** 6n);
+
+/**
+ * skate9's fee owed by a position at the snapshot time: what the account has recorded but not collected, plus its
+ * share of the interest since the last checkpoint. The account settles exactly this at its next action.
+ */
+export function feeOwed(
+  snap: Pick<MarketSnapshot, "state" | "skateFeeBps">,
+  borrowShares: bigint,
+  account: { pendingFee: bigint; feeCheckpoint: bigint },
+): bigint {
+  const price = borrowSharePrice(snap.state);
+  const { pendingFee, feeCheckpoint } = account;
+  if (feeCheckpoint === 0n || price <= feeCheckpoint) return pendingFee;
+  const interest = (borrowShares * (price - feeCheckpoint)) / ORACLE_PRICE_SCALE;
+  return pendingFee + (interest * BigInt(snap.skateFeeBps)) / BPS;
+}
+
+/** An account's recorded fee state for a market (zeros when it isn't deployed yet). */
+export async function readAccountFeeState(
+  client: PublicClient,
+  account: AccountHolder,
+  market: SkateMarket,
+): Promise<{ pendingFee: bigint; feeCheckpoint: bigint }> {
+  if (!account.deployed) return { pendingFee: 0n, feeCheckpoint: 0n };
+  const [pendingFee, feeCheckpoint] = await Promise.all([
+    client.readContract({ address: account.address, abi: accountAbi, functionName: "pendingFee", args: [market.id] }),
+    client.readContract({ address: account.address, abi: accountAbi, functionName: "feeCheckpoint", args: [market.id] }),
+  ]);
+  return { pendingFee, feeCheckpoint };
+}
+
+/** The borrow rate with skate9's share on top: what a position actually pays, for costs and "% cheaper". */
+export const effectiveBorrowRate = (rate: number, skateFeeBps: number) => rate * (1 + skateFeeBps / 10_000);

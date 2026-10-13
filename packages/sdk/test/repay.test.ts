@@ -40,6 +40,7 @@ const deployment = {
   uniswap: { poolManager: ZERO, v4Quoter: ZERO, universalRouter: ROUTER },
   marketMaker: null,
   usdg: USDG,
+  accounts: null,
   markets: [market],
 } satisfies SkateDeployment;
 
@@ -71,6 +72,7 @@ const snap: MarketSnapshot = {
   // A pool 5% below the rate would refuse a swap close; the repay doesn't care.
   poolPrice: usdToOraclePrice(market, 0.96),
   poolDeviationBps: 537,
+  skateFeeBps: 0,
 };
 
 /** A 5x loop: 4,925 syrupUSDG against ~4,000 USDG of debt. */

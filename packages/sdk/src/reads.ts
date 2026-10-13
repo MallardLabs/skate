@@ -1,5 +1,5 @@
 import type { Address, PublicClient } from "viem";
-import { feedAbi, irmAbi, morphoAbi, oracleAbi, tokenAbi } from "./abis";
+import { accountFactoryAbi, feedAbi, irmAbi, morphoAbi, oracleAbi, tokenAbi } from "./abis";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { accrue, rateToApy, supplyApy, toAssetsUp, utilization, type MarketState } from "./math";
 import { oraclePriceToUsd } from "./position";
@@ -33,6 +33,8 @@ export interface MarketSnapshot {
   poolPrice: bigint;
   /** |pool / oracle − 1| in bps: how far the pool trades from the oracle before any trade of ours. */
   poolDeviationBps: number;
+  /** skate9's share of the interest on positions held in a skate9 account, in bps (0 without accounts). */
+  skateFeeBps: number;
 }
 
 const marketTuple = (r: readonly bigint[]): MarketState => ({
@@ -49,12 +51,15 @@ export async function readMarketSnapshot(
   d: SkateDeployment,
   market: SkateMarket,
 ): Promise<MarketSnapshot> {
-  const [block, raw, oraclePrice, feed, sqrtPriceX96] = await Promise.all([
+  const [block, raw, oraclePrice, feed, sqrtPriceX96, skateFeeBps] = await Promise.all([
     client.getBlock(),
     client.readContract({ address: d.morpho, abi: morphoAbi, functionName: "market", args: [market.id] }),
     client.readContract({ address: market.params.oracle, abi: oracleAbi, functionName: "price" }),
     client.readContract({ address: market.collateral.feed, abi: feedAbi, functionName: "latestRoundData" }),
     readPoolSqrtPrice(client, d, market.pool),
+    d.accounts
+      ? client.readContract({ address: d.accounts.factory, abi: accountFactoryAbi, functionName: "feeBps", args: [market.id] })
+      : Promise.resolve(0),
   ]);
   const poolPrice = sqrtPriceToOraclePrice(market, sqrtPriceX96);
   const stored = marketTuple(raw);
@@ -82,6 +87,7 @@ export async function readMarketSnapshot(
     swapFeeBps: market.pool.fee / 100,
     poolPrice,
     poolDeviationBps: priceDeviationBps(poolPrice, oraclePrice),
+    skateFeeBps: Number(skateFeeBps),
   };
 }
 
@@ -111,18 +117,21 @@ export async function readPosition(
 export interface WalletState {
   collateralBalance: bigint;
   loanBalance: bigint;
+  /** Allowances to `spender`: the user's skate9 account, or GeneralAdapter1 for wallet-held positions. */
   collateralAllowance: bigint;
   loanAllowance: bigint;
-  /** Whether GeneralAdapter1 may act on the user's Morpho positions. */
+  /** Whether GeneralAdapter1 may act on the user's Morpho positions (only wallet-held positions need it). */
   adapterAuthorized: boolean;
   morphoNonce: bigint;
 }
 
+/** The user's balances, allowances to `spender` (default GeneralAdapter1) and Morpho authorization. */
 export async function readWallet(
   client: PublicClient,
   d: SkateDeployment,
   market: SkateMarket,
   user: Address,
+  spender: Address = d.generalAdapter1,
 ): Promise<WalletState> {
   const t = (address: Address, functionName: "balanceOf" | "allowance", args: readonly Address[]) =>
     client.readContract({ address, abi: tokenAbi, functionName, args } as never) as Promise<bigint>;
@@ -130,8 +139,8 @@ export async function readWallet(
     await Promise.all([
       t(market.collateral.address, "balanceOf", [user]),
       t(market.loan.address, "balanceOf", [user]),
-      t(market.collateral.address, "allowance", [user, d.generalAdapter1]),
-      t(market.loan.address, "allowance", [user, d.generalAdapter1]),
+      t(market.collateral.address, "allowance", [user, spender]),
+      t(market.loan.address, "allowance", [user, spender]),
       client.readContract({
         address: d.morpho,
         abi: morphoAbi,

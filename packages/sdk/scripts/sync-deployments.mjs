@@ -59,6 +59,8 @@ for (const file of readdirSync(srcDir).filter((f) => /^\d+\.json$/.test(f))) {
     usdg: d.usdg,
     usdgFeed: d.usdgFeed,
     keeper: d.keeper,
+    accountFactory: d.accountFactory ?? null,
+    accountImplementation: d.accountImplementation ?? null,
     markets,
   });
 }

@@ -1,4 +1,5 @@
 export * from "./abis";
+export * from "./account";
 export * from "./activity";
 export * from "./bundles";
 export * from "./compare";

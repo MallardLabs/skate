@@ -35,6 +35,8 @@ export interface Preview {
    * the swap's oracle value. `worstCaseSwapCost` is this plan's actual limit in USDG and never exceeds it.
    */
   maxLossBps: number;
+  /** skate9's fee this action pays from proceeds (closes of account-held positions), in USDG. */
+  skateFee?: bigint;
 }
 
 /** Swap protection settings shared by every planner. */
@@ -324,12 +326,16 @@ export async function planClose(
     position: UserPosition;
     receive: "collateral" | "loan";
     quoter: Quoter;
+    /** skate9's fee owed by an account-held position (account.ts feeOwed). The sale covers it too. */
+    feeOwed?: bigint;
   } & ProtectionOptions,
 ): Promise<DecreasePlan> {
   const { snap, position, quoter } = p;
   const m = snap.market;
   const guard = protection(snap, p, "reduce");
-  const debtAtInclusion = bump(position.debt, ACCRUAL_BUFFER_BPS);
+  const skateFee = p.feeOwed ?? 0n;
+  // What the sale must return: the debt with an accrual buffer, plus skate9's fee, which the account pays from it.
+  const debtAtInclusion = bump(position.debt + skateFee, ACCRUAL_BUFFER_BPS);
   const eq = collateralValue(position.collateral, snap.oraclePrice) - position.debt;
   const zero = positionMetrics(m, { collateral: 0n, debt: 0n }, snap.oraclePrice);
 
@@ -365,6 +371,7 @@ export async function planClose(
         oracleDeviationBps,
         maxLossBps,
         metrics: zero,
+        skateFee,
       },
       closes: true,
     };
@@ -412,6 +419,7 @@ export async function planClose(
       oracleDeviationBps,
       maxLossBps,
       metrics: zero,
+      skateFee,
     },
     closes: true,
   };
@@ -435,18 +443,26 @@ const noSwap = { swapCost: 0n, worstCaseSwapCost: 0n, oracleDeviationBps: 0, max
  * returns what's left. With no swap there's no slippage, no MEV and no oracle limit, so it works however far the pool
  * trades from the oracle, and on a stale price.
  */
-export function planRepayClose(p: { snap: MarketSnapshot; position: UserPosition }): RepayPlan {
+export function planRepayClose(p: { snap: MarketSnapshot; position: UserPosition; feeOwed?: bigint }): RepayPlan {
   const { snap, position } = p;
   if (position.collateral === 0n && position.borrowShares === 0n) throw new Error("No position to close");
   const owes = position.borrowShares > 0n;
+  const skateFee = owes ? (p.feeOwed ?? 0n) : 0n;
   return {
     args: {
-      pull: owes ? bump(position.debt, ACCRUAL_BUFFER_BPS) : 0n,
+      // The debt with an accrual buffer, plus skate9's fee for an account-held position (paid from what's pulled).
+      pull: owes ? bump(position.debt + skateFee, ACCRUAL_BUFFER_BPS) : 0n,
       // The adapter reads the position's share balance when the bundle runs, so no dust is left behind.
       repayShares: owes ? maxUint256 : 0n,
       withdrawCollateral: position.collateral > 0n ? maxUint256 : 0n,
     },
-    preview: { collateral: 0n, debt: 0n, ...noSwap, metrics: positionMetrics(snap.market, { collateral: 0n, debt: 0n }, snap.oraclePrice) },
+    preview: {
+      collateral: 0n,
+      debt: 0n,
+      ...noSwap,
+      metrics: positionMetrics(snap.market, { collateral: 0n, debt: 0n }, snap.oraclePrice),
+      skateFee,
+    },
     returned: position.collateral,
     closes: true,
   };

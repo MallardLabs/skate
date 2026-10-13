@@ -56,6 +56,7 @@ function snapshot(): MarketSnapshot {
     swapFeeBps: 5,
     poolPrice: PRICE,
     poolDeviationBps: 0,
+    skateFeeBps: 0,
   };
 }
 

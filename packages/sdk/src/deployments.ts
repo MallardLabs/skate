@@ -52,6 +52,9 @@ export interface RawDeployment {
   usdg: string;
   usdgFeed: string;
   keeper: string;
+  /** SkateAccountFactory and its account implementation; null before script/DeployAccounts.s.sol has run. */
+  accountFactory?: string | null;
+  accountImplementation?: string | null;
   markets: RawMarket[];
 }
 
@@ -103,6 +106,11 @@ export interface SkateDeployment {
   /** Testnet-only market maker; null on mainnet, where real LPs and arbitrageurs keep pools at the market price. */
   marketMaker: Address | null;
   usdg: Address;
+  /**
+   * skate9 accounts: positions opened after the factory exists live in a per-wallet account contract (see
+   * account.ts). Null on deployments without one, where the wallet itself is the Morpho borrower.
+   */
+  accounts: { factory: Address; implementation: Address } | null;
   markets: SkateMarket[];
 }
 
@@ -149,6 +157,10 @@ function toDeployment(r: RawDeployment): SkateDeployment {
     uniswap: { poolManager: a(r.poolManager), v4Quoter: a(r.v4Quoter), universalRouter: a(r.universalRouter) },
     marketMaker: r.marketMaker ? a(r.marketMaker) : null,
     usdg: a(r.usdg),
+    accounts:
+      r.accountFactory && r.accountImplementation
+        ? { factory: a(r.accountFactory), implementation: a(r.accountImplementation) }
+        : null,
     markets: r.markets.map((m) => toMarket(r, m)),
   };
 }
