@@ -117,12 +117,12 @@ export const morphoErrors: Record<string, string> = {
 };
 
 /** SkateAccount's route step: an allowlisted router, whether it's paid up front, and the call. */
-const SWAP = "(address target, bool prefund, bytes data)";
+const SWAP = "(address target, address spender, bool prefund, bytes data)";
 
 /** SkateAccount: a wallet's own contract that holds its Morpho positions (contracts/src/SkateAccount.sol). */
 export const accountAbi = parseAbi([
-  `function open((${MP} market, uint256 depositCollateral, uint256 depositLoan, uint256 borrowAssets, uint256 minCollateralOut, uint16 maxOracleDeviationBps, ${SWAP} swap) p) returns (uint256 collateralBought)`,
-  `function reduce((${MP} market, uint256 repayShares, uint256 collateralToSell, uint256 minLoanOut, uint16 maxOracleDeviationBps, bool withdrawRest, ${SWAP} swap) p) returns (uint256 assetsRepaid)`,
+  `function open((${MP} market, uint256 depositCollateral, uint256 depositLoan, uint256 borrowAssets, uint256 minCollateralOut, uint16 maxOracleDeviationBps, uint256 deadline, ${SWAP} swap) p) returns (uint256 collateralBought)`,
+  `function reduce((${MP} market, uint256 repayShares, uint256 collateralToSell, uint256 minLoanOut, uint16 maxOracleDeviationBps, bool withdrawRest, uint256 deadline, ${SWAP} swap) p) returns (uint256 assetsRepaid)`,
   `function repay((${MP} market, uint256 pull, uint256 repayShares, uint256 withdrawCollateral) p) returns (uint256 assetsRepaid)`,
   `function chargeFee(${MP} mp)`,
   "function sweep(address token)",
@@ -143,6 +143,7 @@ export const accountAbi = parseAbi([
   "error NothingToDo()",
   "error TooLittleReceived(uint256 received, uint256 minimum)",
   "error BadDeviation()",
+  "error Expired()",
   "error Reentrancy()",
 ]);
 
@@ -154,6 +155,7 @@ export const accountFactoryAbi = parseAbi([
   "function marketConfig(bytes32 id) view returns (bool listed, uint16 feeBps)",
   "function feeBps(bytes32 id) view returns (uint16)",
   "function isRouter(address target) view returns (bool)",
+  "function isSpender(address spender) view returns (bool)",
   "function feeRecipient() view returns (address)",
   "event AccountCreated(address indexed owner, address indexed account)",
 ]);

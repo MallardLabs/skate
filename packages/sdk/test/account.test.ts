@@ -21,8 +21,8 @@ const USDG = getAddress("0x5000000000000000000000000000000000000005");
 const NVDA = getAddress("0x0100000000000000000000000000000000000001");
 const ROUTER = getAddress("0xc0000000000000000000000000000000000000c0");
 const ZERO = getAddress("0x0000000000000000000000000000000000000000");
-const FACTORY = getAddress("0x3CE91564531d1979D3d99d5193dc3A216816e1aC");
-const IMPLEMENTATION = getAddress("0x50507b6813318B75420407d8e4eF85c6222daaA5");
+const FACTORY = getAddress("0x1F692Bdced1Bb13FC2229396beB0038d05f93C40");
+const IMPLEMENTATION = getAddress("0x64677D97c102e02366A07ea599d6F21dA36a0F7c");
 const ACCOUNT = getAddress("0xacc0000000000000000000000000000000000acc");
 
 const market: SkateMarket = {
@@ -64,7 +64,7 @@ describe("account address", () => {
   it("matches the testnet factory's accountOf", () => {
     // cast call <factory> "accountOf(address)" 0x48b8…cF7 on Robinhood Chain testnet.
     const owner = getAddress("0x48b8dEC6329b6514a56BF98aC2188602D4709cF7");
-    expect(predictAccount(deployment.accounts!, owner)).toBe(getAddress("0x4A0a0C19CB503dDbD2d384d26AcbdfC3b1CBEe5B"));
+    expect(predictAccount(deployment.accounts!, owner)).toBe(getAddress("0xf3A7c1872158800d337c89BBFa76B08460C317Bd"));
   });
 });
 

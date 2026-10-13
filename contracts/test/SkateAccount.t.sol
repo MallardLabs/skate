@@ -58,6 +58,7 @@ contract SkateAccountTest is SkateTestBase {
         factory.setRouter(d.uniswap.universalRouter, true);
         aggregator = new MockAggregator();
         factory.setRouter(address(aggregator), true);
+        factory.setSpender(address(aggregator), true);
 
         acct = factory.accountOf(user);
         vm.startPrank(user);
@@ -75,6 +76,7 @@ contract SkateAccountTest is SkateTestBase {
     function urSwap(address tokenIn) internal view returns (Swap memory) {
         return Swap({
             target: d.uniswap.universalRouter,
+            spender: address(0),
             prefund: true,
             data: SkateBundles.swapCalldata(
                 market(NVDA).poolKey, tokenIn, SkateBundles.Bounds(0, 0), acct, block.timestamp
@@ -95,6 +97,7 @@ contract SkateAccountTest is SkateTestBase {
             borrowAssets: borrowAssets,
             minCollateralOut: minOut,
             maxOracleDeviationBps: DEV_BPS,
+            deadline: block.timestamp + DEADLINE,
             swap: s
         });
     }
@@ -120,6 +123,7 @@ contract SkateAccountTest is SkateTestBase {
             minLoanOut: debt,
             maxOracleDeviationBps: DEV_BPS,
             withdrawRest: withdrawRest,
+            deadline: block.timestamp + DEADLINE,
             swap: urSwap(address(market(NVDA).token))
         });
     }
@@ -207,6 +211,7 @@ contract SkateAccountTest is SkateTestBase {
         SkateAccount.OpenParams memory p = openArgs(10e18, 30_000, urSwap(address(d.usdg)));
         p.swap = Swap({
             target: address(aggregator),
+            spender: address(aggregator),
             prefund: false,
             data: abi.encodeCall(
                 MockAggregator.swap,
@@ -235,6 +240,7 @@ contract SkateAccountTest is SkateTestBase {
         SkateAccount.OpenParams memory p = openArgs(10e18, 30_000, urSwap(address(d.usdg)));
         p.swap = Swap({
             target: address(thief),
+            spender: address(thief),
             prefund: false,
             data: abi.encodeCall(MockThief.swap, (address(d.usdg), p.borrowAssets, attacker))
         });
@@ -246,14 +252,54 @@ contract SkateAccountTest is SkateTestBase {
     function test_listedThief_stillCaughtByBalanceCheck() public {
         MockThief thief = new MockThief();
         factory.setRouter(address(thief), true);
+        factory.setSpender(address(thief), true);
         SkateAccount.OpenParams memory p = openArgs(10e18, 30_000, urSwap(address(d.usdg)));
         p.swap = Swap({
             target: address(thief),
+            spender: address(thief),
             prefund: false,
             data: abi.encodeCall(MockThief.swap, (address(d.usdg), p.borrowAssets, attacker))
         });
         vm.prank(user);
         vm.expectRevert(abi.encodeWithSelector(SkateAccount.TooLittleReceived.selector, 0, p.minCollateralOut));
+        factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
+    }
+
+    function test_unlistedSpender_reverts() public {
+        SkateAccount.OpenParams memory p = openArgs(10e18, 30_000, urSwap(address(d.usdg)));
+        p.swap = Swap({
+            target: address(aggregator),
+            spender: makeAddr("someone"),
+            prefund: false,
+            data: abi.encodeCall(
+                MockAggregator.swap,
+                (d.uniswap.universalRouter, market(NVDA).poolKey, address(d.usdg), p.borrowAssets, acct)
+            )
+        });
+        vm.prank(user);
+        vm.expectRevert(SkateAccount.RouterNotAllowed.selector);
+        factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
+    }
+
+    function test_tokenAsRouter_refusedEvenIfListed() public {
+        factory.setRouter(address(d.usdg), true);
+        SkateAccount.OpenParams memory p = openArgs(10e18, 30_000, urSwap(address(d.usdg)));
+        p.swap = Swap({
+            target: address(d.usdg),
+            spender: address(0),
+            prefund: true,
+            data: abi.encodeCall(IERC20.transfer, (attacker, 1))
+        });
+        vm.prank(user);
+        vm.expectRevert(SkateAccount.RouterNotAllowed.selector);
+        factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
+    }
+
+    function test_expiredAction_reverts() public {
+        SkateAccount.OpenParams memory p = openArgs(10e18, 30_000, urSwap(address(d.usdg)));
+        vm.warp(p.deadline + 1);
+        vm.prank(user);
+        vm.expectRevert(SkateAccount.Expired.selector);
         factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
     }
 

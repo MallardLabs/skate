@@ -35,10 +35,12 @@ contract SkateAccountFactory is ISkateAccountFactory {
 
     mapping(Id => MarketConfig) public marketConfig;
     mapping(address => bool) public isRouter;
+    mapping(address => bool) public isSpender;
 
     event AccountCreated(address indexed owner, address indexed account);
     event MarketSet(Id indexed id, bool listed, uint16 feeBps);
     event RouterSet(address indexed target, bool allowed);
+    event SpenderSet(address indexed spender, bool allowed);
     event FeeRecipientSet(address indexed recipient);
     event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
@@ -113,6 +115,14 @@ contract SkateAccountFactory is ISkateAccountFactory {
         if (target == address(0)) revert ZeroAddress();
         isRouter[target] = allowed;
         emit RouterSet(target, allowed);
+    }
+
+    /// @notice Allow or disallow an approval target. Usually the router itself; for some aggregators a separate,
+    /// stable contract (0x's AllowanceHolder) or one their quote names (Rialto).
+    function setSpender(address spender, bool allowed) external onlyOwner {
+        if (spender == address(0)) revert ZeroAddress();
+        isSpender[spender] = allowed;
+        emit SpenderSet(spender, allowed);
     }
 
     function setFeeRecipient(address recipient) external onlyOwner {

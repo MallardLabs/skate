@@ -46,13 +46,18 @@ export async function readHolder(client: PublicClient, d: SkateDeployment, owner
   return { kind: "account", address, deployed: !!code && code !== "0x" };
 }
 
-/** One route step for SkateAccount: an allowlisted router, whether to pay it up front, and the call. */
+/** One route step for SkateAccount: an allowlisted router, how it's paid, and the call. */
 export interface SwapLeg {
+  /** Allowlisted router the account calls. */
   target: Address;
+  /** Allowlisted approval target, often the router itself (ignored when prefunding). */
+  spender: Address;
   /** true: the account transfers the input to `target` first. false: it approves exactly the input, then resets. */
   prefund: boolean;
   data: Hex;
 }
+
+const ZERO_ADDRESS: Address = "0x0000000000000000000000000000000000000000";
 
 /**
  * The market's own Uniswap v4 pool through UniversalRouter, paying `recipient` (the account). The router's own
@@ -62,11 +67,11 @@ export function uniswapLeg(d: SkateDeployment, m: SkateMarket, tokenIn: Address,
   assertSkatePool(m);
   if (b.minAmountOut <= 0n || b.minPriceX36 <= 0n) throw new Error("Swap has no price floor");
   if (b.deadline <= 0n) throw new Error("Swap has no deadline");
-  return { target: d.uniswap.universalRouter, prefund: true, data: encodeRouterSwap(m.pool, tokenIn, recipient, b) };
+  return { target: d.uniswap.universalRouter, spender: ZERO_ADDRESS, prefund: true, data: encodeRouterSwap(m.pool, tokenIn, recipient, b) };
 }
 
 /** A placeholder for actions with nothing to swap (the account never calls it). */
-const NO_SWAP: SwapLeg = { target: "0x0000000000000000000000000000000000000000", prefund: false, data: "0x" };
+const NO_SWAP: SwapLeg = { target: ZERO_ADDRESS, spender: ZERO_ADDRESS, prefund: false, data: "0x" };
 
 /** A transaction to send from the owner's wallet. */
 export interface TxRequest {
@@ -121,6 +126,7 @@ export function accountOpenTx(ctx: AccountContext, a: OpenArgs, maxLossBps: numb
         borrowAssets: a.borrowAssets,
         minCollateralOut: a.minCollateralOut,
         maxOracleDeviationBps: deviation(maxLossBps),
+        deadline: a.deadline,
         swap,
       },
     ],
@@ -153,6 +159,7 @@ export function accountReduceTx(ctx: AccountContext, a: DeleverageArgs, maxLossB
         minLoanOut: a.minLoanOut,
         maxOracleDeviationBps: deviation(maxLossBps),
         withdrawRest: a.withdrawRest,
+        deadline: a.deadline,
         swap,
       },
     ],
@@ -170,11 +177,11 @@ export function accountRepayTx(ctx: AccountContext, a: RepayArgs): TxRequest {
   return viaAccount(ctx.deployment, ctx.account, data);
 }
 
-/** Add collateral without borrowing (lowers leverage): an open with nothing to swap. */
+/** Add collateral without borrowing (lowers leverage): an open with nothing to swap, so no deadline to keep. */
 export function accountSupplyCollateralTx(ctx: AccountContext, amount: bigint): TxRequest {
   return accountOpenTx(
     ctx,
-    { equityCollateral: amount, equityLoan: 0n, borrowAssets: 0n, minCollateralOut: 0n, minPriceX36: 0n, deadline: 0n },
+    { equityCollateral: amount, equityLoan: 0n, borrowAssets: 0n, minCollateralOut: 0n, minPriceX36: 0n, deadline: maxUint256 },
     0,
   );
 }

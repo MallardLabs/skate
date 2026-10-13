@@ -11,6 +11,7 @@ import {MarketParamsLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/Mar
 /// @notice What an account needs from its factory: who it may swap through, which markets it may open, and the fee.
 interface ISkateAccountFactory {
     function isRouter(address target) external view returns (bool);
+    function isSpender(address spender) external view returns (bool);
     function isListed(Id id) external view returns (bool);
     function feeBps(Id id) external view returns (uint16);
     function feeRecipient() external view returns (address);
@@ -21,8 +22,11 @@ interface ISkateAccountFactory {
 struct Swap {
     /// Allowlisted router to call.
     address target;
+    /// Allowlisted approval target, often the router itself (0x approves AllowanceHolder, Rialto names its own).
+    /// Ignored when prefunding.
+    address spender;
     /// true: transfer the input to `target` before the call (UniversalRouter style). false: approve exactly the
-    /// input to `target`, call, then reset the approval (aggregator style).
+    /// input to `spender`, call `target`, then reset the approval (aggregator style).
     bool prefund;
     /// The router call. Its output must come back to this account.
     bytes data;
@@ -57,6 +61,8 @@ contract SkateAccount {
         uint256 minCollateralOut;
         /// How far below the oracle value the swap may fill, in bps.
         uint16 maxOracleDeviationBps;
+        /// Unix seconds after which the action reverts. Some routes (0x, Velora) carry no deadline of their own.
+        uint256 deadline;
         Swap swap;
     }
 
@@ -71,6 +77,8 @@ contract SkateAccount {
         uint16 maxOracleDeviationBps;
         /// Send the remaining collateral to the owner afterwards (a full close that keeps the asset).
         bool withdrawRest;
+        /// Unix seconds after which the action reverts.
+        uint256 deadline;
         Swap swap;
     }
 
@@ -105,6 +113,8 @@ contract SkateAccount {
     /// @dev Fee is only collected by borrowing while the debt stays under this share of the position's max borrow, so
     /// collecting it can never be what pushes a position into liquidation.
     uint256 internal constant FEE_BORROW_HEADROOM_BPS = 9_500;
+    /// @dev Canonical Permit2: never a valid router, since an approval to it would outlive the swap.
+    address internal constant PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
 
     IMorpho public immutable MORPHO;
     ISkateAccountFactory public immutable FACTORY;
@@ -151,6 +161,7 @@ contract SkateAccount {
     error NothingToDo();
     error TooLittleReceived(uint256 received, uint256 minimum);
     error BadDeviation();
+    error Expired();
 
     constructor(IMorpho morpho, ISkateAccountFactory factory) {
         MORPHO = morpho;
@@ -186,6 +197,7 @@ contract SkateAccount {
     ///   pull deposits -> supplyCollateral(deposit + minOut) { borrow -> swap to collateral } -> supply surplus
     ///   -> collect fee -> refund leftovers.
     function open(OpenParams calldata p) external onlyOwner lock returns (uint256 collateralBought) {
+        if (block.timestamp > p.deadline) revert Expired();
         MarketParams memory mp = p.market;
         Id id = mp.id();
         if (!FACTORY.isListed(id)) revert MarketNotListed();
@@ -229,6 +241,7 @@ contract SkateAccount {
     /// @notice Reduce or close a position in one call:
     ///   repay(shares) { withdraw collateral -> swap to loan token } -> pay fee -> [withdraw rest] -> refund.
     function reduce(ReduceParams calldata p) external onlyOwner lock returns (uint256 assetsRepaid) {
+        if (block.timestamp > p.deadline) revert Expired();
         MarketParams memory mp = p.market;
         Id id = mp.id();
         _accrueFee(mp, id);
@@ -424,12 +437,15 @@ contract SkateAccount {
         returns (uint256 out)
     {
         Swap memory s = c.swap;
-        if (!FACTORY.isRouter(s.target)) revert RouterNotAllowed();
+        if (!FACTORY.isRouter(s.target) || _dangerous(s.target, tokenIn, tokenOut)) revert RouterNotAllowed();
+        if (!s.prefund && (!FACTORY.isSpender(s.spender) || _dangerous(s.spender, tokenIn, tokenOut))) {
+            revert RouterNotAllowed();
+        }
         if (c.maxOracleDeviationBps > BPS) revert BadDeviation();
 
         uint256 before = IERC20(tokenOut).balanceOf(address(this));
         if (s.prefund) IERC20(tokenIn).safeTransfer(s.target, amountIn);
-        else IERC20(tokenIn).forceApprove(s.target, amountIn);
+        else IERC20(tokenIn).forceApprove(s.spender, amountIn);
 
         (bool ok, bytes memory ret) = s.target.call(s.data);
         if (!ok) {
@@ -437,7 +453,7 @@ contract SkateAccount {
                 revert(add(ret, 0x20), mload(ret))
             }
         }
-        if (!s.prefund) IERC20(tokenIn).forceApprove(s.target, 0);
+        if (!s.prefund) IERC20(tokenIn).forceApprove(s.spender, 0);
 
         out = IERC20(tokenOut).balanceOf(address(this)) - before;
         uint256 price = IOracle(c.market.oracle).price();
@@ -446,6 +462,12 @@ contract SkateAccount {
         uint256 minimum = c.minOut > floor ? c.minOut : floor;
         if (out < minimum) revert TooLittleReceived(out, minimum);
         emit Swapped(s.target, tokenIn, amountIn, tokenOut, out);
+    }
+
+    /// @dev Addresses a route may never call or be approved: this account, Morpho, the factory, Permit2, the tokens.
+    function _dangerous(address a, address tokenIn, address tokenOut) internal view returns (bool) {
+        return a == address(this) || a == address(MORPHO) || a == address(FACTORY) || a == PERMIT2 || a == tokenIn
+            || a == tokenOut;
     }
 
     function _refund(IERC20 token) internal {
