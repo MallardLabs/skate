@@ -1,6 +1,7 @@
 import { encodeAbiParameters, encodeFunctionData, keccak256, maxUint256, type Address, type Hex } from "viem";
-import { bundler3Abi, generalAdapter1Abi, morphoAbi, swapperAbi } from "./abis";
+import { bundler3Abi, generalAdapter1Abi, morphoAbi } from "./abis";
 import type { MarketParams, SkateDeployment, SkateMarket } from "./deployments";
+import { assertSkatePool, encodeRouterSwap } from "./swap";
 
 /** Bundler3's Call struct. */
 export interface Call {
@@ -58,6 +59,17 @@ const ga1 = (functionName: string, args: readonly unknown[]): Hex =>
 
 const mp = (m: MarketParams) => m;
 
+/** The swap inside a bundle: always the market's own pool, always with a minimum, an oracle floor and a deadline. */
+function swapCall(d: SkateDeployment, m: SkateMarket, tokenIn: Address, minOut: bigint, minPriceX36: bigint, deadline: bigint): Call {
+  assertSkatePool(m);
+  if (minOut <= 0n || minPriceX36 <= 0n) throw new Error("Swap has no price floor");
+  if (deadline <= 0n) throw new Error("Swap has no deadline");
+  return call(
+    d.uniswap.universalRouter,
+    encodeRouterSwap(m.pool, tokenIn, d.generalAdapter1, { minAmountOut: minOut, minPriceX36, deadline }),
+  );
+}
+
 /** Optional first call: Morpho.setAuthorizationWithSig, so first-time users skip a separate authorize transaction. */
 export interface SignedAuthorization {
   authorization: { authorizer: Address; authorized: Address; isAuthorized: boolean; nonce: bigint; deadline: bigint };
@@ -78,15 +90,24 @@ export interface OpenArgs {
   equityLoan: bigint;
   /** USDG borrowed and swapped into collateral. */
   borrowAssets: bigint;
-  /** Minimum collateral the swap must produce; supplied on top of `equityCollateral`. */
+  /**
+   * Minimum collateral the swap must produce: the oracle-sized target, or the oracle limit on the USDG sold if higher.
+   * Supplied on top of `equityCollateral`.
+   */
   minCollateralOut: bigint;
+  /** Oracle price floor for the swap: minimum collateral per USDG, raw units scaled 1e36. */
+  minPriceX36: bigint;
+  /** Unix seconds after which the swap reverts. */
+  deadline: bigint;
   authorization?: SignedAuthorization;
 }
 
 /**
  * Open or increase a leveraged long in one transaction:
  *   pull equity -> supplyCollateral(equity + minOut) { borrow USDG -> swap to collateral } -> re-supply surplus -> sweep.
- * Morpho credits the collateral before the callback, so the borrow inside it is already backed.
+ * Morpho credits the collateral before the callback, so the borrow inside it is already backed. The swap pays the
+ * UniversalRouter and sells its balance in the market's v4 pool (see swap.ts); a fill below the minimum, below the
+ * oracle floor, or after the deadline reverts the whole bundle.
  */
 export function buildOpenBundle(ctx: BundleContext, a: OpenArgs): Call[] {
   const { deployment: d, market: m, user } = ctx;
@@ -94,17 +115,12 @@ export function buildOpenBundle(ctx: BundleContext, a: OpenArgs): Call[] {
   const collateralToken = m.collateral.address;
   const loanToken = m.loan.address;
 
+  const router = d.uniswap.universalRouter;
+
   const inner: Call[] = [
     // Morpho rejects zero borrows, so a USDG-equity-only 1x open skips it.
-    ...(a.borrowAssets > 0n ? [call(adapter, ga1("morphoBorrow", [mp(m.params), a.borrowAssets, 0n, 0n, d.swapper]))] : []),
-    call(
-      d.swapper,
-      encodeFunctionData({
-        abi: swapperAbi,
-        functionName: "swapExactBalance",
-        args: [loanToken, collateralToken, a.minCollateralOut, adapter],
-      }),
-    ),
+    ...(a.borrowAssets > 0n ? [call(adapter, ga1("morphoBorrow", [mp(m.params), a.borrowAssets, 0n, 0n, router]))] : []),
+    swapCall(d, m, loanToken, a.minCollateralOut, a.minPriceX36, a.deadline),
   ];
 
   const bundle: Call[] = [];
@@ -113,8 +129,8 @@ export function buildOpenBundle(ctx: BundleContext, a: OpenArgs): Call[] {
     bundle.push(call(adapter, ga1("erc20TransferFrom", [collateralToken, adapter, a.equityCollateral])));
   }
   if (a.equityLoan > 0n) {
-    // USDG equity goes straight to the swapper; the inner swap sells it together with the borrow.
-    bundle.push(call(adapter, ga1("erc20TransferFrom", [loanToken, d.swapper, a.equityLoan])));
+    // USDG equity goes straight to the router; the inner swap sells it together with the borrow.
+    bundle.push(call(adapter, ga1("erc20TransferFrom", [loanToken, router, a.equityLoan])));
   }
   bundle.push(
     callWithCallback(
@@ -137,6 +153,10 @@ export interface DeleverageArgs {
   collateralToSell: bigint;
   /** Minimum USDG the swap must return. Must cover the assets owed for `repayShares`. */
   minLoanOut: bigint;
+  /** Oracle price floor for the swap: minimum USDG per collateral, raw units scaled 1e36. */
+  minPriceX36: bigint;
+  /** Unix seconds after which the swap reverts. */
+  deadline: bigint;
   /** Withdraw all remaining collateral to the wallet afterwards (full close, keeping the asset). */
   withdrawRest: boolean;
   authorization?: SignedAuthorization;
@@ -150,17 +170,11 @@ export interface DeleverageArgs {
 export function buildDeleverageBundle(ctx: BundleContext, a: DeleverageArgs): Call[] {
   const { deployment: d, market: m, user } = ctx;
   const adapter = d.generalAdapter1;
+  const router = d.uniswap.universalRouter;
 
   const inner: Call[] = [
-    call(adapter, ga1("morphoWithdrawCollateral", [mp(m.params), a.collateralToSell, d.swapper])),
-    call(
-      d.swapper,
-      encodeFunctionData({
-        abi: swapperAbi,
-        functionName: "swapExactBalance",
-        args: [m.collateral.address, m.loan.address, a.minLoanOut, adapter],
-      }),
-    ),
+    call(adapter, ga1("morphoWithdrawCollateral", [mp(m.params), a.collateralToSell, router])),
+    swapCall(d, m, m.collateral.address, a.minLoanOut, a.minPriceX36, a.deadline),
   ];
 
   const bundle: Call[] = [];
@@ -175,6 +189,41 @@ export function buildDeleverageBundle(ctx: BundleContext, a: DeleverageArgs): Ca
   if (a.withdrawRest) {
     bundle.push(call(adapter, ga1("morphoWithdrawCollateral", [mp(m.params), maxUint256, user])));
   }
+  bundle.push(call(adapter, ga1("erc20Transfer", [m.loan.address, user, maxUint256])));
+  return bundle;
+}
+
+export interface RepayArgs {
+  /** USDG pulled from the wallet. It must cover what `repayShares` owes when the bundle lands; the rest comes back. */
+  pull: bigint;
+  /** Borrow shares to burn: maxUint256 burns the position's whole balance when the bundle runs, 0 skips the repay. */
+  repayShares: bigint;
+  /** Collateral withdrawn to the wallet afterwards: maxUint256 for all of it, 0 for none. */
+  withdrawCollateral: bigint;
+  authorization?: SignedAuthorization;
+}
+
+/**
+ * Repay from the wallet, with no swap:
+ *   pull USDG -> repay(shares) -> [withdraw collateral] -> sweep USDG.
+ * Nothing goes through the pool, so its price doesn't matter. Withdrawing needs the adapter's Morpho authorization;
+ * repaying alone doesn't.
+ */
+export function buildRepayBundle(ctx: BundleContext, a: RepayArgs): Call[] {
+  const { deployment: d, market: m, user } = ctx;
+  const adapter = d.generalAdapter1;
+  const bundle: Call[] = [];
+  if (a.authorization) bundle.push(authorizationCall(d, a.authorization));
+  if (a.repayShares > 0n) {
+    if (a.pull <= 0n) throw new Error("Repay pulls no USDG");
+    bundle.push(call(adapter, ga1("erc20TransferFrom", [m.loan.address, adapter, a.pull])));
+    bundle.push(call(adapter, ga1("morphoRepay", [mp(m.params), 0n, a.repayShares, maxUint256, user, "0x"])));
+  }
+  if (a.withdrawCollateral > 0n) {
+    bundle.push(call(adapter, ga1("morphoWithdrawCollateral", [mp(m.params), a.withdrawCollateral, user])));
+  }
+  if (bundle.length === (a.authorization ? 1 : 0)) throw new Error("Nothing to repay or withdraw");
+  // What the repay didn't need goes back to the wallet (a no-op when nothing's left).
   bundle.push(call(adapter, ga1("erc20Transfer", [m.loan.address, user, maxUint256])));
   return bundle;
 }
@@ -217,7 +266,7 @@ export function authorizationTypedData(args: {
 
 /**
  * Gas limit for a bundle: the node's estimate plus 30%. Bundles nest several calls deep (Bundler3 → adapter → Morpho
- * → callback → Bundler3 → swapper), and under the 63/64 forwarding rule a bare estimate can run out of gas in the
+ * → callback → Bundler3 → UniversalRouter → PoolManager), and under the 63/64 forwarding rule a bare estimate can run out of gas in the
  * innermost call once the state moves by a block.
  */
 export async function estimateBundleGas(

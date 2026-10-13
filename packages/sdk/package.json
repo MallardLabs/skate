@@ -11,6 +11,7 @@
     "test": "vitest run",
     "sync-deployments": "node scripts/sync-deployments.mjs",
     "smoke:testnet": "tsx scripts/testnet-smoke.ts",
+    "demo:seed": "tsx scripts/demo-seed.ts",
     "rates": "tsx scripts/rates.ts",
     "liquidation-lab": "tsx scripts/liquidation-lab.ts",
     "lab:price": "tsx scripts/lab-price.ts",

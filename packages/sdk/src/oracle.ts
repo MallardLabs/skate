@@ -1,0 +1,158 @@
+import { getAbiItem, type Address, type PublicClient } from "viem";
+import { chainlinkOracleAbi, feedAbi, oracleAbi } from "./abis";
+import { LOG_RANGE } from "./activity";
+
+/**
+ * Historical Morpho oracle prices without archive state (Robinhood Chain's public RPC keeps only ~10 minutes of it).
+ * MorphoChainlinkOracleV2's price() is a pure function of its feeds' latest answers:
+ *
+ *   price = SCALE_FACTOR × base1 × base2 / (quote1 × quote2)     (an unset feed counts as 1)
+ *
+ * The scale and feeds are immutables, readable at the latest block, and every feed update emits AnswerUpdated. So the
+ * price at the end of block B is the formula over each feed's last AnswerUpdated at or before B. An oracle with an
+ * ERC-4626 vault also needs the vault's rate at B, which no log carries; those blocks fall back to an archive read.
+ */
+
+export interface ChainlinkOracleConfig {
+  baseFeed1: Address;
+  baseFeed2: Address;
+  quoteFeed1: Address;
+  quoteFeed2: Address;
+  scaleFactor: bigint;
+  /** A base or quote vault is set, so the price can't be rebuilt from feed logs. */
+  hasVaults: boolean;
+}
+
+export interface FeedUpdate {
+  blockNumber: bigint;
+  logIndex: number;
+  answer: bigint;
+}
+
+const isZero = (a: Address) => BigInt(a) === 0n;
+
+/** Reads a MorphoChainlinkOracleV2's feeds and scale (immutables, so the latest block is fine). */
+export async function readChainlinkOracle(client: PublicClient, oracle: Address): Promise<ChainlinkOracleConfig> {
+  const read = <F extends (typeof chainlinkOracleAbi)[number]["name"]>(functionName: F) =>
+    client.readContract({ address: oracle, abi: chainlinkOracleAbi, functionName });
+  const [baseVault, quoteVault, baseFeed1, baseFeed2, quoteFeed1, quoteFeed2, scaleFactor] = await Promise.all([
+    read("BASE_VAULT"),
+    read("QUOTE_VAULT"),
+    read("BASE_FEED_1"),
+    read("BASE_FEED_2"),
+    read("QUOTE_FEED_1"),
+    read("QUOTE_FEED_2"),
+    read("SCALE_FACTOR"),
+  ]);
+  return {
+    baseFeed1: baseFeed1 as Address,
+    baseFeed2: baseFeed2 as Address,
+    quoteFeed1: quoteFeed1 as Address,
+    quoteFeed2: quoteFeed2 as Address,
+    scaleFactor: scaleFactor as bigint,
+    hasVaults: !isZero(baseVault as Address) || !isZero(quoteVault as Address),
+  };
+}
+
+/** Pure: the oracle's price given each feed's answer, rounded down like mulDiv. Undefined if an answer is missing. */
+export function chainlinkOraclePrice(c: ChainlinkOracleConfig, answer: (feed: Address) => bigint | undefined): bigint | undefined {
+  if (c.hasVaults) return undefined;
+  const [b1, b2, q1, q2] = [c.baseFeed1, c.baseFeed2, c.quoteFeed1, c.quoteFeed2].map((f) => (isZero(f) ? 1n : answer(f)));
+  if (b1 === undefined || b2 === undefined || q1 === undefined || q2 === undefined) return undefined;
+  // price() reverts on a negative answer or a zero quote.
+  if (b1 < 0n || b2 < 0n || q1 <= 0n || q2 <= 0n) return undefined;
+  return (c.scaleFactor * b1 * b2) / (q1 * q2);
+}
+
+/** Pure: the answer in force at the end of `block`, i.e. the last update at or before it. */
+export function answerAt(updates: readonly FeedUpdate[], block: bigint): bigint | undefined {
+  let last: FeedUpdate | undefined;
+  for (const u of updates) {
+    if (u.blockNumber > block) continue;
+    if (!last || u.blockNumber > last.blockNumber || (u.blockNumber === last.blockNumber && u.logIndex > last.logIndex)) last = u;
+  }
+  return last?.answer;
+}
+
+/** First look-back window: about an hour of Robinhood Chain blocks, so a feed updating every few minutes shows up. */
+const FEED_WINDOW = 32_768n;
+
+/**
+ * A feed's answer at the end of each block, from its AnswerUpdated logs. Scans back from the newest block in windows
+ * that grow 8× while a block's answer is still further back (a stock feed is silent over the weekend), so blocks close
+ * together share one query. Stops at `fromBlock`; a block with no update since then is left out.
+ */
+export async function readFeedAnswers(
+  client: PublicClient,
+  feed: Address,
+  blocks: readonly bigint[],
+  fromBlock: bigint,
+): Promise<Map<bigint, bigint>> {
+  const event = getAbiItem({ abi: feedAbi, name: "AnswerUpdated" });
+  const out = new Map<bigint, bigint>();
+  let pending = [...new Set(blocks)].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0)); // newest first
+  let to = pending[0];
+  let span = FEED_WINDOW;
+  while (to !== undefined && to >= fromBlock) {
+    const from = to - span + 1n > fromBlock ? to - span + 1n : fromBlock;
+    const logs = await client.getLogs({ address: feed, event, fromBlock: from, toBlock: to });
+    const updates = logs.map((l) => ({ blockNumber: l.blockNumber, logIndex: l.logIndex, answer: l.args.current! }));
+    // Everything after `from` up to each block has now been seen (earlier windows covered the rest), so the latest
+    // update here is the answer. A block in the window with none here has its answer further back.
+    for (const b of pending) {
+      if (b < from) continue;
+      const a = answerAt(updates, b);
+      if (a !== undefined) out.set(b, a);
+    }
+    pending = pending.filter((b) => !out.has(b));
+    if (pending.some((b) => b >= from)) {
+      to = from - 1n;
+      span = span * 8n < LOG_RANGE ? span * 8n : LOG_RANGE;
+    } else {
+      to = pending[0];
+      span = FEED_WINDOW;
+    }
+  }
+  return out;
+}
+
+/**
+ * The oracle's price at the end of each block. Rebuilt from feed logs when the oracle is a vault-free
+ * MorphoChainlinkOracleV2; any block that can't be (another oracle, a feed that doesn't log) is read from archive state
+ * instead. Blocks neither can price are left out.
+ */
+export async function readOraclePrices(
+  client: PublicClient,
+  oracle: Address,
+  blocks: readonly bigint[],
+  opts: { fromBlock: bigint },
+): Promise<Map<bigint, bigint>> {
+  const out = new Map<bigint, bigint>();
+  const config = await readChainlinkOracle(client, oracle).catch(() => null);
+  if (config && !config.hasVaults) {
+    const feeds = [config.baseFeed1, config.baseFeed2, config.quoteFeed1, config.quoteFeed2].filter((f) => !isZero(f));
+    const answers = new Map(
+      await Promise.all(
+        feeds.map(
+          async (f) =>
+            [f.toLowerCase(), await readFeedAnswers(client, f, blocks, opts.fromBlock).catch(() => new Map<bigint, bigint>())] as const,
+        ),
+      ),
+    );
+    for (const b of blocks) {
+      const p = chainlinkOraclePrice(config, (f) => answers.get(f.toLowerCase())?.get(b));
+      if (p !== undefined) out.set(b, p);
+    }
+  }
+  const rest = blocks.filter((b) => !out.has(b));
+  const archived = await Promise.all(
+    rest.map((b) =>
+      client.readContract({ address: oracle, abi: oracleAbi, functionName: "price", blockNumber: b }).catch(() => undefined),
+    ),
+  );
+  rest.forEach((b, i) => {
+    const p = archived[i];
+    if (p !== undefined) out.set(b, p);
+  });
+  return out;
+}

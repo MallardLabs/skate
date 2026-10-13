@@ -116,9 +116,12 @@ export function breakEvenDays(loop: Omit<LoopCostInput, "holdDays">, perp: Omit<
   return Math.max(fixedGap / dailyEdge, 0);
 }
 
-/** Pick the rate to compare against for a holding period: short holds use the live rate, longer holds averages. */
+/**
+ * Pick the rate to compare against for a holding period: short holds use the live rate, longer holds averages. A venue
+ * without history has no rate for a longer hold: one hour's funding swings too much to stand in for a month's.
+ */
 export function representativeFunding(f: VenueFunding, holdDays: number): number | null {
   if (holdDays <= 2) return f.currentApr ?? f.apr7d ?? f.apr30d;
-  if (holdDays <= 14) return f.apr7d ?? f.apr30d ?? f.currentApr;
-  return f.apr30d ?? f.apr7d ?? f.currentApr;
+  if (holdDays <= 14) return f.apr7d ?? f.apr30d;
+  return f.apr30d ?? f.apr7d;
 }

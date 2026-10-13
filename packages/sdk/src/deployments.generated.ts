@@ -4,42 +4,66 @@ import type { RawDeployment } from "./deployments";
 export const rawDeployments: RawDeployment[] = [
   {
     "chainId": 31337,
-    "deployedAtBlock": 34,
-    "morpho": "0x99bbA657f2BbC93c02D617f8bA121cB8Fc104Acf",
-    "adaptiveCurveIrm": "0x0E801D84Fa97b50751Dbf25036d067dCf18858bF",
-    "bundler3": "0x9d4454B023096f34B160D6B654540c56A1F81688",
-    "generalAdapter1": "0x5eb3Bc0a489C5A8288765d2336659EbCA68FCd00",
-    "swapper": "0x809d550fca64d94Bd9F66E60752A544199cfAC3D",
-    "usdg": "0x1291Be112d480055DaFd8a610b7d1e203891C274",
-    "usdgFeed": "0x5f3f1dBD7B74C6B46e8c44f98792A1dAf8d69154",
+    "deployedAtBlock": 1,
+    "morpho": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+    "adaptiveCurveIrm": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
+    "bundler3": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+    "generalAdapter1": "0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9",
+    "poolManager": "0x0165878A594ca255338adfa4d48449f69242Eb8F",
+    "v4Quoter": "0xa513E6E4b8f2a923D98304ec87F64353C4D5C853",
+    "universalRouter": "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6",
+    "marketMaker": "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318",
+    "usdg": "0xB7f8BC63BbcaD18155201308C8f3540b07f84F5e",
+    "usdgFeed": "0xA51c1fc2f0D1a1b8494Ed1FE312d7C3a78Ed91C0",
     "keeper": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
     "markets": [
       {
         "symbol": "cbBTC",
-        "id": "0x88c98fde2a45770486d2dc02687b7f25d29acbf4ee04b9e77fed65bee12d25c2",
-        "collateralToken": "0x82e01223d51Eb87e16A03E24687EDF0F294da6f1",
+        "id": "0x0d4c5d04650c91043a39b149705e28c96dc0f3a0b94875ead5a33687220f065b",
+        "collateralToken": "0x9A676e781A523b5d0C0e43731313A708CB607508",
         "collateralDecimals": 8,
-        "feed": "0x2bdCC0de6bE1f7D2ee689a0342D76F52E8EFABa3",
-        "oracle": "0x86E18a0DaC1654A0AE8E058F69e4B2440E659b08",
-        "lltv": "860000000000000000"
+        "feed": "0x0B306BF915C4d645ff596e518fAf3F9669b97016",
+        "oracle": "0x0c399DCF65c350641149006873c3508938D92A25",
+        "lltv": "860000000000000000",
+        "poolFee": 500,
+        "poolTickSpacing": 10,
+        "poolHooks": "0x0000000000000000000000000000000000000000"
+      },
+      {
+        "symbol": "syrupUSDG",
+        "id": "0xdaa02f23e9373da159f359178a6c318fbf308750a3a1decdff03be2f0e8015b0",
+        "collateralToken": "0x36C02dA8a0983159322a80FFE9F24b1acfF8B570",
+        "collateralDecimals": 6,
+        "feed": "0x809d550fca64d94Bd9F66E60752A544199cfAC3D",
+        "oracle": "0x58c3A484234D869385B56d5196EF293CB1E963c4",
+        "lltv": "915000000000000000",
+        "poolFee": 800,
+        "poolTickSpacing": 5,
+        "poolHooks": "0x0000000000000000000000000000000000000000"
       },
       {
         "symbol": "MSTR",
-        "id": "0xe8f4982738ebb6d7a2c5377cc01b3d8d3de6404b0082c9f354177f91f9814cc4",
-        "collateralToken": "0x51A1ceB83B83F1985a81C295d1fF28Afef186E02",
+        "id": "0x7f899ef13755cf52e051e9a9afc986b63badff4e31db0a6dfcf178977df6339b",
+        "collateralToken": "0x851356ae760d987E095750cCeb3bC6014560891C",
         "collateralDecimals": 18,
-        "feed": "0x36b58F5C1969B7b6591D752ea6F5486D069010AB",
-        "oracle": "0xf75863B5Bcf4b53E0A2CCC918aDe1a77C33e6568",
-        "lltv": "625000000000000000"
+        "feed": "0xf5059a5D33d5853360D16C683c16e67980206f36",
+        "oracle": "0x2224573aA67b3F119c20518F48bA09E5a835EB34",
+        "lltv": "625000000000000000",
+        "poolFee": 3000,
+        "poolTickSpacing": 60,
+        "poolHooks": "0x0000000000000000000000000000000000000000"
       },
       {
         "symbol": "NVDA",
-        "id": "0x9a1e7d4a5da727f7b18d8c321ad946f7bed1d90ac97335ad7e209ef972dbdb36",
-        "collateralToken": "0x922D6956C99E12DFeB3224DEA977D0939758A1Fe",
+        "id": "0x3704b191df5cca0da1eb84954b92fb9a6838a5b99bb203d2bfd03b60d46516f1",
+        "collateralToken": "0x4A679253410272dd5232B3Ff7cF5dbB88f295319",
         "collateralDecimals": 18,
-        "feed": "0x5081a39b8A5f0E35a8D959395a630b68B74Dd30f",
-        "oracle": "0x255e894A8A6075D99416388b2D6ce8CcE15B9C4D",
-        "lltv": "770000000000000000"
+        "feed": "0x7a2088a1bFc9d81c55368AE168C2C02570cB814F",
+        "oracle": "0xE6421EAD1Ba568f8E2BFf68bA06296C9723d6f10",
+        "lltv": "770000000000000000",
+        "poolFee": 500,
+        "poolTickSpacing": 10,
+        "poolHooks": "0x0000000000000000000000000000000000000000"
       }
     ]
   },
@@ -50,10 +74,13 @@ export const rawDeployments: RawDeployment[] = [
     "adaptiveCurveIrm": "0xfe4d487C871A725C94f9684979c34cf026456d30",
     "bundler3": "0xFCB51706b2eac6d801E756FeE3578fB56A1de71A",
     "generalAdapter1": "0xC248D030ED13B9C18082eAc072f2ea0B04B1df37",
-    "swapper": "0x188b2F7D6A43998e81d2B6eFdC4e1c13435fc914",
+    "poolManager": "0x8366a39CC670B4001A1121B8F6A443A643e40951",
+    "v4Quoter": "0x8Dc178eFB8111BB0973Dd9d722ebeFF267c98F94",
+    "universalRouter": "0x8876789976dEcBfCbBbe364623C63652db8C0904",
+    "marketMaker": "0xDA3F54BCc4c235D77f83372242d9fF4e367Af1F0",
     "usdg": "0x17BEC468DE58279d5e8Fc73b27913dcD9F88C184",
     "usdgFeed": "0xFae9CB07598c5693fb73940AD0A7aDC23F6e6c92",
-    "keeper": "0x48b8dEC6329b6514a56BF98aC2188602D4709cF7",
+    "keeper": "0xed2F6344889DcFeCd9E56cA536035C300c8F00eb",
     "markets": [
       {
         "symbol": "cbBTC",
@@ -62,7 +89,22 @@ export const rawDeployments: RawDeployment[] = [
         "collateralDecimals": 8,
         "feed": "0xdD54B4990c036db4700d88D4Dd0001ac7755022d",
         "oracle": "0x6e79Af4479C114e13cE70bBBd283aE6B1f3c4649",
-        "lltv": "860000000000000000"
+        "lltv": "860000000000000000",
+        "poolFee": 500,
+        "poolTickSpacing": 10,
+        "poolHooks": "0x0000000000000000000000000000000000000000"
+      },
+      {
+        "symbol": "syrupUSDG",
+        "id": "0xcbfa5399fab62ccf33a4430456a71f6e7fb6b106e0ae70b3852526ba525a95dd",
+        "collateralToken": "0xc5C780efd1c2c0B23AfA258fA8793AFe2891875f",
+        "collateralDecimals": 6,
+        "feed": "0xbF5EdffEb91547be8A55bfa21296bf7E6B8e11C2",
+        "oracle": "0x968b156D53A57481ce736F2D2Fd69bAd5f574621",
+        "lltv": "915000000000000000",
+        "poolFee": 800,
+        "poolTickSpacing": 5,
+        "poolHooks": "0x0000000000000000000000000000000000000000"
       },
       {
         "symbol": "MSTR",
@@ -71,7 +113,10 @@ export const rawDeployments: RawDeployment[] = [
         "collateralDecimals": 18,
         "feed": "0xb9A4BC18fA1397eA8fE61Fc1f4f7fE57f704Fb19",
         "oracle": "0xb543a814370bee9c5f1839dE4C74089018c3c21c",
-        "lltv": "625000000000000000"
+        "lltv": "625000000000000000",
+        "poolFee": 3000,
+        "poolTickSpacing": 60,
+        "poolHooks": "0x0000000000000000000000000000000000000000"
       },
       {
         "symbol": "NVDA",
@@ -80,7 +125,10 @@ export const rawDeployments: RawDeployment[] = [
         "collateralDecimals": 18,
         "feed": "0xf5EBF95beB1797Ab0Ff573B81bE16F3d777E71AC",
         "oracle": "0xC3d43Cc03ac7638c1787042db84eD68b11099D2C",
-        "lltv": "770000000000000000"
+        "lltv": "770000000000000000",
+        "poolFee": 500,
+        "poolTickSpacing": 10,
+        "poolHooks": "0x0000000000000000000000000000000000000000"
       }
     ]
   }

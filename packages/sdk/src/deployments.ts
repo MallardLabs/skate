@@ -21,7 +21,22 @@ export const localAnvil = defineChain({
   testnet: true,
 });
 
-/** Shape written by scripts/sync-deployments.mjs. lltv is a WAD integer string. */
+/** One market as written by scripts/sync-deployments.mjs. lltv is a WAD integer string. */
+export interface RawMarket {
+  symbol: string;
+  id: string;
+  collateralToken: string;
+  collateralDecimals: number;
+  feed: string;
+  oracle: string;
+  lltv: string;
+  /** The market's collateral/USDG Uniswap v4 pool (no hooks on Skate's pools). */
+  poolFee: number;
+  poolTickSpacing: number;
+  poolHooks: string;
+}
+
+/** Shape written by scripts/sync-deployments.mjs. */
 export interface RawDeployment {
   chainId: number;
   deployedAtBlock: number;
@@ -29,19 +44,15 @@ export interface RawDeployment {
   adaptiveCurveIrm: string;
   bundler3: string;
   generalAdapter1: string;
-  swapper: string;
+  poolManager: string;
+  v4Quoter: string;
+  universalRouter: string;
+  /** Testnet-only: SkateMarketMaker, which seeds the pools and arbitrages them back to the oracle. */
+  marketMaker: string | null;
   usdg: string;
   usdgFeed: string;
   keeper: string;
-  markets: {
-    symbol: string;
-    id: string;
-    collateralToken: string;
-    collateralDecimals: number;
-    feed: string;
-    oracle: string;
-    lltv: string;
-  }[];
+  markets: RawMarket[];
 }
 
 export interface MarketParams {
@@ -52,6 +63,16 @@ export interface MarketParams {
   lltv: bigint;
 }
 
+/** Uniswap v4 PoolKey. currency0 is the numerically lower token address. */
+export interface PoolKey {
+  currency0: Address;
+  currency1: Address;
+  /** LP fee in hundredths of a bip (500 = 0.05%). */
+  fee: number;
+  tickSpacing: number;
+  hooks: Address;
+}
+
 export interface SkateMarket {
   /** Collateral symbol, also the market's key in the UI (e.g. "NVDA"). */
   symbol: string;
@@ -59,6 +80,16 @@ export interface SkateMarket {
   params: MarketParams;
   collateral: { address: Address; symbol: string; decimals: number; feed: Address };
   loan: { address: Address; symbol: "USDG"; decimals: 6; feed: Address };
+  /** The Uniswap v4 pool every loop swaps through. */
+  pool: PoolKey;
+}
+
+/** Robinhood Chain's Uniswap v4 deployment (official on testnet and mainnet, same addresses on both). */
+export interface UniswapDeployment {
+  poolManager: Address;
+  v4Quoter: Address;
+  /** UniversalRouter 2.1.1: the bundles pay it, then call execute(V4_SWAP) with a deadline and price floors. */
+  universalRouter: Address;
 }
 
 export interface SkateDeployment {
@@ -68,9 +99,42 @@ export interface SkateDeployment {
   irm: Address;
   bundler3: Address;
   generalAdapter1: Address;
-  swapper: Address;
+  uniswap: UniswapDeployment;
+  /** Testnet-only market maker; null on mainnet, where real LPs and arbitrageurs keep pools at the market price. */
+  marketMaker: Address | null;
   usdg: Address;
   markets: SkateMarket[];
+}
+
+/** PoolKey for the collateral/loan pool: currencies sorted by address. */
+export function poolKeyFor(collateral: Address, loan: Address, fee: number, tickSpacing: number, hooks: Address): PoolKey {
+  const collateralFirst = BigInt(collateral) < BigInt(loan);
+  return {
+    currency0: collateralFirst ? collateral : loan,
+    currency1: collateralFirst ? loan : collateral,
+    fee,
+    tickSpacing,
+    hooks,
+  };
+}
+
+/** Builds a market from its raw config (also used for the dev-only LAB market). */
+export function toMarket(r: Pick<RawDeployment, "usdg" | "usdgFeed" | "adaptiveCurveIrm">, m: RawMarket): SkateMarket {
+  const a = (x: string) => x as Address;
+  return {
+    symbol: m.symbol,
+    id: m.id as Hex,
+    params: {
+      loanToken: a(r.usdg),
+      collateralToken: a(m.collateralToken),
+      oracle: a(m.oracle),
+      irm: a(r.adaptiveCurveIrm),
+      lltv: BigInt(m.lltv),
+    },
+    collateral: { address: a(m.collateralToken), symbol: m.symbol, decimals: m.collateralDecimals, feed: a(m.feed) },
+    loan: { address: a(r.usdg), symbol: "USDG", decimals: 6, feed: a(r.usdgFeed) },
+    pool: poolKeyFor(a(m.collateralToken), a(r.usdg), m.poolFee, m.poolTickSpacing, a(m.poolHooks)),
+  };
 }
 
 function toDeployment(r: RawDeployment): SkateDeployment {
@@ -82,21 +146,10 @@ function toDeployment(r: RawDeployment): SkateDeployment {
     irm: a(r.adaptiveCurveIrm),
     bundler3: a(r.bundler3),
     generalAdapter1: a(r.generalAdapter1),
-    swapper: a(r.swapper),
+    uniswap: { poolManager: a(r.poolManager), v4Quoter: a(r.v4Quoter), universalRouter: a(r.universalRouter) },
+    marketMaker: r.marketMaker ? a(r.marketMaker) : null,
     usdg: a(r.usdg),
-    markets: r.markets.map((m) => ({
-      symbol: m.symbol,
-      id: m.id as Hex,
-      params: {
-        loanToken: a(r.usdg),
-        collateralToken: a(m.collateralToken),
-        oracle: a(m.oracle),
-        irm: a(r.adaptiveCurveIrm),
-        lltv: BigInt(m.lltv),
-      },
-      collateral: { address: a(m.collateralToken), symbol: m.symbol, decimals: m.collateralDecimals, feed: a(m.feed) },
-      loan: { address: a(r.usdg), symbol: "USDG", decimals: 6, feed: a(r.usdgFeed) },
-    })),
+    markets: r.markets.map((m) => toMarket(r, m)),
   };
 }
 

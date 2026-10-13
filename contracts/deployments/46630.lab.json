@@ -1,10 +1,13 @@
 {
-  "chainId": 46630,
   "collateralDecimals": 18,
   "collateralToken": "0x9F8FFa7c76Fd5d1329C3742EeaD73FdfBC33C692",
   "feed": "0x5d248E590c76bc9C5d761A706e7F54121d8107e2",
   "id": "0x857e2aa49c06e23d87f4f7f44d05547f16e5b12af999d3a7b299c437621c05f9",
   "lltv": 770000000000000000,
   "oracle": "0x3Ced6a80574343E0E6183D86105698749D84a78d",
+  "poolFee": 500,
+  "poolHooks": "0x0000000000000000000000000000000000000000",
+  "poolIndex": 3,
+  "poolTickSpacing": 10,
   "symbol": "LAB"
 }

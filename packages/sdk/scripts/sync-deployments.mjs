@@ -1,5 +1,5 @@
 // Copies contracts/deployments/<chainId>.json into a typed TS module the SDK can import.
-// Run after every `forge script script/DeploySkate.s.sol ... --broadcast`.
+// Run after every broadcast that rewrites a deployment file: DeploySkate, MigrateToUniswap or AddMarkets.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,14 +7,23 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const srcDir = join(here, "../../../contracts/deployments");
 const out = join(here, "../src/deployments.generated.ts");
+/** Display order: the 24/7 collateral first (cbBTC, then syrupUSDG), then stocks alphabetically. */
+const CRYPTO_FIRST = ["cbBTC", "syrupUSDG"];
+const rank = (symbol) => (CRYPTO_FIRST.includes(symbol) ? CRYPTO_FIRST.indexOf(symbol) : CRYPTO_FIRST.length);
 
 const entries = [];
 for (const file of readdirSync(srcDir).filter((f) => /^\d+\.json$/.test(f))) {
   // Quote big integers before parsing so lltv (1e18-scaled) survives as a string.
   const raw = readFileSync(join(srcDir, file), "utf8").replace(/:\s*(\d{16,})/g, ': "$1"');
   const d = JSON.parse(raw);
+  if (!d.universalRouter) {
+    // Pre-Uniswap deployment (oracle swapper): run contracts/script/MigrateToUniswap.s.sol on that chain first.
+    console.warn(`Skipping ${file}: no Uniswap pools yet. Run script/MigrateToUniswap.s.sol on chain ${d.chainId}.`);
+    continue;
+  }
   // On Arbitrum Orbit chains (Robinhood Chain) Solidity's block.number is the L1 block, so the script's
-  // deployedAtBlock is useless for log queries. The broadcast receipts carry the real L2 block.
+  // deployedAtBlock is useless for log queries. The original DeploySkate broadcast receipts carry the real L2 block
+  // (MigrateToUniswap and AddMarkets keep the file's deployedAtBlock and broadcast under their own names).
   try {
     const run = JSON.parse(readFileSync(join(srcDir, `../broadcast/DeploySkate.s.sol/${d.chainId}/run-latest.json`), "utf8"));
     const first = run.receipts?.[0]?.blockNumber;
@@ -31,9 +40,11 @@ for (const file of readdirSync(srcDir).filter((f) => /^\d+\.json$/.test(f))) {
       feed: m.feed,
       oracle: m.oracle,
       lltv: String(m.lltv),
+      poolFee: Number(m.poolFee),
+      poolTickSpacing: Number(m.poolTickSpacing),
+      poolHooks: m.poolHooks,
     }))
-    // Stable display order: cbBTC first, then stocks alphabetically.
-    .sort((a, b) => (a.symbol === "cbBTC" ? -1 : b.symbol === "cbBTC" ? 1 : a.symbol.localeCompare(b.symbol)));
+    .sort((a, b) => rank(a.symbol) - rank(b.symbol) || a.symbol.localeCompare(b.symbol));
   entries.push({
     chainId: Number(d.chainId),
     deployedAtBlock: Number(d.deployedAtBlock),
@@ -41,7 +52,10 @@ for (const file of readdirSync(srcDir).filter((f) => /^\d+\.json$/.test(f))) {
     adaptiveCurveIrm: d.adaptiveCurveIrm,
     bundler3: d.bundler3,
     generalAdapter1: d.generalAdapter1,
-    swapper: d.swapper,
+    poolManager: d.poolManager,
+    v4Quoter: d.v4Quoter,
+    universalRouter: d.universalRouter,
+    marketMaker: d.marketMaker ?? null,
     usdg: d.usdg,
     usdgFeed: d.usdgFeed,
     keeper: d.keeper,

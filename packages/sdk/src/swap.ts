@@ -1,0 +1,298 @@
+import {
+  encodeAbiParameters,
+  encodeFunctionData,
+  keccak256,
+  type Address,
+  type Hex,
+  type PublicClient,
+} from "viem";
+import { poolManagerAbi, universalRouterAbi, v4QuoterAbi } from "./abis";
+import type { PoolKey, SkateDeployment, SkateMarket } from "./deployments";
+import { BPS, ORACLE_PRICE_SCALE } from "./math";
+
+/**
+ * Swaps go through Uniswap v4 pools via UniversalRouter 2.1.1, the same contracts on Robinhood Chain testnet and
+ * mainnet. A bundle sends the input tokens to the router, then calls `execute` with one V4_SWAP command:
+ *   SETTLE(tokenIn, router's whole balance) → SWAP_EXACT_IN_SINGLE(open delta) → TAKE(tokenOut, all, → adapter)
+ * Three on-chain guards bound what a sandwich or a stale transaction can cost:
+ *   - amountOutMinimum: the higher of the plan's own minimum (quote less slippage, or the oracle-sized target) and the
+ *     oracle limit on the amount sold, so a pool pushed before quoting can't loosen it,
+ *   - minHopPriceX36: the same oracle limit per unit sold (output raw / input raw × 1e36, the average fill price),
+ *   - deadline: the router reverts once it has passed, so a held-back transaction can't be mined later.
+ * The router reverts with V4TooLittleReceived, V4TooLittleReceivedPerHopSingle or TransactionDeadlinePassed.
+ */
+
+/** UniversalRouter command and v4 router action ids (universal-router Commands.sol, v4-periphery Actions.sol). */
+const V4_SWAP = 0x10;
+const SETTLE = 0x0b;
+const SWAP_EXACT_IN_SINGLE = 0x06;
+const TAKE = 0x0e;
+/** ActionConstants: "the contract's whole balance" and "the open delta". */
+const CONTRACT_BALANCE = 1n << 255n;
+const OPEN_DELTA = 0n;
+
+/** Default slippage limit against the quote. */
+export const DEFAULT_SLIPPAGE_BPS = 30;
+/**
+ * Default cap on how far a quote may be below the oracle value (LP fee + price impact + any manipulation), in bps.
+ * Above it planning refuses, and the same bound (plus slippage) is the on-chain price floor.
+ */
+export const DEFAULT_MAX_ORACLE_DEVIATION_BPS = 150;
+/** Default lifetime of a signed swap: long enough to confirm in a wallet, short enough not to be held for later. */
+export const DEFAULT_DEADLINE_SECONDS = 600;
+
+const POOL_KEY_COMPONENTS = [
+  { name: "currency0", type: "address" },
+  { name: "currency1", type: "address" },
+  { name: "fee", type: "uint24" },
+  { name: "tickSpacing", type: "int24" },
+  { name: "hooks", type: "address" },
+] as const;
+
+const EXACT_INPUT_SINGLE = [
+  {
+    type: "tuple",
+    components: [
+      { name: "poolKey", type: "tuple", components: POOL_KEY_COMPONENTS },
+      { name: "zeroForOne", type: "bool" },
+      { name: "amountIn", type: "uint128" },
+      { name: "amountOutMinimum", type: "uint128" },
+      { name: "minHopPriceX36", type: "uint256" },
+      { name: "hookData", type: "bytes" },
+    ],
+  },
+] as const;
+
+const lower = (a: Address) => a.toLowerCase();
+
+/** Whether selling `tokenIn` in `pool` is a currency0 → currency1 swap. */
+export function isZeroForOne(pool: PoolKey, tokenIn: Address): boolean {
+  if (lower(tokenIn) === lower(pool.currency0)) return true;
+  if (lower(tokenIn) === lower(pool.currency1)) return false;
+  throw new Error(`Token ${tokenIn} is not in the pool`);
+}
+
+export interface SwapBounds {
+  /** Absolute minimum output. */
+  minAmountOut: bigint;
+  /** Minimum output per unit of input, raw units scaled 1e36: the oracle floor. 0 disables it (bundles refuse 0). */
+  minPriceX36: bigint;
+  /** Unix seconds after which the router refuses to execute. */
+  deadline: bigint;
+}
+
+/**
+ * UniversalRouter.execute calldata that sells the router's whole balance of `tokenIn` in `pool` and sends the output
+ * to `recipient`. Mirrors contracts/test/SkateBundles.sol `swapCalldata`.
+ */
+export function encodeRouterSwap(pool: PoolKey, tokenIn: Address, recipient: Address, b: SwapBounds): Hex {
+  const zeroForOne = isZeroForOne(pool, tokenIn);
+  const currencyIn = zeroForOne ? pool.currency0 : pool.currency1;
+  const currencyOut = zeroForOne ? pool.currency1 : pool.currency0;
+
+  const actions = `0x${[SETTLE, SWAP_EXACT_IN_SINGLE, TAKE].map((a) => a.toString(16).padStart(2, "0")).join("")}` as Hex;
+  const params: Hex[] = [
+    encodeAbiParameters([{ type: "address" }, { type: "uint256" }, { type: "bool" }], [currencyIn, CONTRACT_BALANCE, false]),
+    encodeAbiParameters(EXACT_INPUT_SINGLE, [
+      {
+        poolKey: pool,
+        zeroForOne,
+        amountIn: OPEN_DELTA,
+        amountOutMinimum: b.minAmountOut,
+        minHopPriceX36: b.minPriceX36,
+        hookData: "0x",
+      },
+    ]),
+    encodeAbiParameters([{ type: "address" }, { type: "address" }, { type: "uint256" }], [currencyOut, recipient, OPEN_DELTA]),
+  ];
+  const input = encodeAbiParameters([{ type: "bytes" }, { type: "bytes[]" }], [actions, params]);
+  return encodeFunctionData({
+    abi: universalRouterAbi,
+    functionName: "execute",
+    args: [`0x${V4_SWAP.toString(16)}`, [input], b.deadline],
+  });
+}
+
+/* QUOTES */
+
+/** Swap pricing source. Uniswap's V4Quoter in production; tests can pass a fake. */
+export interface Quoter {
+  /** Output for an exact input. */
+  quote(pool: PoolKey, tokenIn: Address, amountIn: bigint): Promise<bigint>;
+  /** Input needed for an exact output. */
+  quoteIn(pool: PoolKey, tokenIn: Address, amountOut: bigint): Promise<bigint>;
+}
+
+/** Quotes from Uniswap's V4Quoter (eth_call; nothing is sent). */
+export function uniswapQuoter(client: PublicClient, d: Pick<SkateDeployment, "uniswap">): Quoter {
+  const call = async (functionName: "quoteExactInputSingle" | "quoteExactOutputSingle", pool: PoolKey, tokenIn: Address, amount: bigint) => {
+    if (amount === 0n) return 0n;
+    const { result } = await client.simulateContract({
+      address: d.uniswap.v4Quoter,
+      abi: v4QuoterAbi,
+      functionName,
+      args: [{ poolKey: pool, zeroForOne: isZeroForOne(pool, tokenIn), exactAmount: amount, hookData: "0x" }],
+    });
+    return result[0];
+  };
+  return {
+    quote: (pool, tokenIn, amountIn) => call("quoteExactInputSingle", pool, tokenIn, amountIn),
+    quoteIn: (pool, tokenIn, amountOut) => call("quoteExactOutputSingle", pool, tokenIn, amountOut),
+  };
+}
+
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
+
+/**
+ * Skate only swaps through the market's own hookless collateral/USDG pool. A hook could take a cut of every fill, and
+ * a key with other tokens would sell the wrong asset. Bundles call this before encoding a swap.
+ */
+export function assertSkatePool(market: SkateMarket): void {
+  const { pool } = market;
+  const coll = lower(market.collateral.address);
+  const loan = lower(market.loan.address);
+  const sorted = BigInt(pool.currency0) < BigInt(pool.currency1);
+  const pair = new Set([lower(pool.currency0), lower(pool.currency1)]);
+  const tokens =
+    pair.has(coll) &&
+    pair.has(loan) &&
+    coll === lower(market.params.collateralToken) &&
+    loan === lower(market.params.loanToken);
+  if (!sorted || !tokens) throw new Error(`${market.symbol} pool doesn't match the market's tokens`);
+  if (lower(pool.hooks) !== ZERO_ADDRESS) throw new Error(`${market.symbol} pool has a hook`);
+}
+
+/* POOL STATE */
+
+export const poolId = (p: PoolKey): Hex =>
+  keccak256(
+    encodeAbiParameters(POOL_KEY_COMPONENTS.map((c) => ({ type: c.type })), [
+      p.currency0,
+      p.currency1,
+      p.fee,
+      p.tickSpacing,
+      p.hooks,
+    ]),
+  );
+
+/** PoolManager storage slot of a pool's slot0 (v4-core StateLibrary: keccak256(poolId, POOLS_SLOT = 6)). */
+const slot0Slot = (p: PoolKey): Hex =>
+  keccak256(encodeAbiParameters([{ type: "bytes32" }, { type: "uint256" }], [poolId(p), 6n]));
+
+/** The pool's current sqrtPriceX96 (0 if the pool doesn't exist). */
+export async function readPoolSqrtPrice(client: PublicClient, d: Pick<SkateDeployment, "uniswap">, pool: PoolKey): Promise<bigint> {
+  const word = await client.readContract({
+    address: d.uniswap.poolManager,
+    abi: poolManagerAbi,
+    functionName: "extsload",
+    args: [slot0Slot(pool)],
+  });
+  return BigInt(word) & ((1n << 160n) - 1n);
+}
+
+const Q192 = 1n << 192n;
+
+/** A pool's sqrtPriceX96 as a Morpho-style price: loan raw units per collateral raw unit, scaled 1e36. */
+export function sqrtPriceToOraclePrice(market: SkateMarket, sqrtPriceX96: bigint): bigint {
+  if (sqrtPriceX96 === 0n) return 0n;
+  const ratio = sqrtPriceX96 * sqrtPriceX96; // token1 per token0, X192
+  const collateralIsToken0 = lower(market.pool.currency0) === lower(market.collateral.address);
+  return collateralIsToken0 ? (ratio * ORACLE_PRICE_SCALE) / Q192 : (Q192 * ORACLE_PRICE_SCALE) / ratio;
+}
+
+/** |pool / oracle − 1| in bps. */
+export function priceDeviationBps(poolPrice: bigint, oraclePrice: bigint): number {
+  if (oraclePrice === 0n || poolPrice === 0n) return Number.POSITIVE_INFINITY;
+  const diff = poolPrice > oraclePrice ? poolPrice - oraclePrice : oraclePrice - poolPrice;
+  return Number((diff * BPS) / oraclePrice);
+}
+
+/* ORACLE BOUNDS */
+
+/** Thrown at planning time when a quote is further below the oracle value than allowed. */
+export class PriceDeviationError extends Error {
+  constructor(
+    readonly deviationBps: number,
+    readonly maxBps: number,
+  ) {
+    super(
+      `Pool price is ${(deviationBps / 100).toFixed(2)}% worse than the oracle (limit ${(maxBps / 100).toFixed(2)}%). ` +
+        "Try a smaller amount or wait.",
+    );
+    this.name = "PriceDeviationError";
+  }
+}
+
+/**
+ * How much worse `actual` is than the oracle-fair amount, in bps (0 when it's better). `side` says whether `actual`
+ * is something received (worse = lower) or paid (worse = higher).
+ */
+export function shortfallBps(fair: bigint, actual: bigint, side: "received" | "paid"): number {
+  if (fair === 0n) return 0;
+  const worse = side === "received" ? fair - actual : actual - fair;
+  return worse > 0n ? Number((worse * BPS) / fair) : 0;
+}
+
+/** Thrown at planning time when the collateral price is older than allowed (see `refuseWhenStale`). */
+export class StalePriceError extends Error {
+  constructor(
+    readonly symbol: string,
+    readonly ageSeconds: number,
+    readonly maxSeconds: number,
+    action: "increase" | "reduce" = "increase",
+  ) {
+    super(
+      `${symbol} price hasn't updated for ${fmtAge(ageSeconds)}. ` +
+        (action === "increase" ? "Adding leverage resumes when it does." : "Try again when it does."),
+    );
+    this.name = "StalePriceError";
+  }
+}
+
+function fmtAge(s: number): string {
+  if (s < 3_600) return `${Math.max(1, Math.round(s / 60))} min`;
+  if (s < 172_800) return `${Math.round(s / 3_600)} h`;
+  return `${Math.round(s / 86_400)} days`;
+}
+
+export function assertWithinOracle(fair: bigint, actual: bigint, side: "received" | "paid", maxBps: number): number {
+  const bps = shortfallBps(fair, actual, side);
+  if (bps > maxBps) throw new PriceDeviationError(bps, maxBps);
+  return bps;
+}
+
+/**
+ * On-chain oracle floor for a swap, as V4Router's minHopPriceX36 (output raw units per input raw unit, 1e36): the
+ * oracle price less `toleranceBps`. Selling collateral the oracle rate is the Morpho price itself; buying it, its
+ * inverse. Never 0, since the router skips a 0 floor.
+ */
+export function oracleFloorX36(oraclePrice: bigint, direction: "sellCollateral" | "buyCollateral", toleranceBps: number): bigint {
+  if (oraclePrice <= 0n) throw new Error("No oracle price");
+  const fair = direction === "sellCollateral" ? oraclePrice : (ORACLE_PRICE_SCALE * ORACLE_PRICE_SCALE) / oraclePrice;
+  const keep = BPS - BigInt(Math.min(Math.max(Math.ceil(toleranceBps), 0), 9_999));
+  const floor = (fair * keep) / BPS;
+  if (floor === 0n) throw new Error("Oracle price out of range");
+  return floor;
+}
+
+/** What `amountIn` is worth in the output token at the oracle price (rounded down). */
+export function oracleAmountOut(amountIn: bigint, oraclePrice: bigint, direction: "sellCollateral" | "buyCollateral"): bigint {
+  if (oraclePrice <= 0n) throw new Error("No oracle price");
+  return direction === "sellCollateral"
+    ? (amountIn * oraclePrice) / ORACLE_PRICE_SCALE
+    : (amountIn * ORACLE_PRICE_SCALE) / oraclePrice;
+}
+
+/**
+ * The least output the router may return for `amountIn` under the oracle floor: amountIn × floor, rounded up, so an
+ * output at this minimum also clears minHopPriceX36 and anything below it fails both.
+ */
+export function oracleMinOut(
+  amountIn: bigint,
+  oraclePrice: bigint,
+  direction: "sellCollateral" | "buyCollateral",
+  toleranceBps: number,
+): bigint {
+  const floor = oracleFloorX36(oraclePrice, direction, toleranceBps);
+  return (amountIn * floor + ORACLE_PRICE_SCALE - 1n) / ORACLE_PRICE_SCALE;
+}

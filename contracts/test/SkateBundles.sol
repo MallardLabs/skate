@@ -5,15 +5,29 @@ import {Call} from "../lib/bundler3/src/interfaces/IBundler3.sol";
 import {GeneralAdapter1} from "../lib/bundler3/src/adapters/GeneralAdapter1.sol";
 import {CoreAdapter} from "../lib/bundler3/src/adapters/CoreAdapter.sol";
 import {MarketParams} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IMorpho.sol";
-import {SkateOracleSwapper} from "../src/mocks/SkateOracleSwapper.sol";
+
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {IV4Router} from "@uniswap/v4-periphery/src/interfaces/IV4Router.sol";
+import {Actions} from "@uniswap/v4-periphery/src/libraries/Actions.sol";
+import {ActionConstants} from "@uniswap/v4-periphery/src/libraries/ActionConstants.sol";
+import {Commands} from "../lib/universal-router/contracts/libraries/Commands.sol";
 
 /// @notice Solidity reference for the bundles the Skate SDK builds. The TypeScript SDK must encode identically.
 library SkateBundles {
     struct Ctx {
         address adapter; // GeneralAdapter1
-        address swapper;
+        address router; // Uniswap UniversalRouter
+        PoolKey pool;
         MarketParams market;
         address user;
+        uint256 deadline;
+    }
+
+    /// @notice Swap bounds the SDK derives at planning time.
+    struct Bounds {
+        uint256 minOut; // absolute minimum output
+        uint256 minPriceX36; // minimum output per unit of input (raw units, 1e36), the oracle floor; 0 = none
     }
 
     function call(address to, bytes memory data) internal pure returns (Call memory) {
@@ -29,26 +43,55 @@ library SkateBundles {
         return Call({to: to, data: data, value: 0, skipRevert: false, callbackHash: keccak256(abi.encode(inner))});
     }
 
+    /// @notice UniversalRouter calldata that sells the router's whole balance of `tokenIn` in the market's pool and
+    /// sends the output to `recipient`: V4_SWAP [SETTLE(balance), SWAP_EXACT_IN_SINGLE(open delta), TAKE(open delta)].
+    /// Reverts unless the output clears both bounds and the deadline hasn't passed.
+    function swapCalldata(PoolKey memory pool, address tokenIn, Bounds memory b, address recipient, uint256 deadline)
+        internal
+        pure
+        returns (bytes memory)
+    {
+        bool zeroForOne = Currency.unwrap(pool.currency0) == tokenIn;
+        Currency currencyIn = zeroForOne ? pool.currency0 : pool.currency1;
+        Currency currencyOut = zeroForOne ? pool.currency1 : pool.currency0;
+
+        bytes[] memory params = new bytes[](3);
+        params[0] = abi.encode(currencyIn, ActionConstants.CONTRACT_BALANCE, false);
+        params[1] = abi.encode(
+            IV4Router.ExactInputSingleParams({
+                poolKey: pool,
+                zeroForOne: zeroForOne,
+                amountIn: ActionConstants.OPEN_DELTA,
+                amountOutMinimum: uint128(b.minOut),
+                minHopPriceX36: b.minPriceX36,
+                hookData: ""
+            })
+        );
+        params[2] = abi.encode(currencyOut, recipient, uint256(ActionConstants.OPEN_DELTA));
+
+        bytes[] memory inputs = new bytes[](1);
+        inputs[0] = abi.encode(
+            abi.encodePacked(uint8(Actions.SETTLE), uint8(Actions.SWAP_EXACT_IN_SINGLE), uint8(Actions.TAKE)), params
+        );
+        return abi.encodeWithSignature(
+            "execute(bytes,bytes[],uint256)", abi.encodePacked(uint8(Commands.V4_SWAP)), inputs, deadline
+        );
+    }
+
     /// @notice Open or increase a leveraged position.
     /// @param equity Collateral pulled from the user's wallet (0 to only add leverage to an existing position).
     /// @param borrowAssets USDG borrowed and sold for collateral.
-    /// @param minCollateralOut Minimum collateral the swap must return; also the amount supplied on top of `equity`.
-    function open(Ctx memory c, uint256 equity, uint256 borrowAssets, uint256 minCollateralOut)
+    /// @param b Swap bounds; `b.minOut` is also the collateral supplied on top of `equity`.
+    function open(Ctx memory c, uint256 equity, uint256 borrowAssets, Bounds memory b)
         internal
         pure
         returns (Call[] memory bundle)
     {
         Call[] memory inner = new Call[](2);
         inner[0] = call(
-            c.adapter, abi.encodeCall(GeneralAdapter1.morphoBorrow, (c.market, borrowAssets, 0, 0, c.swapper))
+            c.adapter, abi.encodeCall(GeneralAdapter1.morphoBorrow, (c.market, borrowAssets, 0, 0, c.router))
         );
-        inner[1] = call(
-            c.swapper,
-            abi.encodeCall(
-                SkateOracleSwapper.swapExactBalance,
-                (c.market.loanToken, c.market.collateralToken, minCollateralOut, c.adapter)
-            )
-        );
+        inner[1] = call(c.router, swapCalldata(c.pool, c.market.loanToken, b, c.adapter, c.deadline));
 
         uint256 n = equity > 0 ? 4 : 3;
         bundle = new Call[](n);
@@ -62,8 +105,7 @@ library SkateBundles {
         bundle[i++] = callWithCallback(
             c.adapter,
             abi.encodeCall(
-                GeneralAdapter1.morphoSupplyCollateral,
-                (c.market, equity + minCollateralOut, c.user, abi.encode(inner))
+                GeneralAdapter1.morphoSupplyCollateral, (c.market, equity + b.minOut, c.user, abi.encode(inner))
             ),
             inner
         );
@@ -84,27 +126,20 @@ library SkateBundles {
     /// @notice Repay debt by selling collateral.
     /// @param repayShares Borrow shares to burn (pass the user's full share balance to close).
     /// @param collateralToSell Collateral withdrawn and sold for USDG. type(uint256).max sells all of it.
-    /// @param minLoanOut Minimum USDG the swap must return; must cover the repaid assets.
+    /// @param b Swap bounds; `b.minOut` must cover the repaid assets.
     /// @param withdrawRest Also withdraw all remaining collateral to the user's wallet.
     function deleverage(
         Ctx memory c,
         uint256 repayShares,
         uint256 collateralToSell,
-        uint256 minLoanOut,
+        Bounds memory b,
         bool withdrawRest
     ) internal pure returns (Call[] memory bundle) {
         Call[] memory inner = new Call[](2);
         inner[0] = call(
-            c.adapter,
-            abi.encodeCall(GeneralAdapter1.morphoWithdrawCollateral, (c.market, collateralToSell, c.swapper))
+            c.adapter, abi.encodeCall(GeneralAdapter1.morphoWithdrawCollateral, (c.market, collateralToSell, c.router))
         );
-        inner[1] = call(
-            c.swapper,
-            abi.encodeCall(
-                SkateOracleSwapper.swapExactBalance,
-                (c.market.collateralToken, c.market.loanToken, minLoanOut, c.adapter)
-            )
-        );
+        inner[1] = call(c.router, swapCalldata(c.pool, c.market.collateralToken, b, c.adapter, c.deadline));
 
         bundle = new Call[](withdrawRest ? 3 : 2);
         uint256 i;

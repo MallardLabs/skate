@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { breakEvenDays, breakEvenFundingApr, loopCost, perpCost } from "../src/compare";
+import { breakEvenDays, breakEvenFundingApr, loopCost, perpCost, representativeFunding, type VenueFunding } from "../src/compare";
 import { accrue, maxLeverage, rateToApr, toAssetsUp, toSharesDown, wTaylorCompounded, WAD } from "../src/math";
 import { leverageLimits } from "../src/plan";
 
@@ -17,6 +17,19 @@ describe("compare", () => {
     const perp = perpCost({ equityUsd: 1000, leverage: 3, holdDays: 0, fundingApr: 0, takerFeeBps: 5 });
     expect(loop.trading).toBeCloseTo(4, 6); // 2 sides × $2,000 × 10 bps
     expect(perp.trading).toBeCloseTo(3, 6); // 2 sides × $3,000 × 5 bps
+  });
+
+  it("uses a venue's live rate only for short holds", () => {
+    const venue = (currentApr: number | null, apr7d: number | null, apr30d: number | null) =>
+      ({ currentApr, apr7d, apr30d }) as VenueFunding;
+    // History failed to load: only the live hourly rate.
+    expect(representativeFunding(venue(0.04, null, null), 1)).toBe(0.04);
+    expect(representativeFunding(venue(0.04, null, null), 7)).toBeNull();
+    expect(representativeFunding(venue(0.04, null, null), 365)).toBeNull();
+    // A week of history stands in for a month.
+    expect(representativeFunding(venue(0.04, 0.06, null), 365)).toBe(0.06);
+    expect(representativeFunding(venue(0.04, 0.06, 0.08), 7)).toBe(0.06);
+    expect(representativeFunding(venue(0.04, 0.06, 0.08), 365)).toBe(0.08);
   });
 
   it("finds the holding period after which the loop wins", () => {

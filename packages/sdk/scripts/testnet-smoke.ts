@@ -21,7 +21,7 @@ import {
   readPosition,
   readWallet,
   robinhoodTestnet,
-  swapperQuoter,
+  uniswapQuoter,
   tokenAbi,
   type SignedAuthorization,
 } from "../src";
@@ -35,7 +35,7 @@ const wallet = createWalletClient({ chain: robinhoodTestnet, transport, account 
 
 const d = getDeployment(robinhoodTestnet.id);
 const market = getMarket(d, process.env.SMOKE_MARKET ?? "NVDA");
-const quoter = swapperQuoter(client, d);
+const quoter = uniswapQuoter(client, d);
 const explorer = robinhoodTestnet.blockExplorers.default.url;
 
 async function send(label: string, to: Hex, data: Hex, gas?: bigint) {

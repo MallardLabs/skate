@@ -1,8 +1,12 @@
 import type { Address, PublicClient } from "viem";
-import { feedAbi, irmAbi, morphoAbi, oracleAbi, swapperAbi, tokenAbi } from "./abis";
+import { feedAbi, irmAbi, morphoAbi, oracleAbi, tokenAbi } from "./abis";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { accrue, rateToApy, supplyApy, toAssetsUp, utilization, type MarketState } from "./math";
 import { oraclePriceToUsd } from "./position";
+import { priceDeviationBps, readPoolSqrtPrice, sqrtPriceToOraclePrice } from "./swap";
+
+/** A collateral price older than this is "frozen": tokenized stocks outside US market hours, or a lagging feed. */
+export const FEED_STALE_AFTER_S = 30 * 60;
 
 export interface MarketSnapshot {
   market: SkateMarket;
@@ -21,10 +25,14 @@ export interface MarketSnapshot {
   priceUsd: number;
   /** Collateral feed's last publish time (unix seconds). */
   priceUpdatedAt: number;
-  /** True when the collateral price is older than the swapper's stale window (e.g. stock market closed). */
+  /** True when the collateral price is older than FEED_STALE_AFTER_S (e.g. stock market closed). */
   priceStale: boolean;
+  /** The Uniswap pool's LP fee, in bps. */
   swapFeeBps: number;
-  staleSwapFeeBps: number;
+  /** The pool's current price in the oracle's units (0 if the pool doesn't exist). */
+  poolPrice: bigint;
+  /** |pool / oracle − 1| in bps: how far the pool trades from the oracle before any trade of ours. */
+  poolDeviationBps: number;
 }
 
 const marketTuple = (r: readonly bigint[]): MarketState => ({
@@ -41,15 +49,14 @@ export async function readMarketSnapshot(
   d: SkateDeployment,
   market: SkateMarket,
 ): Promise<MarketSnapshot> {
-  const [block, raw, oraclePrice, feed, stale, feeBps, staleFeeBps] = await Promise.all([
+  const [block, raw, oraclePrice, feed, sqrtPriceX96] = await Promise.all([
     client.getBlock(),
     client.readContract({ address: d.morpho, abi: morphoAbi, functionName: "market", args: [market.id] }),
     client.readContract({ address: market.params.oracle, abi: oracleAbi, functionName: "price" }),
     client.readContract({ address: market.collateral.feed, abi: feedAbi, functionName: "latestRoundData" }),
-    client.readContract({ address: d.swapper, abi: swapperAbi, functionName: "isStale", args: [market.collateral.address] }),
-    client.readContract({ address: d.swapper, abi: swapperAbi, functionName: "feeBps" }),
-    client.readContract({ address: d.swapper, abi: swapperAbi, functionName: "staleFeeBps" }),
+    readPoolSqrtPrice(client, d, market.pool),
   ]);
+  const poolPrice = sqrtPriceToOraclePrice(market, sqrtPriceX96);
   const stored = marketTuple(raw);
   const borrowRatePerSecond = await client.readContract({
     address: market.params.irm,
@@ -71,9 +78,10 @@ export async function readMarketSnapshot(
     oraclePrice,
     priceUsd: oraclePriceToUsd(market, oraclePrice),
     priceUpdatedAt: Number(feed[3]),
-    priceStale: stale,
-    swapFeeBps: Number(feeBps),
-    staleSwapFeeBps: Number(staleFeeBps),
+    priceStale: Number(block.timestamp - feed[3]) > FEED_STALE_AFTER_S,
+    swapFeeBps: market.pool.fee / 100,
+    poolPrice,
+    poolDeviationBps: priceDeviationBps(poolPrice, oraclePrice),
   };
 }
 

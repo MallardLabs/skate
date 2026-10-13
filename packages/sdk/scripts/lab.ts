@@ -20,12 +20,14 @@ import { privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import {
   feedAbi,
   getDeployment,
+  marketMakerAbi,
   morphoAbi,
   positionMetrics,
   readMarketSnapshot,
   readPosition,
   robinhoodTestnet,
   tokenAbi,
+  toMarket,
   type SkateDeployment,
   type SkateMarket,
 } from "../src";
@@ -48,19 +50,10 @@ const lab = JSON.parse(
   ),
 );
 export const usdg = base.markets[0]!.loan;
-export const market: SkateMarket = {
-  symbol: lab.symbol,
-  id: lab.id as Hex,
-  params: {
-    loanToken: base.usdg,
-    collateralToken: lab.collateralToken as Address,
-    oracle: lab.oracle as Address,
-    irm: base.irm,
-    lltv: BigInt(lab.lltv),
-  },
-  collateral: { address: lab.collateralToken, symbol: lab.symbol, decimals: Number(lab.collateralDecimals), feed: lab.feed },
-  loan: usdg,
-};
+export const market: SkateMarket = toMarket(
+  { usdg: base.usdg, usdgFeed: usdg.feed, adaptiveCurveIrm: base.irm },
+  { ...lab, collateralDecimals: Number(lab.collateralDecimals), poolFee: Number(lab.poolFee), poolTickSpacing: Number(lab.poolTickSpacing) },
+);
 export const d: SkateDeployment = { ...base, markets: [market] };
 
 export const fmt = (x: bigint, dec: number) => (Number(x) / 10 ** dec).toLocaleString(undefined, { maximumFractionDigits: 4 });
@@ -86,6 +79,10 @@ export async function setPrice(price: number) {
   const answer = BigInt(Math.round(price * 1e8));
   const data = encodeFunctionData({ abi: labFeedAbi, functionName: "setAnswer", args: [answer, block.timestamp] });
   await send(deployer, `set ${market.symbol} feed to ${usd(price)}`, market.collateral.feed, data);
+  // Arbitrage the LAB pool to the new price, as the keeper does for the live markets every minute.
+  if (d.marketMaker) {
+    await send(deployer, "align pools to the oracle", d.marketMaker, encodeFunctionData({ abi: marketMakerAbi, functionName: "alignAll" }));
+  }
 }
 
 export async function readFeedPrice() {

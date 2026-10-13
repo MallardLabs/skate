@@ -5,7 +5,8 @@
   "deployedAtBlock": 129128423,
   "deployer": "0x48b8dEC6329b6514a56BF98aC2188602D4709cF7",
   "generalAdapter1": "0xC248D030ED13B9C18082eAc072f2ea0B04B1df37",
-  "keeper": "0x48b8dEC6329b6514a56BF98aC2188602D4709cF7",
+  "keeper": "0xed2F6344889DcFeCd9E56cA536035C300c8F00eb",
+  "marketMaker": "0xDA3F54BCc4c235D77f83372242d9fF4e367Af1F0",
   "markets": {
     "MSTR": {
       "collateralDecimals": 18,
@@ -14,6 +15,10 @@
       "id": "0xb39d2180caf933c622e950766760ee7b39780afce4cb5dd72df101ebb6dfe355",
       "lltv": 625000000000000000,
       "oracle": "0xb543a814370bee9c5f1839dE4C74089018c3c21c",
+      "poolFee": 3000,
+      "poolHooks": "0x0000000000000000000000000000000000000000",
+      "poolIndex": 0,
+      "poolTickSpacing": 60,
       "symbol": "MSTR"
     },
     "NVDA": {
@@ -23,6 +28,10 @@
       "id": "0xe8909407ec7fd0f4fdfa0882d41d4f656e5258d2ddcfe44c55ac5692dc36e782",
       "lltv": 770000000000000000,
       "oracle": "0xC3d43Cc03ac7638c1787042db84eD68b11099D2C",
+      "poolFee": 500,
+      "poolHooks": "0x0000000000000000000000000000000000000000",
+      "poolIndex": 1,
+      "poolTickSpacing": 10,
       "symbol": "NVDA"
     },
     "cbBTC": {
@@ -32,13 +41,32 @@
       "id": "0xa9e9f7fed3b4294c91c4f85084e4e0a6eb38eafdc262f8846e30a87e23190950",
       "lltv": 860000000000000000,
       "oracle": "0x6e79Af4479C114e13cE70bBBd283aE6B1f3c4649",
+      "poolFee": 500,
+      "poolHooks": "0x0000000000000000000000000000000000000000",
+      "poolIndex": 2,
+      "poolTickSpacing": 10,
       "symbol": "cbBTC"
+    },
+    "syrupUSDG": {
+      "collateralDecimals": 6,
+      "collateralToken": "0xc5C780efd1c2c0B23AfA258fA8793AFe2891875f",
+      "feed": "0xbF5EdffEb91547be8A55bfa21296bf7E6B8e11C2",
+      "id": "0xcbfa5399fab62ccf33a4430456a71f6e7fb6b106e0ae70b3852526ba525a95dd",
+      "lltv": 915000000000000000,
+      "oracle": "0x968b156D53A57481ce736F2D2Fd69bAd5f574621",
+      "poolFee": 800,
+      "poolHooks": "0x0000000000000000000000000000000000000000",
+      "poolIndex": 4,
+      "poolTickSpacing": 5,
+      "symbol": "syrupUSDG"
     }
   },
   "morpho": "0x75150280a26Fda23697E4B06fe9DB46A4ce1D2A2",
   "oracleFactory": "0x2525DF9fc932580F348Bd5E279a207bF3a5AFcD3",
-  "swapper": "0x188b2F7D6A43998e81d2B6eFdC4e1c13435fc914",
+  "poolManager": "0x8366a39CC670B4001A1121B8F6A443A643e40951",
+  "universalRouter": "0x8876789976dEcBfCbBbe364623C63652db8C0904",
   "usdg": "0x17BEC468DE58279d5e8Fc73b27913dcD9F88C184",
   "usdgFeed": "0xFae9CB07598c5693fb73940AD0A7aDC23F6e6c92",
+  "v4Quoter": "0x8Dc178eFB8111BB0973Dd9d722ebeFF267c98F94",
   "wNative": "0x989ca5F45be583c6AFd5171f21bC500c89e8dD6B"
 }

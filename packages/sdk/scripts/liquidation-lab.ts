@@ -24,7 +24,7 @@ import {
   readPosition,
   readWallet,
   robinhoodTestnet,
-  swapperQuoter,
+  uniswapQuoter,
   tokenAbi,
   type SignedAuthorization,
 } from "../src";
@@ -46,7 +46,7 @@ import {
   walletFor,
 } from "./lab";
 
-const quoter = swapperQuoter(client, d);
+const quoter = uniswapQuoter(client, d);
 
 const borrower = privateKeyToAccount(generatePrivateKey());
 const liquidator = privateKeyToAccount(generatePrivateKey());

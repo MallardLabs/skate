@@ -12,11 +12,24 @@ bytecode_hash = "none"
 # Bundler3 uses transient storage (EIP-1153), so the target chain must support Cancun opcodes.
 evm_version = "cancun"
 ignored_error_codes = ["transient-storage", "code-size"]
+# Uniswap's own build settings for the contracts Skate deploys from source on local chains (the testnet and mainnet
+# already run the official deployments). UniversalRouter only fits under the size limit at 1 run.
+additional_compiler_profiles = [{ name = "universal-router", via_ir = true, optimizer_runs = 1 }]
+compilation_restrictions = [{ paths = "lib/universal-router/contracts/UniversalRouter.sol", optimizer_runs = 1 }]
 fs_permissions = [{ access = "read", path = "./out" }, { access = "read-write", path = "./deployments" }]
 remappings = [
   "forge-std/=lib/forge-std/src/",
   "@openzeppelin/contracts/=lib/bundler3/lib/openzeppelin-contracts/contracts/",
   "solmate/=lib/morpho-blue-irm/lib/solmate/",
+  # Uniswap v4 + UniversalRouter 2.1.1, as deployed on Robinhood Chain (lib/universal-router pins the submodules).
+  "@uniswap/v4-core/=lib/universal-router/lib/v4-periphery/lib/v4-core/",
+  "@uniswap/v4-periphery/=lib/universal-router/lib/v4-periphery/",
+  "@uniswap/v3-periphery/=lib/universal-router/lib/v3-periphery/",
+  "@uniswap/v3-core/=lib/v3-core/",
+  "@uniswap/v2-core/=lib/v2-core/",
+  "permit2/=lib/universal-router/lib/permit2/",
+  "openzeppelin-contracts/=lib/universal-router/lib/v4-periphery/lib/v4-core/lib/openzeppelin-contracts/",
+  "lib/universal-router/:solmate/=lib/universal-router/lib/solmate/",
 ]
 
 [rpc_endpoints]

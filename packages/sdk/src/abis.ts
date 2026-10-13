@@ -31,6 +31,17 @@ export const irmAbi = parseAbi([
 
 export const oracleAbi = parseAbi(["function price() view returns (uint256)"]);
 
+/** MorphoChainlinkOracleV2's immutables: the feeds and scale its price() is computed from. */
+export const chainlinkOracleAbi = parseAbi([
+  "function BASE_VAULT() view returns (address)",
+  "function QUOTE_VAULT() view returns (address)",
+  "function BASE_FEED_1() view returns (address)",
+  "function BASE_FEED_2() view returns (address)",
+  "function QUOTE_FEED_1() view returns (address)",
+  "function QUOTE_FEED_2() view returns (address)",
+  "function SCALE_FACTOR() view returns (uint256)",
+]);
+
 export const bundler3Abi = parseAbi([
   "function multicall((address to, bytes data, uint256 value, bool skipRevert, bytes32 callbackHash)[] bundle) payable",
   "function initiator() view returns (address)",
@@ -45,18 +56,34 @@ export const generalAdapter1Abi = parseAbi([
   `function morphoWithdrawCollateral(${MP} marketParams, uint256 assets, address receiver)`,
 ]);
 
-/** Testnet oracle-priced swap venue (contracts/src/mocks/SkateOracleSwapper.sol). */
-export const swapperAbi = parseAbi([
-  "function swapExactBalance(address tokenIn, address tokenOut, uint256 minAmountOut, address receiver) returns (uint256 amountOut)",
-  "function swap(address tokenIn, address tokenOut, uint256 amountIn, uint256 minAmountOut, address receiver) returns (uint256 amountOut)",
-  "function quote(address tokenIn, address tokenOut, uint256 amountIn) view returns (uint256 amountOut, uint256 appliedFeeBps)",
-  "function quoteIn(address tokenIn, address tokenOut, uint256 amountOut) view returns (uint256 amountIn)",
-  "function isStale(address token) view returns (bool)",
-  "function feeBps() view returns (uint16)",
-  "function staleFeeBps() view returns (uint16)",
-  "function staleAfter() view returns (uint32)",
-  "error Slippage(uint256 amountOut, uint256 minAmountOut)",
-  "error UnknownAsset(address token)",
+const POOL_KEY = "(address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks)";
+
+/** Uniswap UniversalRouter 2.1.1 (Robinhood Chain 0x8876…0904), plus the reverts a Skate swap can hit. */
+export const universalRouterAbi = parseAbi([
+  "function execute(bytes commands, bytes[] inputs, uint256 deadline) payable",
+  "error TransactionDeadlinePassed()",
+  "error V4TooLittleReceived(uint256 minAmountOutReceived, uint256 amountReceived)",
+  "error V4TooLittleReceivedPerHopSingle(uint256 minPrice, uint256 price)",
+  "error V4TooMuchRequested(uint256 maxAmountInRequested, uint256 amountRequested)",
+]);
+
+/** Uniswap v4 V4Quoter. The quote functions are not `view` (they revert internally), so call them with eth_call. */
+export const v4QuoterAbi = parseAbi([
+  `function quoteExactInputSingle((${POOL_KEY} poolKey, bool zeroForOne, uint128 exactAmount, bytes hookData) params) returns (uint256 amountOut, uint256 gasEstimate)`,
+  `function quoteExactOutputSingle((${POOL_KEY} poolKey, bool zeroForOne, uint128 exactAmount, bytes hookData) params) returns (uint256 amountIn, uint256 gasEstimate)`,
+]);
+
+/** Uniswap v4 PoolManager: raw storage reads (StateLibrary) for a pool's slot0. */
+export const poolManagerAbi = parseAbi(["function extsload(bytes32 slot) view returns (bytes32 value)"]);
+
+/** Testnet market maker (contracts/src/mocks/SkateMarketMaker.sol): seeds pools and aligns them to the oracle. */
+export const marketMakerAbi = parseAbi([
+  "function alignAll()",
+  "function align(uint256 index)",
+  "function misaligned() view returns (uint256[])",
+  "function deviationBps(uint256 index) view returns (uint256)",
+  "function poolCount() view returns (uint256)",
+  "function alignThresholdBps() view returns (uint16)",
 ]);
 
 /** Testnet mock token (contracts/src/mocks/SkateMockToken.sol); a superset of ERC-20. */
@@ -76,6 +103,8 @@ export const feedAbi = parseAbi([
   "function decimals() view returns (uint8)",
   "function description() view returns (string)",
   "function latestRoundData() view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)",
+  // Emitted on every update by SkateMockFeed, and on mainnet by the aggregator behind a Chainlink proxy (not the proxy).
+  "event AnswerUpdated(int256 indexed current, uint256 indexed roundId, uint256 updatedAt)",
 ]);
 
 /** Morpho Blue custom revert strings, mapped to friendly messages. */

@@ -19,3 +19,10 @@ fetch morpho-blue         https://github.com/morpho-org/morpho-blue.git         
 fetch morpho-blue-irm     https://github.com/morpho-org/morpho-blue-irm.git     a7d9cce3451b4a106bfd40933ac57a785b5228f3 lib/morpho-blue lib/solmate
 fetch morpho-blue-oracles https://github.com/morpho-org/morpho-blue-oracles.git 07a9a6988b0e1b316ac2fa97ec62ad485fbd0041 lib/morpho-blue lib/openzeppelin-contracts
 fetch bundler3            https://github.com/morpho-org/bundler3.git            b4014349e3527f44ceaab697b26e29f2b11457f3 lib/morpho-blue lib/openzeppelin-contracts lib/permit2
+# Uniswap UniversalRouter 2.1.1 (the release deployed on Robinhood Chain at 0x8876…0904) and the v4-periphery /
+# v4-core it pins. Local chains deploy PoolManager, V4Quoter and UniversalRouter from this source.
+fetch universal-router    https://github.com/Uniswap/universal-router.git      d3123d99493aa6524bc5de44423c3961177758cb lib/v4-periphery lib/permit2 lib/solmate lib/v3-periphery
+git -C universal-router/lib/v4-periphery submodule -q update --init lib/v4-core
+git -C universal-router/lib/v4-periphery/lib/v4-core submodule -q update --init lib/openzeppelin-contracts lib/solmate
+fetch v3-core             https://github.com/Uniswap/v3-core.git               e3589b192d0be27e100cd0daaf6c97204fdb1899
+fetch v2-core             https://github.com/Uniswap/v2-core.git               4dd59067c76dea4a0e8e4bfdda41877a6b16dedc
