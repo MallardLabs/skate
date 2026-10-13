@@ -5,6 +5,7 @@ import { SpaceBackground } from "../components/brand";
 import { ConnectDrawer } from "../components/ConnectDrawer";
 import { Header, MobileTabBar } from "../components/Header";
 import { introFadeShell, introFadeStage } from "../components/intro/engine";
+import { ChunkIsland } from "../components/island/ChunkIsland";
 import { Onboarding } from "../components/onboarding/Onboarding";
 import { buttonClass } from "../components/ui";
 import { useTitle } from "../lib/useTitle";
@@ -34,6 +35,7 @@ function Root() {
         <Outlet />
       </main>
       <MobileTabBar />
+      <ChunkIsland />
       <ConnectDrawer />
       <Onboarding />
     </div>

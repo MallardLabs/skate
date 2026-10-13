@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { m } from "motion/react";
 import { cn } from "../../lib/cn";
-import { fmtToken, shortAddr } from "../../lib/format";
+import { fmtToken, fmtUsd, shortAddr } from "../../lib/format";
 import { isYieldMarket } from "../../lib/skate";
 import { explorerTxUrl } from "../../lib/wagmi";
 import { AssetMark } from "../ui";
@@ -114,7 +114,10 @@ export function ActivityRow({ item: i, chainId, index }: { item: ActivityItem; c
   const liquidated = i.kind === "liquidation";
   const Badge = BADGE[i.kind];
   const label = (sym && isYieldMarket(sym) && LOOP_LABELS[i.kind]) || LABELS[i.kind];
-  const title = i.kind === "authorize" ? (i.authorized === false ? "Revoked skate9" : "Enabled skate9") : label.replace("{s}", sym ?? "");
+  const base = i.kind === "authorize" ? (i.authorized === false ? "Revoked skate9" : "Enabled skate9") : label.replace("{s}", sym ?? "");
+  // A chunk order: "Opened NVDA in 4 chunks", or where it stopped if it didn't finish.
+  const c = i.chunks;
+  const title = c ? `${base} in ${c.total} chunks${c.parts.length < c.total ? `, stopped at ${c.parts.length}` : ""}` : base;
   const parts = amountParts(i);
   const href = explorerTxUrl(chainId, i.txHash);
   const time = i.timestamp ? timeFmt.format(new Date(i.timestamp * 1000)) : null;
@@ -179,6 +182,40 @@ export function ActivityRow({ item: i, chainId, index }: { item: ActivityItem; c
       ) : (
         <div className={cls}>{body}</div>
       )}
+      {c && i.market && <ChunkParts parts={c.parts} market={i.market} chainId={chainId} />}
     </m.li>
+  );
+}
+
+/** One line per chunk, each linking to its own transaction: "Chunk 2   +97.6 NVDA at $230.52". */
+function ChunkParts({ parts, market, chainId }: { parts: NonNullable<ActivityItem["chunks"]>["parts"]; market: NonNullable<ActivityItem["market"]>; chainId: number }) {
+  const dec = market.collateral.decimals;
+  return (
+    <ol className="mb-1 ml-[68px] flex flex-col gap-1.5 border-l border-line pr-3.5 pl-3.5">
+      {parts.map((p) => {
+        const qty = Number(p.collateral) / 10 ** dec;
+        const price = qty > 0 ? Number(p.amountIn) / 1e6 / qty : 0;
+        const href = explorerTxUrl(chainId, p.txHash);
+        const row = (
+          <>
+            <span className="text-ink-3">Chunk {p.chunk}</span>
+            <span className="num text-ink-2">
+              +{fmtToken(p.collateral, dec, 4)} {market.symbol} at {fmtUsd(price, { cents: true })}
+            </span>
+          </>
+        );
+        return (
+          <li key={p.txHash} className="text-[13px] font-medium">
+            {href ? (
+              <a href={href} target="_blank" rel="noreferrer noopener" className="flex items-center justify-between gap-3 hover:underline">
+                {row}
+              </a>
+            ) : (
+              <span className="flex items-center justify-between gap-3">{row}</span>
+            )}
+          </li>
+        );
+      })}
+    </ol>
   );
 }

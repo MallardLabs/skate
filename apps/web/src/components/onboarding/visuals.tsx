@@ -200,7 +200,7 @@ function BundleVisual({ n }: { n: TourNumbers }) {
       </ol>
       <div className="flex items-center gap-2.5 px-2">
         <span className="h-px flex-1 bg-line-strong" />
-        <span className="text-xs font-semibold whitespace-nowrap text-ink-2">Morpho Bundler3, all or nothing</span>
+        <span className="text-xs font-semibold whitespace-nowrap text-ink-2">One transaction, all or nothing</span>
         <span className="h-px flex-1 bg-line-strong" />
       </div>
     </div>

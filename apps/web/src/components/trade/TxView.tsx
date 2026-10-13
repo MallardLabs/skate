@@ -53,6 +53,33 @@ export function TxView({
   const lev = fmtLevShort(info.lev);
   const amount = `${fmtToken(info.collateral, info.decimals, 2)} ${info.symbol}`;
 
+  if (done && info.chunks) {
+    // A chunk order: the first chunk is in and the rest fill in the background. The card sinks toward the island
+    // while the widget goes back to the form (TradeWidget), and the island takes over.
+    return (
+      <m.div
+        role="status"
+        initial={{ opacity: 1, y: 0, scale: 1 }}
+        animate={{ opacity: [1, 1, 0], y: [0, 0, 120], scale: [1, 1, 0.55], filter: ["blur(0px)", "blur(0px)", "blur(6px)"] }}
+        transition={{ duration: 0.9, times: [0, 0.35, 1], ease: [0.5, 0, 0.75, 0] }}
+        className="flex flex-col items-center px-1 pt-6 pb-6 text-center"
+      >
+        <m.span
+          initial={{ scale: 0.6, opacity: 0 }}
+          animate={{ scale: 1, opacity: 1 }}
+          transition={{ type: "spring", stiffness: 380, damping: 22 }}
+          className="flex size-[64px] items-center justify-center rounded-full border-2 border-up/70 bg-up/[0.06] text-up"
+        >
+          <Check width={28} height={28} strokeWidth={2.4} aria-hidden />
+        </m.span>
+        <h2 ref={heading} tabIndex={-1} className="display mt-4 text-[20px] text-balance outline-none">
+          Chunk 1 of {info.chunks} in
+        </h2>
+        <p className="mt-2 text-sm font-medium text-ink-2">The rest fill in the background.</p>
+      </m.div>
+    );
+  }
+
   if (done) {
     // A long's card shows the position (its leverage) until there's P&L to show. Loops aren't shared, as on Portfolio.
     const qty = toHuman(info.collateral, info.decimals);

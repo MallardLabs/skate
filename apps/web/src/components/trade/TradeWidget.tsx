@@ -57,6 +57,19 @@ export function TradeWidget({
   };
 
   const showTx = view === "tx" && !!runner.steps && !!t.tx;
+
+  // A chunk order is placed: hand it to the island and free the widget for the next trade.
+  const placed = showTx && !!t.tx?.chunks && runner.steps!.every((s) => s.status === "done");
+  const handOff = useRef(() => {});
+  handOff.current = () => {
+    runner.reset();
+    onView("form");
+  };
+  useEffect(() => {
+    if (!placed) return;
+    const id = setTimeout(() => handOff.current(), 850);
+    return () => clearTimeout(id);
+  }, [placed]);
   const key: WidgetView = view === "tx" && !showTx ? "form" : view;
 
   let content: ReactNode;

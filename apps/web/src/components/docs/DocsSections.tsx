@@ -83,7 +83,7 @@ export function FlowDiagram({ n }: { n: DocsNumbers }) {
       </ol>
       <div className="mt-3.5 flex items-center gap-3">
         <span aria-hidden className="h-px flex-1 bg-line-strong" />
-        <span className="text-xs font-semibold whitespace-nowrap text-ink-2">Morpho Bundler3, all or nothing</span>
+        <span className="text-xs font-semibold whitespace-nowrap text-ink-2">One transaction, all or nothing</span>
         <span aria-hidden className="h-px flex-1 bg-line-strong" />
       </div>
     </div>
@@ -181,8 +181,14 @@ export function ContractTable({ deployment, explorer }: { deployment: SkateDeplo
   const rows: { name: string; note: string; audited: boolean; addrs: [string, string][] }[] = [
     { name: "Morpho Blue", note: "v1.0.0", audited: true, addrs: d ? [["Morpho", d.morpho], ["IRM", d.irm]] : [] },
     {
+      name: "skate9 accounts",
+      note: "not audited yet",
+      audited: false,
+      addrs: d?.accounts ? [["Factory", d.accounts.factory], ["Account", d.accounts.implementation]] : [],
+    },
+    {
       name: "Bundler3 + GeneralAdapter1",
-      note: "morpho-org",
+      note: "older positions",
       audited: true,
       addrs: d ? [["Bundler3", d.bundler3], ["GeneralAdapter1", d.generalAdapter1]] : [],
     },

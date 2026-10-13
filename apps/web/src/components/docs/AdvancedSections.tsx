@@ -492,7 +492,7 @@ export function SwapFlow() {
       </ol>
       <div className="mt-3.5 flex items-center gap-3">
         <span aria-hidden className="h-px flex-1 bg-line-strong" />
-        <span className="text-xs font-semibold whitespace-nowrap text-ink-2">One Bundler3 transaction</span>
+        <span className="text-xs font-semibold whitespace-nowrap text-ink-2">One transaction</span>
         <span aria-hidden className="h-px flex-1 bg-line-strong" />
       </div>
     </div>
@@ -719,14 +719,16 @@ export function AddressList({ deployment, chainId, explorer }: { deployment: Ska
     ["Morpho Blue", "Lending markets", d.morpho],
     ["AdaptiveCurveIrm", "Interest rates", d.irm],
     ["Oracle factory", "MorphoChainlinkOracleV2Factory", extra?.oracleFactory],
-    ["Bundler3", "Runs each bundle", d.bundler3],
-    ["GeneralAdapter1", "Calls Morpho for the bundle", d.generalAdapter1],
+    ["Account factory", "Deploys each wallet's skate9 account", d.accounts?.factory],
+    ["Account implementation", "Holds positions, chunk orders and skate9's fee", d.accounts?.implementation],
+    ["Bundler3", "Older positions held by the wallet", d.bundler3],
+    ["GeneralAdapter1", "Calls Morpho for older positions", d.generalAdapter1],
     ["PoolManager", "Uniswap v4 pools", d.uniswap.poolManager],
     ["V4Quoter", "Swap quotes", d.uniswap.v4Quoter],
     ["UniversalRouter", "Swaps, version 2.1.1", d.uniswap.universalRouter],
     ["Market maker", "Testnet only: seeds and aligns pools", d.marketMaker],
     ["USDG", "Mock loan token", d.usdg],
-    ["Keeper", "Feeds, rates and pool alignment", extra?.keeper],
+    ["Keeper", "Feeds, rates, pool alignment and chunks", extra?.keeper],
   ];
   return (
     <m.ul {...rise} className="rounded-[20px] border border-line bg-panel px-5 py-1">

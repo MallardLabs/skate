@@ -1,6 +1,6 @@
 # skate9 Terms of Use
 
-Last updated: October 12, 2026
+Last updated: October 13, 2026
 
 > **In short**
 >
@@ -96,7 +96,9 @@ We don't issue, offer, sell or broker any security, arrange its sale, or extend 
 
 - **Self-custody.** You use skate9 with a self-custodial wallet made by a third party. We never hold your assets, private keys or seed phrase, and we can't access, freeze, move or recover them. We will never ask for your seed phrase or private key. Anyone who does isn't us.
 - **Check before you sign.** Review every transaction and message in your wallet before you sign it. Blockchain transactions are final, so we can't cancel, reverse or refund them.
-- **Approvals and authorisations.** Opening or managing a position may ask you to sign token approvals that let Morpho's GeneralAdapter1 move your tokens (unlimited approvals if you choose them). It may also ask for a Morpho authorisation that lets GeneralAdapter1 manage your Morpho positions. Both stay in effect until you revoke them.
+- **Your skate9 account.** New positions are held by a skate9 account: a smart contract deployed for your wallet by your first trade. Only your wallet can open, reduce, repay or withdraw through it. It isn't upgradeable, and we can't move what it holds. It hasn't been audited yet.
+- **Approvals and authorisations.** Opening or managing a position may ask you to sign token approvals that let your skate9 account move your tokens (unlimited approvals if you choose them). Positions opened before skate9 accounts may instead ask for approvals and a Morpho authorisation for Morpho's GeneralAdapter1. Approvals and authorisations stay in effect until you revoke them.
+- **Chunks.** A large trade can be filled in chunks. Your transaction fills the first chunk and leaves an order in your skate9 account; our keeper fills the rest, about a minute apart, within limits your order sets. Chunks may fill at different prices, wait while a price is frozen, or not fill at all. You can cancel an order at any time, and what's unused comes back to your wallet.
 - **Failed transactions.** A transaction can fail, for example if the price moves past your slippage limit or its deadline passes. You still pay network fees.
 - **What you see.** skate9 reads balances, positions and prices from the blockchain through third-party node providers, so what it shows may be delayed or wrong. The on-chain state is what counts.
 
@@ -126,7 +128,7 @@ Using leverage on blockchain protocols is risky. By using skate9, you accept the
 
 ## 10. Fees and taxes
 
-skate9 doesn't currently charge a fee. Others set the costs you pay, including:
+skate9 takes a share of the interest on positions held in a skate9 account: 10% of the interest on longs and 1% on Earn loops. It's added to the position's debt as interest accrues, or paid from what a reduce or close returns, and it's included in the borrow rates and cost comparisons skate9 shows. Positions held directly by your wallet aren't charged. Others set the other costs you pay, including:
 
 - network (gas) fees, which aren't refunded even if a transaction fails;
 - swap pool fees and price impact;
@@ -134,7 +136,7 @@ skate9 doesn't currently charge a fee. Others set the costs you pay, including:
 - liquidation incentives, if you're liquidated; and
 - any fees set by market or vault curators.
 
-We may introduce a fee in the future. If we do, we'll update these Terms first and show the fee in skate9 before you sign any transaction that includes it.
+We may change skate9's fee, up to a limit of 25% of the interest, which the contracts enforce. If we do, we'll update these Terms first and show the new fee in skate9 before it applies.
 
 You're responsible for all taxes on your transactions and for reporting them.
 

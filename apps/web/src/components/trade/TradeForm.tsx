@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, ChevronDown, ChevronRight, CircleAlert, Layers, Loader2, Settings as Gear, TriangleAlert } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronRight, ChevronsUpDown, CircleAlert, Layers, Loader2, Settings as Gear, TriangleAlert, Zap } from "lucide-react";
+import { AnimatePresence, m } from "motion/react";
 import { useRef, useState, type ReactNode, type Ref, type SVGProps } from "react";
 import { cn } from "../../lib/cn";
 import { fmtLev, fmtPct, fmtPrice, fmtToken, fmtUsd } from "../../lib/format";
@@ -131,6 +132,8 @@ export function TradeForm({
         />
       )}
 
+      {t.chunk && t.plan && !t.problem && <RouteRow t={t} />}
+
       <div ref={rows[4]} className="pt-2">
         <ActionButton
           chainId={t.chainId}
@@ -210,6 +213,55 @@ function Summary({ t, cmp, onCompare }: { t: Trade; cmp: CostCompare | null; onC
         </div>
       )}
     </dl>
+  );
+}
+
+/**
+ * One trade now, or chunks: one quiet row under the summary (the chosen "One row" design). Chunks are preselected when
+ * they're offered; tap the row to switch. When the pool can't take the trade at once, only chunks are shown and the
+ * row doesn't switch.
+ */
+function RouteRow({ t }: { t: Trade }) {
+  const c = t.chunk!;
+  const chunks = t.route === "chunks";
+  const saving = Number(c.saving) / 1e6;
+  const impact = (bps: number) => `${(bps / 100).toFixed(2)}% impact`;
+  const body = (
+    <AnimatePresence mode="popLayout" initial={false}>
+      <m.span
+        key={t.route}
+        initial={{ opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        exit={{ opacity: 0, y: -8 }}
+        transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+        className="flex w-full items-center justify-between gap-3"
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          {chunks ? <Layers width={15} height={15} aria-hidden className="shrink-0 text-ink-2" /> : <Zap width={15} height={15} aria-hidden className="shrink-0 text-ink-2" />}
+          <span className="text-sm font-semibold text-ink">{chunks ? `${c.chunks} chunks` : "Now"}</span>
+          {chunks && <span className="num text-[13px] font-medium text-ink-3">{c.minutes} min</span>}
+        </span>
+        <span className="flex shrink-0 items-center gap-1.5">
+          {chunks && !t.tooBig && saving >= 1 ? (
+            <span className="num text-sm font-semibold text-up">Save {fmtUsd(saving, { cents: saving < 10 })}</span>
+          ) : (
+            <span className="num text-[13px] font-medium text-ink-3">{impact(chunks ? c.chunkDeviationBps : c.singleDeviationBps)}</span>
+          )}
+          {!t.tooBig && <ChevronsUpDown width={16} height={16} aria-hidden className="text-ink-3" />}
+        </span>
+      </m.span>
+    </AnimatePresence>
+  );
+  if (t.tooBig) return <div className="flex items-center px-1 py-1.5">{body}</div>;
+  return (
+    <button
+      type="button"
+      onClick={() => t.setRoute(chunks ? "now" : "chunks")}
+      aria-label={chunks ? `${c.chunks} chunks over about ${c.minutes} minutes. Switch to one trade now` : "One trade now. Switch to chunks"}
+      className="-mx-1 flex items-center rounded-xl px-2 py-1.5 transition-colors hover:bg-chip"
+    >
+      {body}
+    </button>
   );
 }
 

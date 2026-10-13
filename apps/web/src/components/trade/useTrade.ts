@@ -1,5 +1,8 @@
 import {
+  accountOpenChunkedTx,
+  collateralValue,
   leverageLimits,
+  planChunks,
   planIncrease,
   positionMetrics,
   PriceDeviationError,
@@ -7,6 +10,7 @@ import {
   readPosition,
   StalePriceError,
   toHuman,
+  type ChunkPlan,
   type IncreasePlan,
   type SkateMarket,
   type UserPosition,
@@ -32,6 +36,7 @@ import {
   useWalletState,
 } from "../../lib/skate";
 import { useTxRunner } from "../../lib/tx";
+import { saveOrderMeta } from "../../lib/orders";
 import { useDebounced } from "../../lib/useDebounced";
 
 const ZERO: UserPosition = { collateral: 0n, borrowShares: 0n, debt: 0n };
@@ -59,6 +64,35 @@ export interface TxInfo {
   decimals: number;
   valueUsd: number;
   liqPrice: number | null;
+  /** Set when the trade went out as chunks: the order then lives in the island. */
+  chunks?: number;
+}
+
+/** How the trade fills: one swap now, or chunks. */
+export type Route = "now" | "chunks";
+
+/** A chunk plan in the shape the summary and preview read (the whole order, once every chunk has filled). */
+function chunkAsPlan(c: ChunkPlan, addC: bigint, addU: bigint, oraclePrice: bigint): IncreasePlan {
+  const swapCost = c.totalIn - collateralValue(c.chunkedOut, oraclePrice);
+  return {
+    args: {
+      equityCollateral: addC,
+      equityLoan: addU,
+      borrowAssets: c.first.borrowAssets + c.rest.borrowAssets,
+      minCollateralOut: c.chunkedOut,
+      minPriceX36: c.first.minPriceX36,
+      deadline: c.first.deadline,
+    },
+    preview: {
+      collateral: c.preview.collateral,
+      debt: c.preview.debt,
+      metrics: c.preview.metrics,
+      swapCost: swapCost > 0n ? swapCost : 0n,
+      worstCaseSwapCost: (c.totalIn * BigInt(c.rest.maxOracleDeviationBps)) / 10_000n,
+      oracleDeviationBps: c.chunkDeviationBps,
+      maxLossBps: c.rest.maxOracleDeviationBps,
+    },
+  };
 }
 
 export interface PlanProblem {
@@ -108,6 +142,8 @@ export function useTrade(market: SkateMarket) {
   const [slip, setSlip] = useState<number>(30);
   const [unlimited, setUnlimited] = useState(false);
   const [tx, setTx] = useState<TxInfo | null>(null);
+  // The user's pick between one trade and chunks; chunks are preselected whenever they're offered.
+  const [routePick, setRoutePick] = useState<Route | null>(null);
 
   const onSuccess = useCallback(() => {
     setAmount("");
@@ -164,9 +200,47 @@ export function useTrade(market: SkateMarket) {
       return { ...p, symbol: market.symbol };
     },
   });
+  // Chunks need a skate9 account (the keeper fills the rest through it).
+  const chunkable = holder?.kind === "account";
+  const chunkQuery = useQuery({
+    queryKey: ["chunks", chainId, market.symbol, settled, snap?.timestamp.toString(), position.collateral.toString(), position.borrowShares.toString()],
+    enabled: chunkable && !!snap && !!quoter && BigInt(settled.amountRaw) > 0n,
+    placeholderData: keepPreviousData,
+    retry: false,
+    queryFn: async () => {
+      const raw = BigInt(settled.amountRaw);
+      const c = await planChunks({
+        snap: snap!,
+        position,
+        addCollateral: settled.asset === "collateral" ? raw : 0n,
+        addLoan: settled.asset === "loan" ? raw : 0n,
+        targetLeverage: settled.lev,
+        slippageBps: settled.slip,
+        quoter: quoter!,
+      });
+      return { plan: c, symbol: market.symbol };
+    },
+  });
+  const chunk =
+    chunkQuery.data?.symbol === market.symbol && amountRaw > 0n && !chunkQuery.isError && chunkQuery.data.plan?.offer
+      ? chunkQuery.data.plan
+      : null;
+  // One trade too far below the oracle (the pool can't take it at once): only chunks are offered.
+  const tooBig = !!chunk && (chunk.singleRefused || (plan.isError && plan.error instanceof PriceDeviationError));
+  const route: Route = chunk && (tooBig || routePick !== "now") ? "chunks" : "now";
+  const chunkCurrent = !!chunk && !chunkQuery.isPlaceholderData && settled === inputs;
+
   // keepPreviousData can hand back another market's plan for a moment; never show it.
-  const planData = plan.data?.symbol === market.symbol && amountRaw > 0n && !plan.isError ? plan.data : undefined;
-  const planCurrent = !!planData && !plan.isPlaceholderData && settled === inputs;
+  const singleData = plan.data?.symbol === market.symbol && amountRaw > 0n && !plan.isError ? plan.data : undefined;
+  const chunkData = useMemo(
+    () =>
+      chunk && snap
+        ? chunkAsPlan(chunk, asset === "collateral" ? amountRaw : 0n, asset === "loan" ? amountRaw : 0n, snap.oraclePrice)
+        : undefined,
+    [chunk, snap, asset, amountRaw],
+  );
+  const planData = route === "chunks" ? chunkData : singleData;
+  const planCurrent = route === "chunks" ? chunkCurrent : !!planData && !plan.isPlaceholderData && settled === inputs;
 
   const equityUsd =
     amountRaw > 0n && snap ? (asset === "collateral" ? toHuman(amountRaw, token.decimals) * snap.priceUsd : toHuman(amountRaw, 6)) : 0;
@@ -186,12 +260,13 @@ export function useTrade(market: SkateMarket) {
   if (!snap) disabledReason = "Loading…";
   else if (amountRaw === 0n) disabledReason = "Enter an amount";
   else if (overBalance) disabledReason = `Not enough ${token.symbol}`;
-  else if (plan.isError && !plan.isFetching) disabledReason = "Can't open right now";
+  else if (route === "now" && plan.isError && !plan.isFetching) disabledReason = "Can't open right now";
   else if (!planCurrent) disabledReason = "Calculating…";
   else if (liquidityShort) disabledReason = "Not enough liquidity";
   else if (wallet.isPending) disabledReason = "Loading…";
 
-  const problem = plan.isError && amountRaw > 0n ? planProblem(plan.error, lev, market.symbol) : null;
+  // When chunks can take a trade that's too big for one, that's an offer, not a problem.
+  const problem = plan.isError && amountRaw > 0n && route === "now" ? planProblem(plan.error, lev, market.symbol) : null;
 
   /** Starts approve → sign → bundle. Returns false when there's nothing to send yet. */
   const loop = isYieldMarket(market.symbol);
@@ -200,7 +275,9 @@ export function useTrade(market: SkateMarket) {
     const h = holder;
     const w = wallet.data;
     const met = planData.preview.metrics;
+    const chunked = route === "chunks" && h.kind === "account" && !!chunk;
     setTx({
+      ...(chunked && { chunks: chunk.chunks }),
       symbol: market.symbol,
       lev,
       increase: !!existingMetrics,
@@ -226,6 +303,21 @@ export function useTrade(market: SkateMarket) {
         // Re-plan against fresh chain state so amounts match the block the transaction lands in.
         const fresh = await readMarketSnapshot(client, deployment, market);
         const pos = await readPosition(client, deployment, fresh, h.address);
+        if (chunked && h.kind === "account") {
+          const c = await planChunks({
+            snap: fresh,
+            position: pos,
+            addCollateral: asset === "collateral" ? amountRaw : 0n,
+            addLoan: asset === "loan" ? amountRaw : 0n,
+            targetLeverage: lev,
+            slippageBps: slip,
+            quoter,
+          });
+          if (!c) throw new Error("Nothing to buy");
+          // The island shows the order's leverage and expected saving; the chain only knows amounts.
+          saveOrderMeta(h.address, market.id, { symbol: market.symbol, lev, chunks: c.chunks, saving: c.saving.toString(), placedAt: Date.now() });
+          return accountOpenChunkedTx({ deployment, market, account: h }, c);
+        }
         const p = await planIncrease({
           snap: fresh,
           position: pos,
@@ -272,6 +364,14 @@ export function useTrade(market: SkateMarket) {
     settled,
     plan: planData,
     planCurrent,
+    /** Chunks on offer for this trade (null when one trade is the only sensible route). */
+    chunk,
+    route,
+    tooBig,
+    /** Switch between one trade and chunks (not possible when the trade is too big for one). */
+    setRoute: setRoutePick,
+    /** One trade's plan, for the route row's "Now" side. */
+    single: singleData,
     problem,
     equityUsd,
     liqDistance,

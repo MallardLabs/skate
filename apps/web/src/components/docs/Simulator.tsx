@@ -440,7 +440,7 @@ const Bundle = memo(function Bundle({
             </m.span>
           )}
         </span>
-        <span className="text-xs font-semibold whitespace-nowrap text-ink-2">Morpho Bundler3, all or nothing</span>
+        <span className="text-xs font-semibold whitespace-nowrap text-ink-2">One transaction, all or nothing</span>
       </div>
     </div>
   );
