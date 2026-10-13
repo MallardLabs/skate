@@ -25,6 +25,9 @@ import {SkateMockToken} from "../src/mocks/SkateMockToken.sol";
 import {SkateMockFeed} from "../src/mocks/SkateMockFeed.sol";
 import {SkateMarketMaker, IMorphoOracle} from "../src/mocks/SkateMarketMaker.sol";
 
+// skate9 accounts: one per wallet, holding the Morpho position and collecting skate9's share of interest.
+import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
+
 /// @dev Minimal view of the audited MorphoChainlinkOracleV2Factory (its own interface pins solc 0.8.21).
 interface IMorphoChainlinkOracleV2Factory {
     function createMorphoChainlinkOracleV2(
@@ -106,6 +109,25 @@ abstract contract SkateSystem {
         SkateMockToken usdg;
         SkateMockFeed usdgFeed;
         MarketDeployment[] markets;
+        SkateAccountFactory accountFactory; // zero until DeployAccounts (or a fresh DeploySkate) has run
+    }
+
+    /// @notice skate9's share of interest per market (docs/fees.md): 10% on longs, 1% on Earn's yield loops.
+    uint16 internal constant LONG_FEE_BPS = 1_000;
+    uint16 internal constant EARN_FEE_BPS = 100;
+
+    function accountFeeBps(string memory symbol) internal pure returns (uint16) {
+        return keccak256(bytes(symbol)) == keccak256("syrupUSDG") ? EARN_FEE_BPS : LONG_FEE_BPS;
+    }
+
+    /// @notice Deploys the account factory with `owner` as admin and fee recipient, lists every market in `d` at its
+    /// fee, and allows UniversalRouter. Aggregator routers are added on mainnet, where they exist.
+    function deployAccountFactory(Deployment memory d, address owner, address feeRecipient) internal {
+        d.accountFactory = new SkateAccountFactory(d.morpho, owner, feeRecipient);
+        for (uint256 i; i < d.markets.length; ++i) {
+            d.accountFactory.setMarket(d.markets[i].params, true, accountFeeBps(d.markets[i].token.symbol()));
+        }
+        d.accountFactory.setRouter(d.uniswap.universalRouter, true);
     }
 
     /// @dev Pool fees follow the deepest mainnet USDG pools (NVDA and cbBTC 0.05%; MSTR's mainnet v3 pool is 1%, its
@@ -256,6 +278,7 @@ abstract contract SkateSystem {
         for (uint256 i; i < collaterals.length; ++i) {
             d.markets[i] = _deployMarket(d, owner, collaterals[i]);
         }
+        deployAccountFactory(d, owner, owner);
     }
 
     function _deployMarket(Deployment memory d, address owner, CollateralConfig memory c)
@@ -321,6 +344,9 @@ abstract contract SkateSystem {
             if (!isNew[i]) continue;
             all[n] = _deployMarket(d, owner, cs[i]);
             if (keeper != owner) all[n].feed.setUpdater(keeper, true);
+            if (address(d.accountFactory) != address(0)) {
+                d.accountFactory.setMarket(all[n].params, true, accountFeeBps(cs[i].symbol));
+            }
             ++n;
         }
         d.markets = all;
@@ -387,6 +413,9 @@ abstract contract SkateSystem {
                 v4Quoter: VM.parseJsonAddress(json, ".v4Quoter"),
                 universalRouter: VM.parseJsonAddress(json, ".universalRouter")
             });
+        }
+        if (VM.keyExistsJson(json, ".accountFactory")) {
+            d.accountFactory = SkateAccountFactory(VM.parseJsonAddress(json, ".accountFactory"));
         }
     }
 
@@ -455,6 +484,9 @@ abstract contract SkateSystem {
         VM.serializeAddress(root, "marketMaker", address(d.marketMaker));
         VM.serializeAddress(root, "usdg", address(d.usdg));
         VM.serializeAddress(root, "usdgFeed", address(d.usdgFeed));
+        if (address(d.accountFactory) != address(0)) {
+            VM.serializeAddress(root, "accountFactory", address(d.accountFactory));
+        }
 
         string memory marketsJson;
         for (uint256 i; i < d.markets.length; ++i) {

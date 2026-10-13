@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+pragma solidity 0.8.28;
+
+import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
+import {Address} from "@openzeppelin/contracts/utils/Address.sol";
+
+import {IMorpho, MarketParams, Id} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IMorpho.sol";
+import {MarketParamsLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/MarketParamsLib.sol";
+
+import {SkateAccount, ISkateAccountFactory} from "./SkateAccount.sol";
+
+/// @notice Deploys one SkateAccount per wallet (a minimal clone at a CREATE2 address salted by the wallet, so apps can
+/// compute it without a lookup) and holds the settings every account reads: listed markets, skate9's fee per market,
+/// the fee recipient and the router allowlist.
+///
+/// The owner (a timelock on mainnet) can list markets, set fees up to MAX_FEE_BPS, change the fee recipient and edit
+/// the router allowlist. It can't move funds, upgrade accounts, or stop an owner from repaying and withdrawing.
+contract SkateAccountFactory is ISkateAccountFactory {
+    using MarketParamsLib for MarketParams;
+
+    /// @notice skate9's share of a position's interest can never exceed 25%.
+    uint16 public constant MAX_FEE_BPS = 2_500;
+
+    IMorpho public immutable MORPHO;
+    address public immutable IMPLEMENTATION;
+
+    address public owner;
+    address public pendingOwner;
+    address public feeRecipient;
+
+    struct MarketConfig {
+        bool listed;
+        uint16 feeBps;
+    }
+
+    mapping(Id => MarketConfig) public marketConfig;
+    mapping(address => bool) public isRouter;
+
+    event AccountCreated(address indexed owner, address indexed account);
+    event MarketSet(Id indexed id, bool listed, uint16 feeBps);
+    event RouterSet(address indexed target, bool allowed);
+    event FeeRecipientSet(address indexed recipient);
+    event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
+    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
+
+    error NotOwner();
+    error ZeroAddress();
+    error FeeTooHigh();
+
+    constructor(IMorpho morpho, address owner_, address feeRecipient_) {
+        if (address(morpho) == address(0) || owner_ == address(0) || feeRecipient_ == address(0)) revert ZeroAddress();
+        MORPHO = morpho;
+        IMPLEMENTATION = address(new SkateAccount(morpho, this));
+        owner = owner_;
+        feeRecipient = feeRecipient_;
+        emit OwnershipTransferred(address(0), owner_);
+        emit FeeRecipientSet(feeRecipient_);
+    }
+
+    modifier onlyOwner() {
+        if (msg.sender != owner) revert NotOwner();
+        _;
+    }
+
+    /* ACCOUNTS */
+
+    /// @notice The account address for `user`, deployed or not.
+    function accountOf(address user) public view returns (address) {
+        return Clones.predictDeterministicAddress(IMPLEMENTATION, _salt(user));
+    }
+
+    /// @notice Deploy `user`'s account if it doesn't exist yet. Anyone may call it; the account is always `user`'s.
+    function createAccount(address user) public returns (address account) {
+        account = accountOf(user);
+        if (account.code.length > 0) return account;
+        Clones.cloneDeterministic(IMPLEMENTATION, _salt(user));
+        SkateAccount(account).initialize(user);
+        emit AccountCreated(user, account);
+    }
+
+    /// @notice Deploy the caller's account if needed, then call it with `data` (e.g. an `open`), all in one
+    /// transaction. The account treats the factory as its owner here, which is why the factory only ever calls the
+    /// caller's own account.
+    function createAndCall(bytes calldata data) external returns (address account, bytes memory result) {
+        account = createAccount(msg.sender);
+        result = Address.functionCall(account, data);
+    }
+
+    /* SETTINGS READ BY ACCOUNTS */
+
+    function isListed(Id id) external view returns (bool) {
+        return marketConfig[id].listed;
+    }
+
+    function feeBps(Id id) external view returns (uint16) {
+        return marketConfig[id].feeBps;
+    }
+
+    /* ADMIN */
+
+    /// @notice List or delist a market and set skate9's share of its interest. Delisting only stops new opens;
+    /// existing positions can still be reduced, repaid and withdrawn.
+    function setMarket(MarketParams calldata mp, bool listed, uint16 fee) external onlyOwner {
+        if (fee > MAX_FEE_BPS) revert FeeTooHigh();
+        Id id = mp.id();
+        marketConfig[id] = MarketConfig({listed: listed, feeBps: fee});
+        emit MarketSet(id, listed, fee);
+    }
+
+    /// @notice Allow or disallow a router (UniversalRouter, an aggregator's router, an RFQ settlement contract). Never
+    /// a token, Morpho, or anything else that holds or moves funds on an account's behalf.
+    function setRouter(address target, bool allowed) external onlyOwner {
+        if (target == address(0)) revert ZeroAddress();
+        isRouter[target] = allowed;
+        emit RouterSet(target, allowed);
+    }
+
+    function setFeeRecipient(address recipient) external onlyOwner {
+        if (recipient == address(0)) revert ZeroAddress();
+        feeRecipient = recipient;
+        emit FeeRecipientSet(recipient);
+    }
+
+    function transferOwnership(address newOwner) external onlyOwner {
+        pendingOwner = newOwner;
+        emit OwnershipTransferStarted(owner, newOwner);
+    }
+
+    function acceptOwnership() external {
+        if (msg.sender != pendingOwner) revert NotOwner();
+        emit OwnershipTransferred(owner, msg.sender);
+        owner = msg.sender;
+        pendingOwner = address(0);
+    }
+
+    function _salt(address user) private pure returns (bytes32) {
+        return bytes32(uint256(uint160(user)));
+    }
+}

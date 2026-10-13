@@ -43,6 +43,7 @@ abstract contract SkateTestBase is Test, SkateSystem {
         d.marketMaker = dm.marketMaker;
         d.usdg = dm.usdg;
         d.usdgFeed = dm.usdgFeed;
+        d.accountFactory = dm.accountFactory;
         delete d.markets;
         for (uint256 i; i < dm.markets.length; ++i) d.markets.push(dm.markets[i]);
 

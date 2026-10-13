@@ -1,4 +1,5 @@
 {
+  "accountFactory": "0x3CE91564531d1979D3d99d5193dc3A216816e1aC",
   "adaptiveCurveIrm": "0xfe4d487C871A725C94f9684979c34cf026456d30",
   "bundler3": "0xFCB51706b2eac6d801E756FeE3578fB56A1de71A",
   "chainId": 46630,
