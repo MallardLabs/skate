@@ -4,6 +4,7 @@ import {
   ArrowUpFromLine,
   ArrowUpRight,
   Plus,
+  Receipt,
   ShieldCheck,
   SlidersHorizontal,
   TriangleAlert,
@@ -29,6 +30,7 @@ const GROUP: Record<ActivityKind, ActivityFilter | null> = {
   repay: "adjust",
   close: "close",
   liquidation: "close",
+  fee: "adjust",
   authorize: null,
 };
 export const matchesFilter = (i: ActivityItem, f: ActivityFilter) => f === "all" || GROUP[i.kind] === f;
@@ -44,6 +46,7 @@ const LABELS: Record<ActivityKind, string> = {
   borrow: "Borrowed on {s}",
   repay: "Repaid {s} debt",
   liquidation: "Liquidated {s}",
+  fee: "skate9 fee on {s}",
   authorize: "Enabled skate9",
 };
 
@@ -66,6 +69,7 @@ const BADGE: Record<ActivityKind, LucideIcon> = {
   withdraw: ArrowUpFromLine,
   close: X,
   liquidation: TriangleAlert,
+  fee: Receipt,
   authorize: ShieldCheck,
 };
 

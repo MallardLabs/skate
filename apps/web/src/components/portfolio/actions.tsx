@@ -1,27 +1,35 @@
-import { readMarketSnapshot, readPosition, type SkateMarket } from "@skate/sdk";
+import { feeOwed, readAccountFeeState, readMarketSnapshot, readPosition, type Holder, type SkateMarket } from "@skate/sdk";
 import type { Address } from "viem";
 import { cn } from "../../lib/cn";
 import { useNetwork, useQuoter, useRefreshSkate, useSkateClient, useWalletState } from "../../lib/skate";
 import type { TxStep } from "../../lib/tx";
 import { ProgressRing, TxSteps } from "../TxProgress";
 
-/** Everything a manage action needs: chain, client, wallet state, quoter and a refresh for after it lands. */
-export function useActionContext(market: SkateMarket) {
+/**
+ * Everything a manage action needs: chain, client, who holds the position (the skate9 account, or the wallet for an
+ * older position), wallet state with allowances to the right spender, quoter and a refresh for after it lands.
+ */
+export function useActionContext(market: SkateMarket, holder: Holder) {
   const { chainId, deployment, address } = useNetwork();
   const client = useSkateClient(chainId);
-  const wallet = useWalletState(market);
+  const wallet = useWalletState(market, holder);
   const quoter = useQuoter();
   const refresh = useRefreshSkate();
-  return { chainId, deployment, address: address as Address | undefined, client, wallet: wallet.data, quoter, refresh };
+  return { chainId, deployment, address: address as Address | undefined, holder, client, wallet: wallet.data, quoter, refresh };
 }
 
 export type ActionContext = ReturnType<typeof useActionContext>;
 
-/** Re-read the market and position right before building, so the bundle is planned on fresh numbers. */
+/**
+ * Re-read the market, the position and skate9's fee owed right before building, so the transaction is planned on
+ * fresh numbers.
+ */
 export async function freshState(ctx: ActionContext, market: SkateMarket) {
   const snap = await readMarketSnapshot(ctx.client!, ctx.deployment!, market);
-  const position = await readPosition(ctx.client!, ctx.deployment!, snap, ctx.address!);
-  return { snap, position };
+  const position = await readPosition(ctx.client!, ctx.deployment!, snap, ctx.holder.address);
+  const owed =
+    ctx.holder.kind === "account" ? feeOwed(snap, position.borrowShares, await readAccountFeeState(ctx.client!, ctx.holder, market)) : 0n;
+  return { snap, position, feeOwed: owed };
 }
 
 export const round2 = (v: number) => Math.round(v * 100) / 100;

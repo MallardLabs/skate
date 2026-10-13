@@ -1,6 +1,7 @@
 import { toHuman } from "@skate/sdk";
 import { cn } from "../../lib/cn";
 import { breakEvenBorrow, netApy } from "../../lib/earn";
+import { paidBorrowApy } from "../../lib/compare";
 import { fmtPct, fmtUsd } from "../../lib/format";
 import { useNativeYield } from "../../lib/yields";
 import { fmtApy, fmtRate } from "../earn/fmt";
@@ -22,9 +23,9 @@ export function NetApyColumn({ snap, chart, before, after, dim }: PreviewProps) 
   const lev = Number.isFinite(chart.leverage) ? Math.min(chart.leverage, 50) : 50;
   const riskTone = a && isLoopDanger(a.healthFactor) ? "down" : undefined;
   // A closed loop has no leverage left to earn on.
-  const apyAt = (L: number) => (Number.isFinite(L) ? fmtApy(netApy(y, snap.borrowApy, L)) : "—");
+  const apyAt = (L: number) => (Number.isFinite(L) ? fmtApy(netApy(y, paidBorrowApy(snap), L)) : "—");
   const beAt = (L: number) => (Number.isFinite(L) ? fmtRate(breakEvenBorrow(y, L)) : "—");
-  const netAfter = a && Number.isFinite(a.leverage) ? netApy(y, snap.borrowApy, a.leverage) : netApy(y, snap.borrowApy, b.leverage);
+  const netAfter = a && Number.isFinite(a.leverage) ? netApy(y, paidBorrowApy(snap), a.leverage) : netApy(y, paidBorrowApy(snap), b.leverage);
 
   return (
     <div className="flex min-w-0 flex-col gap-3.5">
@@ -38,7 +39,7 @@ export function NetApyColumn({ snap, chart, before, after, dim }: PreviewProps) 
         )}
       </div>
 
-      <NetApyChart yieldApy={y} borrowApy={snap.borrowApy} lev={lev} ghostLev={ghost !== undefined ? Math.min(ghost, 50) : undefined} />
+      <NetApyChart yieldApy={y} borrowApy={paidBorrowApy(snap)} lev={lev} ghostLev={ghost !== undefined ? Math.min(ghost, 50) : undefined} />
 
       <div aria-hidden className="h-px bg-line" />
 

@@ -1,7 +1,4 @@
 import {
-  buildDeleverageBundle,
-  buildOpenBundle,
-  buildRepayBundle,
   collateralValue,
   leverageLimits,
   planClose,
@@ -18,12 +15,12 @@ import { ArrowRight, Wallet } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { parseUnits, type Hash } from "viem";
-import { buildSupplyCollateralBundle } from "../../lib/bundles";
 import { cn } from "../../lib/cn";
 import { friendlyError } from "../../lib/errors";
 import { cleanDecimal, fmtLev, fmtToken, fmtUsd } from "../../lib/format";
+import { authorizeNonceFor, openTx, reduceTx, repayTx, spenderFor, supplyTx } from "../../lib/positionTx";
 import { hasPosition, increaseOptions, isYieldMarket, priceDigits, type PositionView } from "../../lib/skate";
-import { useBundleRunner } from "../../lib/tx";
+import { useTxRunner } from "../../lib/tx";
 import { useDebounced } from "../../lib/useDebounced";
 import { LeverageReadout, LeverageRuler } from "../LeverageRuler";
 import { ActionButton, Button, Segmented } from "../ui";
@@ -69,7 +66,7 @@ function ActionSlot({
   runner,
   button,
 }: {
-  runner: ReturnType<typeof useBundleRunner>;
+  runner: ReturnType<typeof useTxRunner>;
   button: ReactNode;
 }) {
   if (!runner.steps) return <div className={SLOT.action}>{button}</div>;
@@ -88,14 +85,14 @@ function ActionSlot({
 
 export function LeverageTab({ view, metrics, onBusy, onShare }: TabProps) {
   const { market, snap, position } = view;
-  const ctx = useActionContext(market);
+  const ctx = useActionContext(market, view.holder);
   const limits = leverageLimits(market.params.lltv);
   const lltv = Number(market.params.lltv) / 1e18;
   const current = metrics.leverage;
   const [target, setTarget] = useState(() => round2(Math.min(Math.max(current, 1.1), limits.recommendedMax)));
   const [title, setTitle] = useState("");
   const [result, setResult] = useState<string | null>(null);
-  const runner = useBundleRunner(ctx.refresh);
+  const runner = useTxRunner(ctx.refresh);
   useReportBusy(runner.running, onBusy);
 
   const dirOf = (t: number) => (Math.abs(t - current) < 0.01 ? "none" : t > current ? "up" : "down");
@@ -112,7 +109,7 @@ export function LeverageTab({ view, metrics, onBusy, onShare }: TabProps) {
       const tag = tagOf(String(settled), position);
       if (direction === "up")
         return { tag, ...(await planIncrease({ snap, position, targetLeverage: settled, ...increaseOptions(snap.market.symbol), quoter: ctx.quoter! })) };
-      return { tag, ...(await planDecrease({ snap, position, targetLeverage: settled, quoter: ctx.quoter! })) };
+      return { tag, ...(await planDecrease({ snap, position, targetLeverage: settled, quoter: ctx.quoter!, feeOwed: view.feeOwed })) };
     },
   });
   const p = live !== "none" ? plan.data : undefined;
@@ -146,19 +143,18 @@ export function LeverageTab({ view, metrics, onBusy, onShare }: TabProps) {
         chainId: ctx.chainId,
         user,
         client: ctx.client,
-        authorizeNonce: ctx.wallet.adapterAuthorized ? undefined : ctx.wallet.morphoNonce,
+        authorizeNonce: authorizeNonceFor(ctx.holder, ctx.wallet),
         submitLabel: label,
         errorContext: { symbol: market.symbol, exit: !up },
         // Re-plan on fresh chain state at send time, not on the preview's.
         build: async (authorization) => {
           const f = await freshState(ctx, market);
-          const bctx = { deployment: ctx.deployment!, market, user };
           if (up) {
-            const fp = await planIncrease({ ...f, targetLeverage: t, ...increaseOptions(snap.market.symbol), quoter: ctx.quoter! });
-            return buildOpenBundle(bctx, { ...fp.args, authorization });
+            const fp = await planIncrease({ snap: f.snap, position: f.position, targetLeverage: t, ...increaseOptions(snap.market.symbol), quoter: ctx.quoter! });
+            return openTx(ctx.deployment!, market, ctx.holder, fp, authorization);
           }
           const fp = await planDecrease({ ...f, targetLeverage: t, quoter: ctx.quoter! });
-          return buildDeleverageBundle(bctx, { ...fp.args, authorization });
+          return reduceTx(ctx.deployment!, market, ctx.holder, fp, authorization);
         },
       })
       .then((hash) => hash && setResult(`Leverage set to ${fmtLev(t)}.`));
@@ -289,7 +285,7 @@ function AmountField({
 
 export function AddTab({ view, metrics, onBusy, onShare }: TabProps) {
   const { market, snap, position } = view;
-  const ctx = useActionContext(market);
+  const ctx = useActionContext(market, view.holder);
   const limits = leverageLimits(market.params.lltv);
   const dec = market.collateral.decimals;
   const sym = market.symbol;
@@ -299,7 +295,7 @@ export function AddTab({ view, metrics, onBusy, onShare }: TabProps) {
   const [title, setTitle] = useState("");
   const [result, setResult] = useState<string | null>(null);
   const keepLev = Math.min(metrics.leverage, limits.recommendedMax);
-  const runner = useBundleRunner(ctx.refresh);
+  const runner = useTxRunner(ctx.refresh);
   useReportBusy(runner.running, onBusy);
 
   const raw = useMemo(() => {
@@ -371,16 +367,26 @@ export function AddTab({ view, metrics, onBusy, onShare }: TabProps) {
         chainId: ctx.chainId,
         user,
         client: ctx.client,
-        approve: allowance !== undefined && allowance < amt ? { token: market.collateral.address, symbol: sym, amount: amt, unlimited: false } : undefined,
+        approve:
+          allowance !== undefined && allowance < amt
+            ? { token: market.collateral.address, symbol: sym, amount: amt, unlimited: false, spender: spenderFor(ctx.deployment, ctx.holder) }
+            : undefined,
         // A plain deposit doesn't touch the user's Morpho position on their behalf, so it needs no authorization.
-        authorizeNonce: keep && !ctx.wallet.adapterAuthorized ? ctx.wallet.morphoNonce : undefined,
+        authorizeNonce: authorizeNonceFor(ctx.holder, ctx.wallet, keep),
         submitLabel: keep ? `Add ${sym} at ${fmtLev(keepLev)}` : `Add ${sym}`,
         errorContext: { symbol: sym },
         build: async (authorization) => {
-          if (!keep) return buildSupplyCollateralBundle(ctx.deployment!, market, user, amt);
+          if (!keep) return supplyTx(ctx.deployment!, market, ctx.holder, amt);
           const f = await freshState(ctx, market);
-          const fp = await planIncrease({ ...f, addCollateral: amt, targetLeverage: keepLev, ...increaseOptions(snap.market.symbol), quoter: ctx.quoter! });
-          return buildOpenBundle({ deployment: ctx.deployment!, market, user }, { ...fp.args, authorization });
+          const fp = await planIncrease({
+            snap: f.snap,
+            position: f.position,
+            addCollateral: amt,
+            targetLeverage: keepLev,
+            ...increaseOptions(snap.market.symbol),
+            quoter: ctx.quoter!,
+          });
+          return openTx(ctx.deployment!, market, ctx.holder, fp, authorization);
         },
       })
       .then((hash) => {
@@ -467,12 +473,12 @@ type CloseWith = "swap" | "wallet";
 
 export function CloseTab({ view, metrics, onBusy, onShare, onClosed }: TabProps & { onClosed: (hash: Hash, chainId: number) => void }) {
   const { market, snap, position } = view;
-  const ctx = useActionContext(market);
+  const ctx = useActionContext(market, view.holder);
   const sym = market.symbol;
   // Swap sells collateral to repay; My USDG repays from the wallet and never touches the pool.
   const [method, setMethod] = useState<CloseWith>("swap");
   const [receive, setReceive] = useState<"collateral" | "loan">("collateral");
-  const runner = useBundleRunner(ctx.refresh);
+  const runner = useTxRunner(ctx.refresh);
   useReportBusy(runner.running, onBusy);
 
   const plan = useQuery({
@@ -480,14 +486,20 @@ export function CloseTab({ view, metrics, onBusy, onShare, onClosed }: TabProps 
     enabled: method === "swap" && !!ctx.quoter,
     placeholderData: keepPreviousData,
     retry: false,
-    queryFn: async () => ({ tag: tagOf(receive, position), ...(await planClose({ snap, position, receive, quoter: ctx.quoter! })) }),
+    queryFn: async () => ({
+      tag: tagOf(receive, position),
+      ...(await planClose({ snap, position, receive, quoter: ctx.quoter!, feeOwed: view.feeOwed })),
+    }),
   });
   const p = plan.data;
   const ready = !!p && p.tag === tagOf(receive, position);
 
   // No swap, so no quote: the repay plan is exact from the snapshot. (Null for the moment a landed close leaves the
   // position empty before its row goes.)
-  const repay = useMemo(() => (hasPosition(position) ? planRepayClose({ snap, position }) : null), [snap, position]);
+  const repay = useMemo(
+    () => (hasPosition(position) ? planRepayClose({ snap, position, feeOwed: view.feeOwed }) : null),
+    [snap, position, view.feeOwed],
+  );
   const pull = repay?.args.pull ?? 0n;
   const usdgBalance = ctx.wallet?.loanBalance;
   const short = usdgBalance !== undefined && usdgBalance < pull;
@@ -510,9 +522,10 @@ export function CloseTab({ view, metrics, onBusy, onShare, onClosed }: TabProps 
     const user = ctx.address;
     const r = receive;
     const w = ctx.wallet;
-    const bctx = { deployment: ctx.deployment, market, user };
-    // Taking collateral out (and a swap close always does) needs the adapter's Morpho authorization; repaying doesn't.
-    const authorize = !w.adapterAuthorized && (method === "swap" || (repay?.args.withdrawCollateral ?? 0n) > 0n);
+    const d = ctx.deployment;
+    // Taking collateral out of a wallet-held position (a swap close always does) needs the adapter's Morpho
+    // authorization; repaying doesn't, and account-held positions never do.
+    const authorize = method === "swap" || (repay?.args.withdrawCollateral ?? 0n) > 0n;
     // The repay pulls at most what's approved: the 5 bps buffer covers days of interest, so the preview's amount is enough.
     const approved = w.loanAllowance >= pull ? w.loanAllowance : pull;
     void runner
@@ -523,19 +536,19 @@ export function CloseTab({ view, metrics, onBusy, onShare, onClosed }: TabProps 
         client: ctx.client,
         approve:
           method === "wallet" && pull > 0n && w.loanAllowance < pull
-            ? { token: market.loan.address, symbol: "USDG", amount: pull, unlimited: false }
+            ? { token: market.loan.address, symbol: "USDG", amount: pull, unlimited: false, spender: spenderFor(d, ctx.holder) }
             : undefined,
-        authorizeNonce: authorize ? w.morphoNonce : undefined,
+        authorizeNonce: authorizeNonceFor(ctx.holder, w, authorize),
         submitLabel: `Close ${sym} position`,
         errorContext: { symbol: sym, exit: true },
         build: async (authorization) => {
           const f = await freshState(ctx, market);
           if (method === "wallet") {
             const fp = planRepayClose(f);
-            return buildRepayBundle(bctx, { ...fp.args, pull: fp.args.pull > approved ? approved : fp.args.pull, authorization });
+            return repayTx(d, market, ctx.holder, { ...fp.args, pull: fp.args.pull > approved ? approved : fp.args.pull }, authorization);
           }
           const fp = await planClose({ ...f, receive: r, quoter: ctx.quoter! });
-          return buildDeleverageBundle(bctx, { ...fp.args, authorization });
+          return reduceTx(d, market, ctx.holder, fp, authorization);
         },
       })
       .then((hash) => hash && onClosed(hash, ctx.chainId));

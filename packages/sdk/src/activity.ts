@@ -1,5 +1,5 @@
 import type { Address, Hex, PublicClient } from "viem";
-import { morphoAbi } from "./abis";
+import { accountFactoryAbi, morphoAbi } from "./abis";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 
 /**
@@ -17,6 +17,7 @@ export type ActivityKind =
   | "borrow"
   | "repay"
   | "liquidation"
+  | "fee" // skate9's share of interest, borrowed by the account and sent to skate9
   | "authorize"; // Morpho authorization of Skate's adapter granted or revoked
 
 export interface PositionState {
@@ -36,6 +37,8 @@ export interface ActivityItem {
   collateralDelta: bigint;
   /** Signed change in debt (raw USDG units): borrowed minus repaid, including what a liquidator repaid. */
   debtDelta: bigint;
+  /** skate9's fee borrowed in this transaction (raw USDG units), part of `debtDelta`. */
+  fee?: bigint;
   before?: PositionState;
   after?: PositionState;
   liquidation?: { liquidator: Address; repaid: bigint; seized: bigint; badDebt: bigint };
@@ -46,7 +49,8 @@ export interface ActivityItem {
 export type MorphoEvent =
   | { event: "SupplyCollateral"; id: Hex; assets: bigint }
   | { event: "WithdrawCollateral"; id: Hex; assets: bigint }
-  | { event: "Borrow"; id: Hex; assets: bigint; shares: bigint }
+  /** `fee`: borrowed to skate9's fee recipient by a skate9 account, not to the user. */
+  | { event: "Borrow"; id: Hex; assets: bigint; shares: bigint; fee?: boolean }
   | { event: "Repay"; id: Hex; assets: bigint; shares: bigint }
   | {
       event: "Liquidate";
@@ -60,7 +64,8 @@ export type MorphoEvent =
     }
   | { event: "SetAuthorization"; authorized: boolean };
 
-export type MorphoLog = { txHash: Hex; blockNumber: bigint; logIndex: number } & MorphoEvent;
+/** `holder`: whose position the event changed (the wallet, or its skate9 account). Absent means one holder. */
+export type MorphoLog = { txHash: Hex; blockNumber: bigint; logIndex: number; holder?: Address } & MorphoEvent;
 
 const empty = (p: PositionState) => p.collateral === 0n && p.borrowShares === 0n;
 
@@ -71,11 +76,12 @@ export function buildActivity(logs: MorphoLog[], markets: SkateMarket[]): Activi
     a.blockNumber === b.blockNumber ? a.logIndex - b.logIndex : a.blockNumber < b.blockNumber ? -1 : 1,
   );
 
-  // Group by tx + market (authorization is its own group), keeping first-seen order.
+  // Group by tx + holder + market (authorization is its own group), keeping first-seen order.
   const groups = new Map<string, MorphoLog[]>();
+  const holderOf = (l: MorphoLog) => (l.holder ?? "").toLowerCase();
   for (const l of sorted) {
     if (l.event !== "SetAuthorization" && !byId.has(l.id.toLowerCase())) continue;
-    const key = `${l.txHash}:${l.event === "SetAuthorization" ? "auth" : l.id.toLowerCase()}`;
+    const key = `${l.txHash}:${holderOf(l)}:${l.event === "SetAuthorization" ? "auth" : l.id.toLowerCase()}`;
     const g = groups.get(key);
     if (g) g.push(l);
     else groups.set(key, [l]);
@@ -97,10 +103,13 @@ export function buildActivity(logs: MorphoLog[], markets: SkateMarket[]): Activi
       continue;
     }
     const id = first.id.toLowerCase();
-    const before = state.get(id) ?? { collateral: 0n, borrowShares: 0n };
+    // Each holder's position replays on its own: the wallet's and the account's are separate on Morpho.
+    const stateKey = `${holderOf(first)}:${id}`;
+    const before = state.get(stateKey) ?? { collateral: 0n, borrowShares: 0n };
     let supplied = 0n;
     let withdrawn = 0n;
     let borrowed = 0n;
+    let feeBorrowed = 0n;
     let repaid = 0n;
     let shares = before.borrowShares;
     let collateral = before.collateral;
@@ -114,6 +123,7 @@ export function buildActivity(logs: MorphoLog[], markets: SkateMarket[]): Activi
         collateral -= l.assets;
       } else if (l.event === "Borrow") {
         borrowed += l.assets;
+        if (l.fee) feeBorrowed += l.assets;
         shares += l.shares;
       } else if (l.event === "Repay") {
         repaid += l.assets;
@@ -126,10 +136,11 @@ export function buildActivity(logs: MorphoLog[], markets: SkateMarket[]): Activi
       }
     }
     const after = { collateral, borrowShares: shares < 0n ? 0n : shares };
-    state.set(id, after);
+    state.set(stateKey, after);
 
     let kind: ActivityKind;
     if (liquidation) kind = "liquidation";
+    else if (feeBorrowed > 0n && borrowed === feeBorrowed && supplied === 0n && withdrawn === 0n && repaid === 0n) kind = "fee";
     else if (borrowed > 0n && supplied > 0n) kind = empty(before) ? "open" : "increase";
     else if (repaid > 0n && withdrawn > 0n) kind = empty(after) ? "close" : "decrease";
     else if (supplied > 0n) kind = "deposit";
@@ -144,6 +155,7 @@ export function buildActivity(logs: MorphoLog[], markets: SkateMarket[]): Activi
       market: byId.get(id),
       collateralDelta: supplied - withdrawn - (liquidation?.seized ?? 0n),
       debtDelta: borrowed - repaid,
+      ...(feeBorrowed > 0n && { fee: feeBorrowed }),
       before,
       after,
       liquidation,
@@ -156,14 +168,15 @@ export function buildActivity(logs: MorphoLog[], markets: SkateMarket[]): Activi
 export const LOG_RANGE = 10_000_000n;
 
 /**
- * Fetch and build a user's activity, newest first. Scans from the deployment block in LOG_RANGE chunks.
- * Authorization entries are kept only for Skate's adapter.
+ * Fetch and build a user's activity, newest first: the wallet's own positions and, with `account`, its skate9
+ * account's. Scans from the deployment block in LOG_RANGE chunks. Authorization entries are kept only for Skate's
+ * adapter. Borrows an account sends to skate9's fee recipient count as fees.
  */
 export async function readActivity(
   client: PublicClient,
   d: SkateDeployment,
   user: Address,
-  opts: { fromBlock?: bigint; toBlock?: bigint } = {},
+  opts: { fromBlock?: bigint; toBlock?: bigint; account?: Address } = {},
 ): Promise<ActivityItem[]> {
   const toBlock = opts.toBlock ?? (await client.getBlockNumber());
   const fromBlock = opts.fromBlock ?? BigInt(d.deployedAtBlock);
@@ -174,14 +187,21 @@ export async function readActivity(
   }
 
   const ev = (name: string) => morphoAbi.find((x) => x.type === "event" && x.name === name)!;
+  const holders = opts.account ? [user, opts.account] : [user];
   const queries = [
-    { event: ev("SupplyCollateral"), args: { onBehalf: user } },
-    { event: ev("WithdrawCollateral"), args: { onBehalf: user } },
-    { event: ev("Borrow"), args: { onBehalf: user } },
-    { event: ev("Repay"), args: { onBehalf: user } },
-    { event: ev("Liquidate"), args: { borrower: user } },
+    ...holders.flatMap((h) => [
+      { event: ev("SupplyCollateral"), args: { onBehalf: h } },
+      { event: ev("WithdrawCollateral"), args: { onBehalf: h } },
+      { event: ev("Borrow"), args: { onBehalf: h } },
+      { event: ev("Repay"), args: { onBehalf: h } },
+      { event: ev("Liquidate"), args: { borrower: h } },
+    ]),
     { event: ev("SetAuthorization"), args: { authorizer: user, authorized: d.generalAdapter1 } },
   ];
+  const feeRecipient =
+    opts.account && d.accounts
+      ? (await client.readContract({ address: d.accounts.factory, abi: accountFactoryAbi, functionName: "feeRecipient" })).toLowerCase()
+      : null;
 
   const raw = (
     await Promise.all(
@@ -194,13 +214,23 @@ export async function readActivity(
   ).flat() as unknown as { eventName: string; args: Record<string, unknown>; transactionHash: Hex; blockNumber: bigint; logIndex: number }[];
 
   const logs: MorphoLog[] = raw.map((l) => {
-    const a = l.args as never as Record<string, bigint> & { id: Hex; caller: Address; newIsAuthorized: boolean };
-    const base = { txHash: l.transactionHash, blockNumber: l.blockNumber, logIndex: l.logIndex };
+    const a = l.args as never as Record<string, bigint> & {
+      id: Hex;
+      caller: Address;
+      onBehalf: Address;
+      borrower: Address;
+      receiver: Address;
+      newIsAuthorized: boolean;
+    };
+    const base = { txHash: l.transactionHash, blockNumber: l.blockNumber, logIndex: l.logIndex, holder: a.onBehalf ?? a.borrower };
     switch (l.eventName) {
       case "SupplyCollateral":
       case "WithdrawCollateral":
         return { ...base, event: l.eventName, id: a.id, assets: a.assets! };
-      case "Borrow":
+      case "Borrow": {
+        const fee = !!feeRecipient && !!opts.account && a.onBehalf.toLowerCase() === opts.account.toLowerCase() && a.receiver.toLowerCase() === feeRecipient;
+        return { ...base, event: "Borrow", id: a.id, assets: a.assets!, shares: a.shares!, ...(fee && { fee }) };
+      }
       case "Repay":
         return { ...base, event: l.eventName, id: a.id, assets: a.assets!, shares: a.shares! };
       case "Liquidate":

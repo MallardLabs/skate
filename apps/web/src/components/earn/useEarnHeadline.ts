@@ -1,6 +1,7 @@
 import { leverageLimits } from "@skate/sdk";
 import { useMemo } from "react";
 import { earnRefLeverage, netApy } from "../../lib/earn";
+import { paidBorrowApy } from "../../lib/compare";
 import { isYieldMarket, sortMarkets, useNetwork, useSnapshots } from "../../lib/skate";
 import { useNativeYield } from "../../lib/yields";
 
@@ -25,7 +26,7 @@ export function useEarnHeadline(symbol?: string): EarnHeadline | null {
   const native = useNativeYield(market?.symbol ?? "");
   const snap = market ? snaps.data?.[market.symbol] : undefined;
   const lev = market ? earnRefLeverage(leverageLimits(market.params.lltv).recommendedMax) : 0;
-  const apy = snap ? netApy(native.apy, snap.borrowApy, lev) : null;
+  const apy = snap ? netApy(native.apy, paidBorrowApy(snap), lev) : null;
   const sym = market?.symbol;
   return useMemo(() => (sym && apy !== null ? { symbol: sym, lev, apy } : null), [sym, lev, apy]);
 }

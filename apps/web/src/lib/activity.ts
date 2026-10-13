@@ -1,16 +1,19 @@
 import { readActivity, type ActivityItem } from "@skate/sdk";
 import { useQuery } from "@tanstack/react-query";
 import type { Address } from "viem";
-import { skateKeys, useNetwork, useSkateClient } from "./skate";
+import { skateKeys, useHolder, useNetwork, useSkateClient } from "./skate";
 
 /** The connected user's Morpho history on the read chain, newest first. Lives under skateKeys.all, so it refreshes after every Skate transaction. */
 export function useActivity() {
   const { chainId, deployment, address } = useNetwork();
   const client = useSkateClient(chainId);
+  const holder = useHolder();
+  // The wallet's own history plus its skate9 account's (once deployed).
+  const account = holder.data?.kind === "account" && holder.data.deployed ? holder.data.address : undefined;
   return useQuery<ActivityItem[]>({
-    queryKey: [...skateKeys.all(chainId), "activity", address],
-    enabled: !!deployment && !!client && !!address,
+    queryKey: [...skateKeys.all(chainId), "activity", address, account],
+    enabled: !!deployment && !!client && !!address && !!holder.data,
     refetchInterval: 30_000,
-    queryFn: () => readActivity(client!, deployment!, address as Address),
+    queryFn: () => readActivity(client!, deployment!, address as Address, { account }),
   });
 }

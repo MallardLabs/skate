@@ -11,6 +11,7 @@ import { FrozenPriceNotice, MarketHoursChip } from "../MarketNotices";
 import { ActionButton, AssetMark, IconButton, Notice, Popover, Segmented, Skeleton, Toggle } from "../ui";
 import { DepositTile } from "./DepositTile";
 import { fmtLevShort, fmtPct0, type CostCompare } from "./lib";
+import { paidBorrowApy, skateShareApy } from "../../lib/compare";
 import { SLIPPAGE, type Trade } from "./useTrade";
 
 const SpinIcon = ({ width, height, className }: SVGProps<SVGSVGElement>) => (
@@ -186,8 +187,12 @@ function Summary({ t, cmp, onCompare }: { t: Trade; cmp: CostCompare | null; onC
       >
         {met.liquidationPrice !== null ? fmtPrice(met.liquidationPrice) : "None"}
       </Row>
-      <Row k="Borrow APY" className="lg:hidden">
-        {fmtPct(snap.borrowApy)}
+      <Row
+        k="Borrow APY"
+        className="lg:hidden"
+        sub={skateShareApy(snap) > 0 ? `${fmtPct(skateShareApy(snap))} to skate9` : undefined}
+      >
+        {fmtPct(paidBorrowApy(snap))}
       </Row>
       {cmp && (
         <div className="flex items-center justify-between gap-3 text-sm lg:hidden">

@@ -10,6 +10,7 @@ import { useMedia } from "../components/trade/lib";
 import type { WidgetView } from "../components/trade/TradeWidget";
 import { useTrade } from "../components/trade/useTrade";
 import { earnRefLeverage, netApy } from "../lib/earn";
+import { paidBorrowApy } from "../lib/compare";
 import { useLastSeen } from "../lib/lastSeen";
 import { isYieldMarket, sortMarkets, useNetwork, useSnapshots } from "../lib/skate";
 import { useTitle } from "../lib/useTitle";
@@ -53,7 +54,7 @@ function EarnMarket({ market, markets, onSelect }: { market: SkateMarket; market
   const hasAmount = t.amountRaw > 0n;
   const heroLev = hasAmount ? t.settled.lev : earnRefLeverage(t.limits.recommendedMax);
   // The reference headline renders with the page from the last APY seen, then rolls to the live one.
-  const liveApy = t.snap ? netApy(yieldApy, t.snap.borrowApy, heroLev) : undefined;
+  const liveApy = t.snap ? netApy(yieldApy, paidBorrowApy(t.snap), heroLev) : undefined;
   const seenApy = useLastSeen(`earn-apy:${chainId}:${market.symbol}`, hasAmount ? undefined : liveApy);
   const heroApy = liveApy ?? (hasAmount ? undefined : seenApy) ?? null;
 

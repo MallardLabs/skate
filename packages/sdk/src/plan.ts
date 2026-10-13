@@ -251,6 +251,8 @@ export async function planDecrease(
     position: UserPosition;
     targetLeverage: number;
     quoter: Quoter;
+    /** skate9's fee owed by an account-held position; only used when the decrease turns into a full close. */
+    feeOwed?: bigint;
   } & ProtectionOptions,
 ): Promise<DecreasePlan> {
   const { snap, position, quoter } = p;

@@ -4,6 +4,7 @@ import { m } from "motion/react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { cn } from "../../lib/cn";
 import { netApy } from "../../lib/earn";
+import { paidBorrowApy } from "../../lib/compare";
 import { fmtLev, fmtPrice } from "../../lib/format";
 import { marketMeta } from "../../lib/skate";
 import type { NativeYield } from "../../lib/yields";
@@ -50,7 +51,7 @@ export function YieldPicker({
             issuer: marketMeta(mk.symbol).issuer ?? marketMeta(mk.symbol).name,
             price: snap?.priceUsd ?? null,
             max,
-            apy: snap ? netApy(yields(mk.symbol).apy, snap.borrowApy, max) : null,
+            apy: snap ? netApy(yields(mk.symbol).apy, paidBorrowApy(snap), max) : null,
           };
         })
         .sort((a, b) => (b.apy ?? -Infinity) - (a.apy ?? -Infinity)),

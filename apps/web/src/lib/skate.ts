@@ -1,11 +1,15 @@
 import {
   deployments,
   FEED_STALE_AFTER_S,
+  feeOwed,
+  readAccountFeeState,
+  readHolder,
   readMarketSnapshot,
   readPosition,
   readWallet,
   uniswapQuoter,
   tokenAbi,
+  type Holder,
   type MarketSnapshot,
   type SkateDeployment,
   type SkateMarket,
@@ -139,6 +143,7 @@ export const skateKeys = {
   all: (chainId: number) => ["skate", chainId] as const,
   snapshots: (chainId: number) => ["skate", chainId, "snapshots"] as const,
   positions: (chainId: number, user?: string) => ["skate", chainId, "positions", user] as const,
+  holder: (chainId: number, user?: string) => ["skate", chainId, "holder", user] as const,
   wallet: (chainId: number, symbol: string, user?: string) => ["skate", chainId, "wallet", symbol, user] as const,
   balances: (chainId: number, user?: string) => ["skate", chainId, "balances", user] as const,
 };
@@ -158,41 +163,81 @@ export function useSnapshots() {
   });
 }
 
+/**
+ * Where the connected wallet's new positions live: its skate9 account (deployed or not yet), or the wallet itself on
+ * deployments without accounts. Under skateKeys.all, so a first trade's deployment shows up after it lands.
+ */
+export function useHolder() {
+  const { chainId, deployment, address } = useNetwork();
+  const client = useSkateClient(chainId);
+  return useQuery<Holder>({
+    queryKey: skateKeys.holder(chainId, address),
+    enabled: !!deployment && !!client && !!address,
+    staleTime: 60_000,
+    queryFn: () => readHolder(client!, deployment!, address as Address),
+  });
+}
+
 export interface PositionView {
   market: SkateMarket;
   snap: MarketSnapshot;
   position: UserPosition;
+  /** Who holds it on Morpho: the skate9 account, or the wallet for positions opened before accounts. */
+  holder: Holder;
+  /** skate9's fee owed so far (0 for wallet-held positions, which pay none). */
+  feeOwed: bigint;
 }
 
-/** The connected user's position in every market (including empty ones). */
+/**
+ * The connected user's position in every market (including empty ones), one per market: the account's, unless only
+ * the wallet holds one there (a position from before accounts, still managed with the old bundles).
+ */
 export function usePositions() {
   const { chainId, deployment, address } = useNetwork();
   const client = useSkateClient(chainId);
   const snaps = useSnapshots();
+  const holder = useHolder();
   return useQuery({
-    queryKey: [...skateKeys.positions(chainId, address), snaps.dataUpdatedAt],
-    enabled: !!deployment && !!client && !!address && !!snaps.data,
+    queryKey: [...skateKeys.positions(chainId, address), snaps.dataUpdatedAt, holder.data?.address, holder.data?.kind === "account" && holder.data.deployed],
+    enabled: !!deployment && !!client && !!address && !!snaps.data && !!holder.data,
     placeholderData: (prev) => prev,
     queryFn: async (): Promise<PositionView[]> => {
       const data = snaps.data!;
+      const h = holder.data!;
+      const wallet: Holder = { kind: "wallet", address: address as Address };
       return Promise.all(
-        deployment!.markets.map(async (market) => {
+        deployment!.markets.map(async (market): Promise<PositionView> => {
           const snap = data[market.symbol]!;
-          return { market, snap, position: await readPosition(client!, deployment!, snap, address as Address) };
+          if (h.kind === "wallet") {
+            return { market, snap, holder: h, feeOwed: 0n, position: await readPosition(client!, deployment!, snap, h.address) };
+          }
+          const [inAccount, inWallet, fees] = await Promise.all([
+            h.deployed ? readPosition(client!, deployment!, snap, h.address) : Promise.resolve(EMPTY),
+            readPosition(client!, deployment!, snap, wallet.address),
+            readAccountFeeState(client!, h, market),
+          ]);
+          if (!hasPosition(inAccount) && hasPosition(inWallet)) return { market, snap, holder: wallet, feeOwed: 0n, position: inWallet };
+          return { market, snap, holder: h, feeOwed: feeOwed(snap, inAccount.borrowShares, fees), position: inAccount };
         }),
       );
     },
   });
 }
 
-export function useWalletState(market: SkateMarket | undefined) {
+const EMPTY: UserPosition = { collateral: 0n, borrowShares: 0n, debt: 0n };
+
+/** Balances, and allowances to whoever pulls the tokens: the account, or GeneralAdapter1 for a wallet-held position. */
+export function useWalletState(market: SkateMarket | undefined, holder?: Holder) {
   const { chainId, deployment, address } = useNetwork();
   const client = useSkateClient(chainId);
+  const primary = useHolder();
+  const h = holder ?? primary.data;
+  const spender = h?.kind === "account" ? h.address : deployment?.generalAdapter1;
   return useQuery<WalletState>({
-    queryKey: skateKeys.wallet(chainId, market?.symbol ?? "", address),
-    enabled: !!deployment && !!client && !!address && !!market,
+    queryKey: [...skateKeys.wallet(chainId, market?.symbol ?? "", address), spender],
+    enabled: !!deployment && !!client && !!address && !!market && !!spender,
     refetchInterval: 20_000,
-    queryFn: () => readWallet(client!, deployment!, market!, address as Address),
+    queryFn: () => readWallet(client!, deployment!, market!, address as Address, spender),
   });
 }
 

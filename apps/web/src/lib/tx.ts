@@ -1,12 +1,4 @@
-import {
-  authorizationTypedData,
-  encodeMulticall,
-  estimateBundleGas,
-  tokenAbi,
-  type Call,
-  type SignedAuthorization,
-  type SkateDeployment,
-} from "@skate/sdk";
+import { authorizationTypedData, tokenAbi, type SignedAuthorization, type SkateDeployment, type TxRequest } from "@skate/sdk";
 import { useCallback, useRef, useState } from "react";
 import { maxUint256, parseSignature, type Address, type Hash, type PublicClient } from "viem";
 import { useConfig } from "wagmi";
@@ -36,28 +28,42 @@ export interface ApproveNeed {
   symbol: string;
   amount: bigint;
   unlimited: boolean;
+  /** Who pulls the tokens: the user's skate9 account, or GeneralAdapter1 for a wallet-held position. */
+  spender: Address;
 }
 
-export interface BundleJob {
+export interface TxJob {
   deployment: SkateDeployment;
   chainId: number;
   user: Address;
   client: PublicClient;
-  /** Set when the deposit token's allowance to GeneralAdapter1 is short. */
+  /** Set when the deposit token's allowance to the spender is short. */
   approve?: ApproveNeed;
-  /** Morpho nonce, set when GeneralAdapter1 isn't authorized yet; the signature rides inside the bundle. */
+  /**
+   * Morpho nonce, set when a wallet-held position's GeneralAdapter1 isn't authorized yet; the signature rides inside
+   * the bundle. Account-held positions never need it.
+   */
   authorizeNonce?: bigint;
   /**
-   * Builds the bundle once the (optional) authorization signature is known. May re-read chain state and re-plan, so
-   * the amounts are fresh at send time rather than when the user first looked at the preview.
+   * Builds the transaction once the (optional) authorization signature is known. May re-read chain state and re-plan,
+   * so the amounts are fresh at send time rather than when the user first looked at the preview.
    */
-  build: (authorization?: SignedAuthorization) => Call[] | Promise<Call[]>;
+  build: (authorization?: SignedAuthorization) => TxRequest | Promise<TxRequest>;
   submitLabel: string;
   /** The market and direction, so a refused swap is explained in the market's terms. */
   errorContext?: ErrorContext;
 }
 
-export function planSteps(job: Pick<BundleJob, "approve" | "authorizeNonce" | "submitLabel">): TxStep[] {
+/**
+ * Gas limit: the node's estimate plus 30%. Actions nest several calls deep (account or Bundler3, then Morpho, its
+ * callback, the router and the pool), and under the 63/64 forwarding rule a bare estimate can run out of gas in the
+ * innermost call once the state moves by a block. The estimate also simulates, so a revert surfaces its reason here.
+ */
+async function estimateTxGas(client: PublicClient, account: Address, tx: TxRequest): Promise<bigint> {
+  return ((await client.estimateGas({ account, to: tx.to, data: tx.data })) * 13n) / 10n;
+}
+
+export function planSteps(job: Pick<TxJob, "approve" | "authorizeNonce" | "submitLabel">): TxStep[] {
   const steps: TxStep[] = [];
   if (job.approve) {
     steps.push({
@@ -79,8 +85,8 @@ export function planSteps(job: Pick<BundleJob, "approve" | "authorizeNonce" | "s
   return steps;
 }
 
-/** Runs approve → sign → bundle, tracking each step's status for the stepper. */
-export function useBundleRunner(onSuccess?: () => void) {
+/** Runs approve → [sign] → send, tracking each step's status for the stepper. */
+export function useTxRunner(onSuccess?: () => void) {
   const config = useConfig();
   const [steps, setSteps] = useState<TxStep[] | null>(null);
   const [running, setRunning] = useState(false);
@@ -95,7 +101,7 @@ export function useBundleRunner(onSuccess?: () => void) {
   const reset = useCallback(() => setSteps(null), []);
 
   const run = useCallback(
-    async (job: BundleJob): Promise<Hash | null> => {
+    async (job: TxJob): Promise<Hash | null> => {
       if (busy.current) return null;
       busy.current = true;
       setRunning(true);
@@ -112,7 +118,7 @@ export function useBundleRunner(onSuccess?: () => void) {
             address: job.approve.token,
             abi: tokenAbi,
             functionName: "approve",
-            args: [job.deployment.generalAdapter1, job.approve.unlimited ? maxUint256 : job.approve.amount],
+            args: [job.approve.spender, job.approve.unlimited ? maxUint256 : job.approve.amount],
             chainId,
           });
           patch("approve", { status: "pending", hash });
@@ -141,15 +147,9 @@ export function useBundleRunner(onSuccess?: () => void) {
 
         current = "submit";
         patch("submit", { status: "wallet" });
-        const bundle = await job.build(authorization);
-        // estimateBundleGas simulates (a revert surfaces its reason here) and pads the estimate by 30%.
-        const gas = await estimateBundleGas(job.client, job.user, job.deployment.bundler3, bundle);
-        const hash = await sendTransaction(config, {
-          to: job.deployment.bundler3,
-          data: encodeMulticall(bundle),
-          gas,
-          chainId,
-        });
+        const tx = await job.build(authorization);
+        const gas = await estimateTxGas(job.client, job.user, tx);
+        const hash = await sendTransaction(config, { to: tx.to, data: tx.data, gas, chainId });
         patch("submit", { status: "pending", hash });
         const r = await waitForTransactionReceipt(config, { hash, chainId });
         if (r.status !== "success") throw new Error("Transaction reverted.");

@@ -3,7 +3,7 @@ import { ArrowUpRight, ChevronDown } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useId } from "react";
 import { cn } from "../../lib/cn";
-import { snapBorrowApr } from "../../lib/compare";
+import { paidBorrowApy, skateShareApy, snapBorrowApr } from "../../lib/compare";
 import { fmtPct, fmtToken, fmtUsd } from "../../lib/format";
 import { isFixture } from "../../lib/funding";
 import { PayoffChart } from "../PayoffChart";
@@ -67,7 +67,7 @@ export function PositionPanel(p: {
         </Stat>
         <Stat label="Health" value={Number.isFinite(health) ? health.toFixed(2) : "—"} tone={health < 1.05 ? "down" : undefined} />
         <Stat label="Debt" value={`${fmtToken(plan.preview.debt, 6, debtUsd < 10 ? 2 : 0)} USDG`} />
-        <Stat label="Borrow APY" value={fmtPct(snap.borrowApy)} />
+        <Stat label="Borrow APY" value={fmtPct(paidBorrowApy(snap))} sub={skateShareApy(snap) > 0 ? `${fmtPct(skateShareApy(snap))} to skate9` : undefined} />
         <Stat label="Swap fee" value={fmtUsd(swapFee, { cents: true })} sub={fmtPct(snap.swapFeeBps / 10_000)} />
         <Stat label="Price impact" value={fmtPct(impact)} />
         <Stat

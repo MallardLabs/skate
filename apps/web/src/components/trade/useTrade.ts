@@ -1,5 +1,4 @@
 import {
-  buildOpenBundle,
   leverageLimits,
   planIncrease,
   positionMetrics,
@@ -18,10 +17,12 @@ import { parseUnits, type Address } from "viem";
 import { friendlyError } from "../../lib/errors";
 import { EARN_REF_LEV } from "../../lib/earn";
 import { fmtLev } from "../../lib/format";
+import { authorizeNonceFor, openTx, spenderFor } from "../../lib/positionTx";
 import {
   hasPosition,
   isYieldMarket,
   increaseOptions,
+  useHolder,
   useNetwork,
   usePositions,
   useQuoter,
@@ -30,7 +31,7 @@ import {
   useSnapshots,
   useWalletState,
 } from "../../lib/skate";
-import { useBundleRunner } from "../../lib/tx";
+import { useTxRunner } from "../../lib/tx";
 import { useDebounced } from "../../lib/useDebounced";
 
 const ZERO: UserPosition = { collateral: 0n, borrowShares: 0n, debt: 0n };
@@ -89,9 +90,13 @@ export function useTrade(market: SkateMarket) {
   const snaps = useSnapshots();
   const snap = snaps.data?.[market.symbol];
   const positions = usePositions();
-  const existing = positions.data?.find((p) => p.market.symbol === market.symbol)?.position;
+  const view = positions.data?.find((p) => p.market.symbol === market.symbol);
+  const existing = view?.position;
   const position = existing ?? ZERO;
-  const wallet = useWalletState(market);
+  // New money goes where this market's position lives: the skate9 account, or the wallet for an older position.
+  const primary = useHolder();
+  const holder = view?.holder ?? primary.data;
+  const wallet = useWalletState(market, holder);
   const quoter = useQuoter();
   const refresh = useRefreshSkate();
   const limits = useMemo(() => leverageLimits(market.params.lltv), [market.params.lltv]);
@@ -108,7 +113,7 @@ export function useTrade(market: SkateMarket) {
     setAmount("");
     void refresh();
   }, [refresh]);
-  const runner = useBundleRunner(onSuccess);
+  const runner = useTxRunner(onSuccess);
 
   // A new market starts from a clean form (adjusting state during render, so there's no stale frame).
   const [forSymbol, setForSymbol] = useState(market.symbol);
@@ -191,7 +196,8 @@ export function useTrade(market: SkateMarket) {
   /** Starts approve → sign → bundle. Returns false when there's nothing to send yet. */
   const loop = isYieldMarket(market.symbol);
   const submit = () => {
-    if (!address || !client || !deployment || !wallet.data || !quoter || !planData || disabledReason) return false;
+    if (!address || !client || !deployment || !wallet.data || !quoter || !planData || !holder || disabledReason) return false;
+    const h = holder;
     const w = wallet.data;
     const met = planData.preview.metrics;
     setTx({
@@ -211,15 +217,15 @@ export function useTrade(market: SkateMarket) {
       client,
       approve:
         allowance !== undefined && allowance < amountRaw
-          ? { token: token.address, symbol: token.symbol, amount: amountRaw, unlimited }
+          ? { token: token.address, symbol: token.symbol, amount: amountRaw, unlimited, spender: spenderFor(deployment, h) }
           : undefined,
-      authorizeNonce: w.adapterAuthorized ? undefined : w.morphoNonce,
+      authorizeNonce: authorizeNonceFor(h, w),
       submitLabel: loop ? (existingMetrics ? "Add to loop" : "Open loop") : existingMetrics ? "Increase position" : "Open position",
       errorContext: { symbol: market.symbol },
       build: async (authorization) => {
         // Re-plan against fresh chain state so amounts match the block the transaction lands in.
         const fresh = await readMarketSnapshot(client, deployment, market);
-        const pos = await readPosition(client, deployment, fresh, address as Address);
+        const pos = await readPosition(client, deployment, fresh, h.address);
         const p = await planIncrease({
           snap: fresh,
           position: pos,
@@ -230,7 +236,7 @@ export function useTrade(market: SkateMarket) {
           ...increaseOptions(market.symbol),
           quoter,
         });
-        return buildOpenBundle({ deployment, market, user: address as Address }, { ...p.args, authorization });
+        return openTx(deployment, market, h, p, authorization);
       },
     });
     return true;

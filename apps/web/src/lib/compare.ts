@@ -1,6 +1,7 @@
 import {
   breakEvenDays,
   breakEvenFundingApr,
+  effectiveBorrowRate,
   loopCost,
   perpCost,
   rateToApr,
@@ -24,8 +25,15 @@ export type FeeMap = Record<Venue, number>;
 export const defaultFees = (): FeeMap =>
   Object.fromEntries(Object.entries(VENUES).map(([k, v]) => [k, v.takerFeeBps])) as FeeMap;
 
-/** Borrow APR (simple, per year) from a snapshot; loopCost wants a simple rate. */
-export const snapBorrowApr = (s: MarketSnapshot) => rateToApr(s.borrowRatePerSecond);
+/**
+ * Borrow APR (simple, per year) a skate9 position pays: Morpho's rate plus skate9's share of it. Every cost and
+ * "% cheaper" uses this, so the fee is always in the comparison. loopCost wants a simple rate.
+ */
+export const snapBorrowApr = (s: MarketSnapshot) => effectiveBorrowRate(rateToApr(s.borrowRatePerSecond), s.skateFeeBps);
+/** Borrow APY a skate9 position pays, skate9's share included. */
+export const paidBorrowApy = (s: MarketSnapshot) => effectiveBorrowRate(s.borrowApy, s.skateFeeBps);
+/** skate9's share of the borrow APY on its own (0 without accounts). */
+export const skateShareApy = (s: MarketSnapshot) => (s.borrowApy * s.skateFeeBps) / 10_000;
 /** Swap cost per side in bps: the pool's LP fee. Price impact depends on size and is shown in the trade preview. */
 export const snapSwapBps = (s: MarketSnapshot) => s.swapFeeBps;
 

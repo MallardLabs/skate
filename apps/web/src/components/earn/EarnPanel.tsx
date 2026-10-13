@@ -1,6 +1,7 @@
 import type { IncreasePlan, MarketSnapshot } from "@skate/sdk";
 import { cn } from "../../lib/cn";
 import { breakEvenBorrow, netApy } from "../../lib/earn";
+import { paidBorrowApy, skateShareApy } from "../../lib/compare";
 import { fmtPct, fmtToken, fmtUsd } from "../../lib/format";
 import { signedPct } from "../portfolio/fmt";
 import { fmtLevShort, fmtPctTrim } from "../trade/lib";
@@ -34,7 +35,7 @@ export function EarnPanel({
   const swappedUsd = Number(plan.args.borrowAssets + plan.args.equityLoan) / 1e6;
   const swapFee = (swappedUsd * snap.swapFeeBps) / 10_000;
   const health = met.healthFactor;
-  const net = netApy(yieldApy, snap.borrowApy, lev);
+  const net = netApy(yieldApy, paidBorrowApy(snap), lev);
   const be = breakEvenBorrow(yieldApy, lev);
 
   return (
@@ -43,11 +44,11 @@ export function EarnPanel({
         <h2 className="text-[15px] font-semibold">Net APY</h2>
         <span className="text-xs font-medium text-ink-3">by borrow rate</span>
       </div>
-      <NetApyChart className="mt-3" yieldApy={yieldApy} borrowApy={snap.borrowApy} lev={lev} />
+      <NetApyChart className="mt-3" yieldApy={yieldApy} borrowApy={paidBorrowApy(snap)} lev={lev} />
       <div className="my-3 h-px bg-line" />
       <dl aria-busy={!current} className={cn("grid grid-cols-2 gap-x-4 gap-y-3 transition-opacity duration-150", !current && "opacity-55")}>
         <Stat label="Native yield" value={fmtPct(yieldApy)} />
-        <Stat label="Borrow APY" value={fmtPct(snap.borrowApy)} />
+        <Stat label="Borrow APY" value={fmtPct(paidBorrowApy(snap))} sub={skateShareApy(snap) > 0 ? `${fmtPct(skateShareApy(snap))} to skate9` : undefined} />
         <Stat
           label="Net APY"
           value={<AnimatedNumber value={net} format={fmtApy} />}
