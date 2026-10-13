@@ -1,0 +1,123 @@
+// Pure alert logic and message text (unit-tested).
+import { isYieldMarket, PORTFOLIO_URL, RECOVERY_MARGIN, REMIND_AFTER_MS, thresholdFor, yieldThreshold } from './config';
+import type { Subscription } from './store';
+
+/** A subscriber's position in one market, as read this run. */
+export interface PositionHealth {
+  symbol: string;
+  /** Has collateral or debt. Markets without a position are still reported, so their alert state can reset. */
+  open: boolean;
+  /** Collateral value × LLTV / debt; liquidatable below 1, Infinity without debt. */
+  healthFactor: number;
+  /** Exposure / equity; Infinity when equity <= 0. */
+  leverage: number;
+  /** Fractional price drop to the liquidation price; null without debt. */
+  distanceToLiquidation: number | null;
+}
+
+/**
+ * One position against its threshold. `lastAlertAt` is when it was last alerted while below (undefined = armed).
+ * - Below the threshold: alert if armed, or again once REMIND_AFTER_MS has passed since the last alert.
+ * - Back above threshold + RECOVERY_MARGIN, or closed: re-arm, so the next drop alerts at once.
+ * - In between: stay quiet and keep the state.
+ */
+export function evaluateHealth(
+  healthFactor: number,
+  threshold: number,
+  lastAlertAt: number | undefined,
+  nowMs: number,
+): { alert: boolean; lastAlertAt: number | undefined } {
+  if (healthFactor < threshold) {
+    const due = lastAlertAt === undefined || nowMs - lastAlertAt >= REMIND_AFTER_MS;
+    return due ? { alert: true, lastAlertAt: nowMs } : { alert: false, lastAlertAt };
+  }
+  if (healthFactor >= threshold + RECOVERY_MARGIN) return { alert: false, lastAlertAt: undefined };
+  return { alert: false, lastAlertAt };
+}
+
+export interface SubscriptionCheck {
+  /** Positions to alert about now. */
+  alerts: PositionHealth[];
+  /** The subscription's next `below` state. */
+  below: Record<string, number>;
+  /** `below` differs from the stored one, so the subscription needs a write. */
+  changed: boolean;
+}
+
+/**
+ * Applies evaluateHealth to every market read this run, each against the subscriber's level for its kind (longs and
+ * yield loops differ). Markets that failed to read keep their previous state.
+ */
+export function checkSubscription(
+  sub: Pick<Subscription, 'threshold' | 'below'>,
+  positions: readonly PositionHealth[],
+  nowMs: number,
+): SubscriptionCheck {
+  const below = { ...sub.below };
+  const alerts: PositionHealth[] = [];
+  for (const p of positions) {
+    const r = evaluateHealth(p.healthFactor, thresholdFor(sub.threshold, p.symbol), sub.below[p.symbol], nowMs);
+    if (r.alert) alerts.push(p);
+    if (r.lastAlertAt === undefined) delete below[p.symbol];
+    else below[p.symbol] = r.lastAlertAt;
+  }
+  const keys = new Set([...Object.keys(sub.below), ...Object.keys(below)]);
+  const changed = [...keys].some((k) => sub.below[k] !== below[k]);
+  return { alerts, below, changed };
+}
+
+/**
+ * "MSTR 4.1× long: health 1.04. 4% from liquidation." A yield loop ("syrupUSDG 5.0× loop: health 1.01.") leaves out
+ * the distance: its price is the issuer's exchange rate, so a "% from liquidation" would read like a market dip.
+ */
+export function describePosition(p: PositionHealth): string {
+  const lev = Number.isFinite(p.leverage) ? `${p.leverage.toFixed(1)}× ` : '';
+  const kind = isYieldMarket(p.symbol) ? 'loop' : 'long';
+  if (!Number.isFinite(p.healthFactor)) return `${p.symbol} ${lev}${kind}: no debt.`;
+  const head = `${p.symbol} ${lev}${kind}: health ${p.healthFactor.toFixed(2)}.`;
+  const d = p.distanceToLiquidation;
+  if (p.healthFactor < 1 || d === null || d <= 0) return `${head} Liquidatable now.`;
+  return isYieldMarket(p.symbol) ? head : `${head} ${percent(d)} from liquidation.`;
+}
+
+function percent(x: number): string {
+  const pct = x * 100;
+  return `${pct < 1 ? pct.toFixed(1) : Math.round(pct)}%`;
+}
+
+export function alertMessage(positions: readonly PositionHealth[]): string {
+  return [...positions.map(describePosition), PORTFOLIO_URL].join('\n');
+}
+
+export const shortAddress = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
+
+/** Reply to /status: the watched wallet, its threshold, and each open position, least healthy first. */
+export function statusMessage(address: string, threshold: number, positions: readonly PositionHealth[]): string {
+  const loops = positions.some((p) => isYieldMarket(p.symbol)) ? `, loops below ${yieldThreshold(threshold).toFixed(2)}` : '';
+  const head = `${shortAddress(address)}, alerts below ${threshold.toFixed(2)}${loops}.`;
+  if (!positions.length) return `${head}\nNo open positions.`;
+  const sorted = [...positions].sort((a, b) => a.healthFactor - b.healthFactor);
+  return [head, ...sorted.map(describePosition)].join('\n');
+}
+
+export function startedMessage(address: string, threshold: number): string {
+  const loops = yieldThreshold(threshold);
+  const tail = loops !== threshold ? `, Earn loops ${loops.toFixed(2)}` : '';
+  return `Alerts on for ${shortAddress(address)} below health ${threshold.toFixed(2)}${tail}. /status to check, /stop to turn off.`;
+}
+
+export const MESSAGES = {
+  noToken: 'Open Skate and turn on Telegram alerts to link a wallet.',
+  expired: 'That link has expired. Open Skate and turn on alerts again.',
+  stopped: 'Alerts off.',
+  notLinked: 'No wallet linked. Open Skate and turn on Telegram alerts.',
+  readFailed: "Couldn't read positions right now. Try again in a minute.",
+  failed: 'Something went wrong. Try again in a minute.',
+  help: '/status shows your positions. /stop turns alerts off.',
+} as const;
+
+/** "/start@SkateBot abc" → { command: 'start', arg: 'abc' }. Null for plain text. */
+export function parseCommand(text: string | undefined): { command: string; arg: string } | null {
+  const m = text?.trim().match(/^\/([a-z]+)(?:@\w+)?(?:\s+(\S+))?/i);
+  return m ? { command: m[1]!.toLowerCase(), arg: m[2] ?? '' } : null;
+}

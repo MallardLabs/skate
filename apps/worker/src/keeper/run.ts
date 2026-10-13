@@ -3,10 +3,10 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { robinhoodTestnet } from 'viem/chains';
 import { cacheGet, cachePut } from '../cache';
 import type { Env } from '../env';
-import type { KeeperAction, KeeperRunSummary } from '../types';
+import type { KeeperAction, KeeperAlign, KeeperRunSummary } from '../types';
 import { readFeeds, shortError, testnetClient, testnetTransport } from './chain';
-import { FEED_ABI, FEED_KEYS, feedMarketOpen, refreshSeconds, testnetFeeds } from './config';
-import { decideUpdate } from './decide';
+import { FEED_ABI, FEED_KEYS, feedMarketOpen, MARKET_MAKER_ABI, marketMaker, refreshSeconds, syrupApy, testnetFeeds } from './config';
+import { accruedRound, decideUpdate } from './decide';
 
 const LAST_RUN_KEY = 'keeper:lastRun:v1';
 const RECEIPT_TIMEOUT_MS = 20_000;
@@ -30,8 +30,20 @@ export function normalizePrivateKey(pk: string | undefined): Hex | null {
 
 export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
   const startedAt = Date.now();
-  const finish = async (keeper: string | null, results: KeeperAction[], error?: string): Promise<KeeperRunSummary> => {
-    const summary: KeeperRunSummary = { startedAt, durationMs: Date.now() - startedAt, keeper, results, ...(error && { error }) };
+  const finish = async (
+    keeper: string | null,
+    results: KeeperAction[],
+    error?: string,
+    align?: KeeperAlign,
+  ): Promise<KeeperRunSummary> => {
+    const summary: KeeperRunSummary = {
+      startedAt,
+      durationMs: Date.now() - startedAt,
+      keeper,
+      results,
+      ...(error && { error }),
+      ...(align && { align }),
+    };
     lastRun = summary;
     await cachePut(LAST_RUN_KEY, summary, 86_400);
     console.log(formatSummary(summary));
@@ -66,12 +78,23 @@ export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
       results.push({ feed: f.key, action: 'skipped', reason: `FEED_${f.key} not set` });
       continue;
     }
-    if (!f.mainnet || !f.testnet) {
+    if (!f.mainnetAddress) {
+      results.push({ feed: f.key, action: 'skipped', reason: 'no mainnet feed to mirror' });
+      continue;
+    }
+    let source = f.mainnet;
+    let accrued = false;
+    if (!source && f.testnet && f.key === 'SYRUPUSDG') {
+      // Mainnet exchange rate unreadable: keep the yield accruing rather than let a 24/7 stable look closed.
+      source = accruedRound(f.testnet, syrupApy(env), blockTs, refresh);
+      accrued = true;
+    }
+    if (!source || !f.testnet) {
       results.push({ feed: f.key, action: 'failed', error: f.error ?? 'feed read failed' });
       continue;
     }
     const decision = decideUpdate({
-      mainnet: f.mainnet,
+      mainnet: source,
       testnet: f.testnet,
       testnetBlockTimestamp: blockTs,
       marketOpen: feedMarketOpen(f.key, nowMs),
@@ -100,6 +123,7 @@ export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
         publishedAt: Number(decision.publishedAt),
         clamped: decision.clamped,
         reason: decision.reason,
+        ...(accrued && { accrued }),
       });
     } catch (err) {
       results.push({ feed: f.key, action: 'failed', error: shortError(err) });
@@ -119,16 +143,47 @@ export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
     }),
   );
 
-  return finish(account.address, results);
+  // After the oracle moves (and after users' own trades), pull the pools back to it, as mainnet arbitrageurs would.
+  const mm = marketMaker(env);
+  let align: KeeperAlign | undefined;
+  if (mm) {
+    try {
+      const pools = await publicClient.readContract({ address: mm, abi: MARKET_MAKER_ABI, functionName: 'misaligned' });
+      if (pools.length === 0) {
+        align = { action: 'skipped', reason: 'pools at the oracle price' };
+      } else {
+        nonce ??= await publicClient.getTransactionCount({ address: account.address, blockTag: 'pending' });
+        const hash = await wallet.writeContract({ address: mm, abi: MARKET_MAKER_ABI, functionName: 'alignAll', nonce });
+        const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
+        align =
+          receipt.status === 'success'
+            ? { action: 'aligned', pools: pools.map(Number), txHash: hash }
+            : { action: 'failed', error: `tx ${hash} reverted` };
+      }
+    } catch (err) {
+      align = { action: 'failed', error: shortError(err) };
+    }
+  }
+
+  return finish(account.address, results, undefined, align);
 }
 
 export function formatSummary(s: KeeperRunSummary): string {
   const head = `[keeper] ${s.keeper ?? 'no key'} ${s.durationMs}ms`;
   if (s.error) return `${head}: ${s.error}`;
   const parts = s.results.map((r) => {
-    if (r.action === 'updated') return `${r.feed} ${r.reason} ${r.answer}@${r.publishedAt}${r.clamped ? ' (clamped)' : ''} ${r.txHash}`;
+    if (r.action === 'updated') {
+      const notes = `${r.clamped ? ' (clamped)' : ''}${r.accrued ? ' (accrued at SYRUP_APY)' : ''}`;
+      return `${r.feed} ${r.reason} ${r.answer}@${r.publishedAt}${notes} ${r.txHash}`;
+    }
     if (r.action === 'skipped') return `${r.feed} skipped (${r.reason})`;
     return `${r.feed} FAILED (${r.error})`;
   });
+  const a = s.align;
+  if (a) {
+    if (a.action === 'aligned') parts.push(`pools ${a.pools.join(',')} aligned ${a.txHash}`);
+    else if (a.action === 'skipped') parts.push(`align skipped (${a.reason})`);
+    else parts.push(`align FAILED (${a.error})`);
+  }
   return `${head}: ${parts.join(' | ')}`;
 }

@@ -1,4 +1,4 @@
-import { cached } from '../cache';
+import { cached, type WaitUntil } from '../cache';
 import { fetchJson, num } from '../http';
 import { annualize, inferIntervalHours, type FundingPoint } from '../funding/math';
 import { MAX_PAGES, type CurrentFunding, type FundingHistory, type VenueAdapter } from './types';
@@ -66,13 +66,13 @@ export function normalizeBinanceHistory(rows: readonly BinanceFundingRow[]): Fun
   return { points, intervalHours: inferIntervalHours(points, DEFAULT_INTERVAL), ...(notes && { notes }) };
 }
 
-function loadIntervals(): Promise<BinanceFundingInfo[]> {
+function loadIntervals(ctx?: WaitUntil): Promise<BinanceFundingInfo[]> {
   return cached(
     'bulk:binance:fundingInfo',
     3600,
     async () =>
       (await fetchJson<BinanceFundingInfo[]>(`${BASE}/fundingInfo`)).map(({ symbol, fundingIntervalHours }) => ({ symbol, fundingIntervalHours })),
-    { edge: false },
+    { edge: false, ctx },
   );
 }
 
@@ -81,10 +81,10 @@ export const binance: VenueAdapter = {
   defaultIntervalHours: DEFAULT_INTERVAL,
   marketUrl: ({ symbol }) => `https://www.binance.com/en/futures/${symbol}`,
 
-  async fetchCurrent({ symbol }) {
+  async fetchCurrent({ symbol }, ctx) {
     const [premium, info] = await Promise.all([
       fetchJson<BinancePremiumIndex>(`${BASE}/premiumIndex?symbol=${symbol}`),
-      loadIntervals().catch(() => []),
+      loadIntervals(ctx).catch(() => []),
     ]);
     return normalizeBinanceCurrent(premium, intervalFromInfo(info, symbol));
   },

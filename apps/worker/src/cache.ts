@@ -1,15 +1,26 @@
 // Two-level read-through cache:
-//   L1: isolate memory. Also dedupes concurrent loads (e.g. three assets sharing one bulk venue call).
+//   L1: isolate memory. Holds SETTLED values only, shared by every request the isolate serves.
 //   L2: Cache API (caches.default), shared by isolates in the same colo. No binding needed. It is a no-op in
 //       some environments (dashboard previews, Access-fronted workers), which is why L1 exists too.
 // Failures are never cached.
+//
+// In-flight loads are deduped per request (keyed by its ExecutionContext), never across requests. A Workers promise is
+// tied to the request that created it: if that request is canceled (client gave up), its subrequests and timers are
+// dropped and the promise never settles. Sharing it across requests used to hang every later /v1/funding call in the
+// isolate forever (the cron trigger keeps the isolate warm, so it never recovered).
 
 interface Entry<T> {
   expiresAt: number;
   value: T;
 }
 
-const memory = new Map<string, Promise<Entry<unknown>>>();
+type Inflight = Map<string, Promise<Entry<unknown>>>;
+
+const memory = new Map<string, Entry<unknown>>();
+/** Requests' in-flight loads. Collected with the request's ExecutionContext. */
+const scopedInflight = new WeakMap<object, Inflight>();
+/** Callers without a request context (unit tests, the browser client, which have no per-request I/O binding). */
+const globalInflight: Inflight = new Map();
 const EDGE_ORIGIN = 'https://skate-worker.internal/cache/';
 
 export interface WaitUntil {
@@ -19,52 +30,95 @@ export interface WaitUntil {
 export interface CacheOptions {
   /** Also persist to the Cache API (L2). Off for large/raw bulk payloads that only need in-flight dedupe. */
   edge?: boolean;
+  /** The current request's context. Inside the Worker always pass it: it scopes in-flight dedupe to this request. */
   ctx?: WaitUntil;
+  /**
+   * Stale-while-revalidate: for this long past its TTL, keep answering with the last value at once while a background
+   * load (on `ctx.waitUntil`) refreshes it, so no caller waits on slow upstreams once a value exists. Needs `ctx`.
+   */
+  staleSeconds?: number;
+}
+
+/** Keys with a background refresh running, and when it started (a refresh older than this is presumed lost). */
+const refreshing = new Map<string, number>();
+const REFRESH_TIMEOUT_MS = 30_000;
+
+function inflightFor(ctx: WaitUntil | undefined): Inflight {
+  if (!ctx) return globalInflight;
+  let map = scopedInflight.get(ctx);
+  if (!map) scopedInflight.set(ctx, (map = new Map()));
+  return map;
 }
 
 export async function cached<T>(key: string, ttlSeconds: number, load: () => Promise<T>, opts: CacheOptions = {}): Promise<T> {
-  for (;;) {
-    const existing = memory.get(key);
-    if (!existing) break;
-    const entry = await existing.catch(() => null);
-    if (memory.get(key) !== existing) continue; // replaced while we waited
-    if (entry && entry.expiresAt > Date.now()) return entry.value as T;
-    memory.delete(key);
-    break;
-  }
+  const staleMs = opts.ctx ? (opts.staleSeconds ?? 0) * 1000 : 0;
+  const usable = (e: Entry<unknown> | null | undefined): e is Entry<T> => !!e && e.expiresAt + staleMs > Date.now();
+  const hit = memory.get(key);
+  if (hit && hit.expiresAt > Date.now()) return hit.value as T;
 
   const useEdge = opts.edge !== false && edgeCache() !== null;
-  const pending = (async (): Promise<Entry<T>> => {
-    if (useEdge) {
-      const hit = await edgeGet<T>(key);
-      if (hit && hit.expiresAt > Date.now()) return hit;
-    }
+  const fresh = async (): Promise<Entry<T>> => {
     const entry: Entry<T> = { value: await load(), expiresAt: Date.now() + ttlSeconds * 1000 };
+    memory.set(key, entry);
     if (useEdge) {
-      const put = edgePut(key, entry, ttlSeconds);
+      // L2 keeps it through the stale window too.
+      const put = edgePut(key, entry, ttlSeconds + staleMs / 1000);
       if (opts.ctx) opts.ctx.waitUntil(put);
       else await put;
     }
     return entry;
+  };
+  const revalidate = () => {
+    const started = refreshing.get(key);
+    if (started !== undefined && Date.now() - started < REFRESH_TIMEOUT_MS) return;
+    refreshing.set(key, Date.now());
+    opts.ctx!.waitUntil(
+      fresh()
+        .catch(() => undefined) // keep serving the stale value; the next caller tries again
+        .finally(() => refreshing.delete(key)),
+    );
+  };
+  if (usable(hit)) {
+    revalidate();
+    return hit.value;
+  }
+
+  const inflight = inflightFor(opts.ctx);
+  const existing = inflight.get(key);
+  if (existing) return ((await existing) as Entry<T>).value;
+
+  const pending = (async (): Promise<Entry<T>> => {
+    if (useEdge) {
+      const edgeHit = await edgeGet<T>(key);
+      if (edgeHit && edgeHit.expiresAt > Date.now()) return edgeHit;
+      if (usable(edgeHit)) {
+        revalidate();
+        return edgeHit;
+      }
+    }
+    return fresh();
   })();
 
-  memory.set(key, pending);
-  pending.catch(() => {
-    if (memory.get(key) === pending) memory.delete(key);
-  });
-  return (await pending).value;
+  inflight.set(key, pending);
+  try {
+    const entry = await pending;
+    memory.set(key, entry);
+    return entry.value;
+  } finally {
+    if (inflight.get(key) === pending) inflight.delete(key);
+  }
 }
 
 /** Write a value directly (used for the keeper's last-run summary). */
 export async function cachePut<T>(key: string, value: T, ttlSeconds: number): Promise<void> {
   const entry: Entry<T> = { value, expiresAt: Date.now() + ttlSeconds * 1000 };
-  memory.set(key, Promise.resolve(entry));
+  memory.set(key, entry);
   if (edgeCache()) await edgePut(key, entry, ttlSeconds);
 }
 
 /** Read a value without loading. Prefers L1, falls back to L2. */
 export async function cacheGet<T>(key: string): Promise<T | null> {
-  const local = await memory.get(key)?.catch(() => null);
+  const local = memory.get(key);
   if (local && local.expiresAt > Date.now()) return local.value as T;
   const hit = edgeCache() ? await edgeGet<T>(key) : null;
   return hit && hit.expiresAt > Date.now() ? hit.value : null;
@@ -72,6 +126,7 @@ export async function cacheGet<T>(key: string): Promise<T | null> {
 
 export function clearMemoryCache(): void {
   memory.clear();
+  globalInflight.clear();
 }
 
 function edgeCache(): Cache | null {

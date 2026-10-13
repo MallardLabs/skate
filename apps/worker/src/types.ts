@@ -39,7 +39,27 @@ export interface FundingResponse {
   assets: Record<string, VenueFunding[]>;
 }
 
-export type FeedKey = 'NVDA' | 'MSTR' | 'CBBTC' | 'USDG';
+/** GET /v1/yields: native yields of yield-bearing collateral, keyed by market symbol. */
+export interface YieldsResponse {
+  /** Unix ms. */
+  updatedAt: number;
+  assets: Record<string, AssetYield>;
+}
+
+export interface AssetYield {
+  /** Decimal APY, compounded (0.05 = 5%/yr). */
+  apy: number;
+  /**
+   * 'mainnet-feed-30d': growth of the mainnet exchange-rate feed over its last 30 daily rounds (syrupUSDG: Chainlink's
+   * syrupUSDG / USDG on Robinhood Chain). 'fallback': that read failed, so this is the worker's SYRUP_APY.
+   */
+  source: 'mainnet-feed-30d' | 'fallback';
+  /** Unix seconds: the feed's latest round, or now for a fallback. */
+  asOf: number;
+}
+
+/** Testnet mock feeds the keeper writes: the stocks (24/5), then cbBTC, syrupUSDG and USDG (24/7). */
+export type FeedKey = 'NVDA' | 'MSTR' | 'CBBTC' | 'SYRUPUSDG' | 'USDG';
 
 export interface FeedReading {
   address: string;
@@ -54,25 +74,26 @@ export interface FeedReading {
 
 export interface KeeperFeedStatus {
   feed: FeedKey;
+  /** The mainnet feed the testnet one copies. SYRUPUSDG is an exchange rate in USDG (18 decimals), not a USD price. */
   mainnet: FeedReading | null;
   /** Null when the testnet feed address is not configured or the read failed. */
   testnet: FeedReading | null;
   /**
    * Underlying market is trading: Robinhood's 24/5 session (Sun 20:00 → Fri 20:00 ET) for stock feeds, always true
-   * for CBBTC/USDG. Mainnet staleness can't tell this: the feeds are deviation-triggered (0.5%) with a 24h heartbeat,
+   * for CBBTC/SYRUPUSDG/USDG. Mainnet staleness can't tell this: the feeds are deviation-triggered (0.5%) with a 24h heartbeat,
    * so multi-hour gaps between rounds are normal while open.
    *
    * The keeper turns this into testnet feed freshness: while open it re-stamps each testnet feed with the testnet
    * block time every KEEPER_REFRESH_SECONDS (default 300) or on any answer change, so it stays < 30 min old.
    * While closed it only pushes changed answers, stamped with mainnet's publish time, so the testnet feed goes stale
-   * ~30 min after the close and SkateOracleSwapper.isStale (stale-fee surcharge, "market closed" UI) kicks in.
+   * ~30 min after the close and the SDK's `priceStale` ("market closed" UI) kicks in.
    */
   marketOpen: boolean;
   /** Seconds since the mainnet round was published. Informational only. */
   mainnetAgeSeconds: number | null;
   /** Latest testnet block timestamp minus the testnet round's updatedAt. */
   testnetAgeSeconds: number | null;
-  /** Testnet round older than 30 min, i.e. what SkateOracleSwapper.isStale sees (null when not configured). */
+  /** Testnet round older than 30 min, i.e. what the SDK reports as `priceStale` (null when not configured). */
   testnetStale: boolean | null;
   /** Testnet carries the same answer as mainnet. Timestamps intentionally differ (see marketOpen). */
   inSync: boolean;
@@ -89,6 +110,8 @@ export type KeeperAction =
       answer: string;
       publishedAt: number;
       clamped: boolean;
+      /** SYRUPUSDG only: the mainnet exchange rate couldn't be read, so the answer was grown at SYRUP_APY instead. */
+      accrued?: boolean;
     }
   | { feed: FeedKey; action: 'skipped'; reason: string }
   | { feed: FeedKey; action: 'failed'; error: string };
@@ -101,10 +124,95 @@ export interface KeeperRunSummary {
   /** Set when the whole run aborted (e.g. KEEPER_PK unset, RPC down). */
   error?: string;
   results: KeeperAction[];
+  /** Pool alignment after the feed updates (absent when MARKET_MAKER is unset). */
+  align?: KeeperAlign;
 }
+
+/** The keeper's arbitrage step: swap testnet pools that drifted from the oracle back to it. */
+export type KeeperAlign =
+  | { action: 'aligned'; pools: number[]; txHash: string }
+  | { action: 'skipped'; reason: string }
+  | { action: 'failed'; error: string };
 
 export interface KeeperStatusResponse {
   updatedAt: number;
   lastRun: KeeperRunSummary | null;
   feeds: KeeperFeedStatus[];
+  /** The rate keeper: each market's borrow rate against its target, and what the keeper does about it. */
+  rates: RateKeeperStatus;
+}
+
+/**
+ * The rate keeper steers each testnet market's utilization so AdaptiveCurveIrm's borrow APY sits at a mainnet-like
+ * target (RATE_TARGETS). It moves its own borrow position: borrowing pushes utilization (and the rate) up, repaying
+ * pulls it down. Above target it holds utilization under 90% so the IRM's rate at target decays; below target, above
+ * 90% so it grows; on target, at 90%.
+ */
+export interface RateKeeperStatus {
+  /** Empty when the markets can't be read (no testnet deployment in @skate/sdk, RPC down); see `error`. */
+  markets: RateMarketStatus[];
+  lastRun: RatesRunSummary | null;
+  error?: string;
+}
+
+export type RateAction = 'borrow' | 'repay' | 'hold';
+
+export interface RateMarketStatus {
+  /** Market symbol, e.g. "cbBTC". */
+  market: string;
+  /** Borrow APY now (decimal, 0.055 = 5.5%), as the app shows it. */
+  borrowApy: number;
+  /** RATE_TARGETS entry; null = the keeper leaves this market alone. */
+  targetApy: number | null;
+  /** The IRM's rate at target (the borrow APY at 90% utilization), adapted to now. */
+  rateAtTargetApy: number;
+  utilization: number;
+  /** Where the keeper wants utilization so the borrow APY equals the target, after its caps. */
+  targetUtilization: number | null;
+  /** The keeper's own debt in this market, USDG. */
+  keeperDebt: number;
+  /** What the keeper does next run: borrow or repay `amount` USDG, or hold. */
+  action: RateAction;
+  amount: number;
+  reason: string;
+}
+
+export type RateMove =
+  | { market: string; action: 'borrow' | 'repay'; amount: number; txHash: string; borrowApy: number; expectedApy: number }
+  | { market: string; action: 'hold'; reason: string; borrowApy: number }
+  | { market: string; action: 'failed'; error: string };
+
+export interface RatesRunSummary {
+  /** Unix ms. */
+  startedAt: number;
+  durationMs: number;
+  keeper: string | null;
+  /** Set when the whole step was skipped or aborted. */
+  error?: string;
+  moves: RateMove[];
+}
+
+/** GET /v1/alerts/config. `telegram` is false until the worker has the ALERTS KV binding and the Telegram settings. */
+export interface AlertsConfigResponse {
+  telegram: boolean;
+  /** The bot's username (no @), when `telegram` is true. */
+  botUsername?: string;
+}
+
+/** Health factor thresholds a subscriber can pick. */
+export type AlertThreshold = 1.25 | 1.15 | 1.05;
+
+/** POST /v1/alerts/telegram/link body. */
+export interface AlertsLinkRequest {
+  /** Wallet whose testnet positions to watch. */
+  address: string;
+  threshold: AlertThreshold;
+}
+
+/** POST /v1/alerts/telegram/link response: open `url` in Telegram and press Start to subscribe. */
+export interface AlertsLinkResponse {
+  /** https://t.me/<bot>?start=<one-time token> */
+  url: string;
+  /** When the token expires (unix ms), 15 minutes after it was issued. */
+  expiresAt: number;
 }

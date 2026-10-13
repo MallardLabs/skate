@@ -16,7 +16,7 @@ export interface DecideInput {
   testnet: RoundData;
   /** Latest testnet block timestamp (seconds). */
   testnetBlockTimestamp: bigint;
-  /** Whether the underlying market is trading right now (24/5 for stocks, always for cbBTC/USDG). */
+  /** Whether the underlying market is trading right now (24/5 for stocks, always for cbBTC/syrupUSDG/USDG). */
   marketOpen: boolean;
   /** While open, re-stamp an unchanged answer once the testnet round is at least this old. */
   refreshSeconds: bigint;
@@ -69,6 +69,26 @@ export function decideUpdate({ mainnet, testnet, testnetBlockTimestamp, marketOp
   return { update: true, answer: mainnet.answer, publishedAt, clamped, reason: 'answer changed' };
 }
 
+const SECONDS_PER_YEAR = 365 * 24 * 60 * 60;
+
+/** `answer` grown at `apy` (compounded) over `seconds`, rounded down. */
+export function accrueAnswer(answer: bigint, apy: number, seconds: bigint): bigint {
+  if (seconds <= 0n || apy <= 0) return answer;
+  const growthWad = BigInt(Math.round(Math.exp((Math.log1p(apy) * Number(seconds)) / SECONDS_PER_YEAR) * 1e18));
+  return (answer * growthWad) / 10n ** 18n;
+}
+
+/**
+ * Stand-in source for a yield-bearing feed whose mainnet rate can't be read: the testnet round grown at `apy` since it
+ * was published. Only once it is due a refresh, so an outage costs one transaction per refresh interval, not per run;
+ * before that the testnet round itself comes back and decideUpdate reports it fresh.
+ */
+export function accruedRound(testnet: RoundData, apy: number, nowSeconds: bigint, refreshSeconds: bigint): RoundData {
+  const elapsed = nowSeconds - testnet.updatedAt;
+  if (elapsed < refreshSeconds) return testnet;
+  return { answer: accrueAnswer(testnet.answer, apy, elapsed), updatedAt: nowSeconds, decimals: testnet.decimals };
+}
+
 /** Feed older than `maxAgeSeconds`. */
 export function isStale(updatedAt: bigint | number, nowSeconds: number, maxAgeSeconds: number): boolean {
   return nowSeconds - Number(updatedAt) > maxAgeSeconds;
@@ -76,11 +96,38 @@ export function isStale(updatedAt: bigint | number, nowSeconds: number, maxAgeSe
 
 const ET_PARTS = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/New_York',
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
   weekday: 'short',
   hour: 'numeric',
   hourCycle: 'h23',
 });
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const HOUR_MS = 3_600_000;
+/** The 24/5 session opens and closes at 20:00 New York time. */
+const SESSION_HOUR = 20;
+
+interface EtTime {
+  year: number;
+  month: number;
+  day: number;
+  /** 0 = Sunday. */
+  weekday: number;
+  hour: number;
+}
+
+function etTime(ms: number): EtTime {
+  const parts = ET_PARTS.formatToParts(new Date(ms));
+  const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? '';
+  return {
+    year: Number(get('year')),
+    month: Number(get('month')),
+    day: Number(get('day')),
+    weekday: WEEKDAYS.indexOf(get('weekday')),
+    hour: Number(get('hour')),
+  };
+}
 
 /**
  * Robinhood's 24/5 stock session: Sunday 20:00 ET → Friday 20:00 ET (exchange holidays not modelled).
@@ -88,11 +135,29 @@ const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
  * so multi-hour gaps between rounds are normal while the market is open.
  */
 export function isUsEquity24x5Open(nowMs: number): boolean {
-  const parts = ET_PARTS.formatToParts(new Date(nowMs));
-  const day = WEEKDAYS.indexOf(parts.find((p) => p.type === 'weekday')?.value ?? '');
-  const hour = Number(parts.find((p) => p.type === 'hour')?.value);
+  const { weekday: day, hour } = etTime(nowMs);
   if (day === 6) return false; // Saturday
-  if (day === 0) return hour >= 20; // Sunday evening open
-  if (day === 5) return hour < 20; // Friday close
+  if (day === 0) return hour >= SESSION_HOUR; // Sunday evening open
+  if (day === 5) return hour < SESSION_HOUR; // Friday close
   return day >= 1 && day <= 4;
+}
+
+/**
+ * When the next 24/5 session opens (Sunday 20:00 ET, as unix ms), or null while a session is open. The offset is
+ * taken at the open itself, so a session that opens on a DST-change Sunday is still placed correctly.
+ */
+export function nextUsEquityOpen(nowMs: number): number | null {
+  if (isUsEquity24x5Open(nowMs)) return null;
+  // Closed only from Friday 20:00 to Sunday 20:00, so the next open is this coming Sunday (or today).
+  const now = etTime(nowMs);
+  const daysAhead = (7 - now.weekday) % 7;
+  const sunday = new Date(Date.UTC(now.year, now.month - 1, now.day + daysAhead));
+  const wallClock = Date.UTC(sunday.getUTCFullYear(), sunday.getUTCMonth(), sunday.getUTCDate(), SESSION_HOUR);
+  // New York is UTC−4 (EDT) or UTC−5 (EST): keep whichever reads back as 20:00 on that Sunday.
+  for (const offsetHours of [4, 5]) {
+    const t = wallClock + offsetHours * HOUR_MS;
+    const et = etTime(t);
+    if (et.weekday === 0 && et.hour === SESSION_HOUR) return t;
+  }
+  return wallClock + 5 * HOUR_MS;
 }

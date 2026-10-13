@@ -1,7 +1,26 @@
 import { describe, expect, it, vi } from 'vitest';
-import { feedMarketOpen, refreshSeconds, testnetFeeds } from '../src/keeper/config';
-import { clampPublishedAt, decideUpdate, isStale, isUsEquity24x5Open, type RoundData } from '../src/keeper/decide';
-import { normalizePrivateKey, runKeeper } from '../src/keeper/run';
+import * as client from '../src/client';
+import {
+  DEFAULT_SYRUP_APY,
+  FEED_KEYS,
+  feedMarketOpen,
+  MAINNET_FEEDS,
+  marketMaker,
+  refreshSeconds,
+  syrupApy,
+  testnetFeeds,
+} from '../src/keeper/config';
+import {
+  accrueAnswer,
+  accruedRound,
+  clampPublishedAt,
+  decideUpdate,
+  isStale,
+  isUsEquity24x5Open,
+  nextUsEquityOpen,
+  type RoundData,
+} from '../src/keeper/decide';
+import { formatSummary, normalizePrivateKey, runKeeper } from '../src/keeper/run';
 
 const round = (answer: bigint, updatedAt: bigint, decimals = 8): RoundData => ({ answer, updatedAt, decimals });
 const BLOCK = 1_791_181_000n;
@@ -94,6 +113,56 @@ describe('decideUpdate', () => {
   });
 });
 
+describe('syrupUSDG feed', () => {
+  // Mainnet syrupUSDG / USDG exchange rate on 2026-10-12, 18 decimals, published daily.
+  const RATE = 1_014_482_851_852_623_049n;
+  const decide = (mainnet: RoundData, testnet: RoundData) =>
+    decideUpdate({ mainnet, testnet, testnetBlockTimestamp: BLOCK, marketOpen: true, refreshSeconds: 300n });
+
+  it("copies mainnet's daily exchange rate, and keeps the 24/7 feed fresh between rounds", () => {
+    const mainnet = round(RATE, BLOCK - 36_000n, 18);
+    expect(decide(mainnet, round(1_014_362_977_172_384_159n, BLOCK - 60n, 18))).toMatchObject({
+      update: true,
+      answer: RATE,
+      publishedAt: BLOCK,
+      reason: 'answer changed',
+    });
+    expect(decide(mainnet, round(RATE, BLOCK - 60n, 18))).toEqual({ update: false, reason: 'fresh' });
+    expect(decide(mainnet, round(RATE, BLOCK - 300n, 18))).toMatchObject({ update: true, reason: 'refresh' });
+  });
+
+  describe('accrual at SYRUP_APY (mainnet rate unreadable)', () => {
+    const YEAR = 365n * 86_400n;
+
+    it('compounds the APY over time', () => {
+      expect(accrueAnswer(100_000_000n, 0.05, YEAR)).toBe(105_000_000n);
+      expect(accrueAnswer(100_000_000n, 0.05, 2n * YEAR)).toBe(110_250_000n);
+      // Half a year at 5% is sqrt(1.05), not 2.5%.
+      expect(accrueAnswer(100_000_000n, 0.05, YEAR / 2n)).toBe(102_469_507n);
+      // Five minutes at 5%: +0.0000464%, about 4.7e11 of an 18-decimal answer.
+      const fiveMinutes = accrueAnswer(RATE, 0.05, 300n) - RATE;
+      expect(Number(fiveMinutes) / Number(RATE)).toBeCloseTo((Math.log(1.05) * 300) / (365 * 86_400), 11);
+    });
+
+    it('leaves the answer alone with no time or no yield', () => {
+      expect(accrueAnswer(RATE, 0.05, 0n)).toBe(RATE);
+      expect(accrueAnswer(RATE, 0, 86_400n)).toBe(RATE);
+    });
+
+    it('accrues only once the testnet round is due a refresh, so an outage costs one tx per interval', () => {
+      const fresh = round(RATE, BLOCK - 299n, 18);
+      expect(accruedRound(fresh, 0.05, BLOCK, 300n)).toBe(fresh);
+      expect(decide(fresh, fresh)).toEqual({ update: false, reason: 'fresh' });
+
+      const due = round(RATE, BLOCK - 3_600n, 18);
+      const grown = accruedRound(due, 0.05, BLOCK, 300n);
+      expect(grown).toEqual(round(accrueAnswer(RATE, 0.05, 3_600n), BLOCK, 18));
+      expect(grown.answer).toBeGreaterThan(due.answer);
+      expect(decide(grown, due)).toMatchObject({ update: true, answer: grown.answer, publishedAt: BLOCK });
+    });
+  });
+});
+
 describe('market hours', () => {
   it('flags rounds older than 30 minutes as stale', () => {
     const now = 1_791_181_000;
@@ -114,13 +183,63 @@ describe('market hours', () => {
     expect(isUsEquity24x5Open(Date.UTC(2027, 0, 4, 0, 30))).toBe(false);
     expect(isUsEquity24x5Open(Date.UTC(2027, 0, 4, 1, 0))).toBe(true);
   });
+
+  describe('nextUsEquityOpen', () => {
+    const SUN_OPEN_EDT = Date.UTC(2026, 9, 5, 0, 0); // Sun 2026-10-04 20:00 EDT
+
+    it('is null while the session is open', () => {
+      expect(nextUsEquityOpen(SUN_OPEN_EDT)).toBeNull();
+      expect(nextUsEquityOpen(Date.UTC(2026, 9, 7, 15))).toBeNull(); // Wednesday
+      expect(nextUsEquityOpen(Date.UTC(2026, 9, 9, 23, 59))).toBeNull(); // Fri 19:59 ET
+    });
+
+    it('points at the coming Sunday 20:00 ET from the Friday close through Sunday afternoon', () => {
+      const next = Date.UTC(2026, 9, 12, 0, 0); // Sun 2026-10-11 20:00 EDT
+      expect(nextUsEquityOpen(Date.UTC(2026, 9, 10, 0, 0))).toBe(next); // Fri 20:00 ET, the close
+      expect(nextUsEquityOpen(Date.UTC(2026, 9, 10, 15))).toBe(next); // Saturday
+      expect(nextUsEquityOpen(Date.UTC(2026, 9, 11, 23, 59))).toBe(next); // Sun 19:59 ET
+      expect(isUsEquity24x5Open(next)).toBe(true);
+    });
+
+    it('uses the offset in force at the open across DST changes', () => {
+      // DST ends Sun 2026-11-01 02:00: Friday is EDT, the Sunday open is 20:00 EST = 01:00 UTC Monday.
+      expect(nextUsEquityOpen(Date.UTC(2026, 9, 31, 1, 0))).toBe(Date.UTC(2026, 10, 2, 1, 0));
+      // DST starts Sun 2027-03-14 02:00: Friday is EST, the Sunday open is 20:00 EDT = 00:00 UTC Monday.
+      expect(nextUsEquityOpen(Date.UTC(2027, 2, 13, 2, 0))).toBe(Date.UTC(2027, 2, 15, 0, 0));
+      // Winter: 20:00 EST.
+      expect(nextUsEquityOpen(Date.UTC(2027, 0, 2, 12))).toBe(Date.UTC(2027, 0, 4, 1, 0));
+    });
+
+    it('is exported for the web app', () => {
+      expect(client.nextUsEquityOpen).toBe(nextUsEquityOpen);
+      expect(client.isUsEquity24x5Open).toBe(isUsEquity24x5Open);
+    });
+  });
 });
 
 describe('config', () => {
   it('skips unset, empty or invalid feed vars', () => {
     expect(
-      testnetFeeds({ FEED_NVDA: ' 0x379EC4f7C378F34a1B47E4F3cbeBCbAC3E8E9F15 ', FEED_MSTR: '', FEED_CBBTC: 'nope' }),
-    ).toEqual({ NVDA: '0x379EC4f7C378F34a1B47E4F3cbeBCbAC3E8E9F15', MSTR: null, CBBTC: null, USDG: null });
+      testnetFeeds({
+        FEED_NVDA: ' 0x379EC4f7C378F34a1B47E4F3cbeBCbAC3E8E9F15 ',
+        FEED_MSTR: '',
+        FEED_CBBTC: 'nope',
+        FEED_SYRUPUSDG: '0x3bEdEA9CE3ead0Db4EA60dC497568DEdDe85dBa3',
+      }),
+    ).toEqual({
+      NVDA: '0x379EC4f7C378F34a1B47E4F3cbeBCbAC3E8E9F15',
+      MSTR: null,
+      CBBTC: null,
+      SYRUPUSDG: '0x3bEdEA9CE3ead0Db4EA60dC497568DEdDe85dBa3',
+      USDG: null,
+    });
+  });
+
+  it('mirrors a mainnet feed for every key; syrupUSDG copies the exchange rate the mainnet market prices with', () => {
+    expect(FEED_KEYS).toEqual(['NVDA', 'MSTR', 'CBBTC', 'SYRUPUSDG', 'USDG']);
+    expect(FEED_KEYS.every((k) => MAINNET_FEEDS[k])).toBe(true);
+    expect(new Set(Object.values(MAINNET_FEEDS)).size).toBe(5);
+    expect(MAINNET_FEEDS.SYRUPUSDG).toBe('0x3bEdEA9CE3ead0Db4EA60dC497568DEdDe85dBa3');
   });
 
   it('reads KEEPER_REFRESH_SECONDS with a 5-minute default', () => {
@@ -130,12 +249,35 @@ describe('config', () => {
     expect(refreshSeconds({ KEEPER_REFRESH_SECONDS: '0' })).toBe(300);
   });
 
-  it('treats cbBTC/USDG as always open and stocks as 24/5', () => {
+  it('treats cbBTC/syrupUSDG/USDG as always open and stocks as 24/5', () => {
     const saturday = Date.UTC(2026, 9, 10, 15);
     expect(feedMarketOpen('CBBTC', saturday)).toBe(true);
+    expect(feedMarketOpen('SYRUPUSDG', saturday)).toBe(true);
     expect(feedMarketOpen('USDG', saturday)).toBe(true);
     expect(feedMarketOpen('NVDA', saturday)).toBe(false);
+    expect(feedMarketOpen('MSTR', saturday)).toBe(false);
     expect(feedMarketOpen('MSTR', Date.UTC(2026, 9, 5, 6, 30))).toBe(true);
+  });
+
+  it('reads SYRUP_APY with a default', () => {
+    expect(syrupApy({})).toBe(DEFAULT_SYRUP_APY);
+    expect(syrupApy({ SYRUP_APY: ' 0.065 ' })).toBe(0.065);
+    expect(syrupApy({ SYRUP_APY: '0' })).toBe(0);
+    for (const bad of ['', 'abc', '-0.01', '1', '6.5']) expect(syrupApy({ SYRUP_APY: bad })).toBe(DEFAULT_SYRUP_APY);
+  });
+
+  it('reads MARKET_MAKER, ignoring empty or invalid values', () => {
+    expect(marketMaker({})).toBeNull();
+    expect(marketMaker({ MARKET_MAKER: '' })).toBeNull();
+    expect(marketMaker({ MARKET_MAKER: 'nope' })).toBeNull();
+    expect(marketMaker({ MARKET_MAKER: ' 0x379EC4f7C378F34a1B47E4F3cbeBCbAC3E8E9F15 ' })).toBe('0x379EC4f7C378F34a1B47E4F3cbeBCbAC3E8E9F15');
+  });
+
+  it('logs the pool alignment step', () => {
+    const base = { startedAt: 0, durationMs: 5, keeper: '0xabc', results: [] };
+    expect(formatSummary({ ...base, align: { action: 'aligned', pools: [0, 2], txHash: '0xdef' } })).toContain('pools 0,2 aligned 0xdef');
+    expect(formatSummary({ ...base, align: { action: 'skipped', reason: 'pools at the oracle price' } })).toContain('align skipped');
+    expect(formatSummary({ ...base, align: { action: 'failed', error: 'boom' } })).toContain('align FAILED (boom)');
   });
 
   it('normalizes keeper keys', () => {
@@ -163,7 +305,7 @@ describe('runKeeper', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const s = await runKeeper({ KEEPER_PK: '0x' + '11'.repeat(32), FEED_NVDA: '' });
-    expect(s.results.map((r) => r.action)).toEqual(['skipped', 'skipped', 'skipped', 'skipped']);
+    expect(s.results.map((r) => r.action)).toEqual(Array(5).fill('skipped'));
     expect(s.keeper).toMatch(/^0x[0-9a-fA-F]{40}$/);
     expect(fetchSpy).not.toHaveBeenCalled();
     vi.restoreAllMocks();

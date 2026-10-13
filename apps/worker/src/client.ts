@@ -6,6 +6,9 @@ import { MARKETS } from './assets';
 import { ADAPTERS, venueFunding } from './funding';
 import type { Venue, VenueFunding } from './types';
 
+/** Robinhood's 24/5 stock session (Sun 20:00 → Fri 20:00 ET): open now, and when it next opens (null while open). */
+export { isUsEquity24x5Open, nextUsEquityOpen } from './keeper/decide';
+
 /** Venues whose public APIs block Cloudflare Workers but not browsers. */
 export const BROWSER_FALLBACK_VENUES: readonly Venue[] = ['binance', 'bitget'];
 
@@ -15,4 +18,14 @@ export async function fetchVenueFundingDirect(venue: Venue, asset: string): Prom
   return venueFunding(ADAPTERS[venue], asset, market);
 }
 
-export type { FundingResponse, Venue, VenueFunding } from './types';
+export type {
+  AlertsConfigResponse,
+  AlertsLinkRequest,
+  AlertsLinkResponse,
+  AlertThreshold,
+  AssetYield,
+  FundingResponse,
+  Venue,
+  VenueFunding,
+  YieldsResponse,
+} from './types';

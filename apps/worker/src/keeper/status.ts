@@ -4,17 +4,19 @@ import type { KeeperFeedStatus, KeeperStatusResponse } from '../types';
 import { readFeeds, toReading } from './chain';
 import { feedMarketOpen, STALE_AFTER_S } from './config';
 import { isStale } from './decide';
+import { rateStatus } from '../rates/status';
 import { getLastRun } from './run';
 
 /** Short cache: both RPCs are public and rate-limited. */
 const STATUS_TTL_S = 15;
 
 export async function keeperStatus(env: Env, ctx?: WaitUntil): Promise<KeeperStatusResponse> {
-  const [feeds, lastRun] = await Promise.all([
+  const [feeds, lastRun, rates] = await Promise.all([
     cached('keeper:status:v1', STATUS_TTL_S, () => readStatus(env), { ctx }),
     getLastRun(),
+    rateStatus(env, ctx),
   ]);
-  return { updatedAt: Date.now(), lastRun, feeds };
+  return { updatedAt: Date.now(), lastRun, feeds, rates };
 }
 
 async function readStatus(env: Env): Promise<KeeperFeedStatus[]> {
@@ -25,7 +27,7 @@ async function readStatus(env: Env): Promise<KeeperFeedStatus[]> {
   const testnetNowS = testnetBlockTimestamp !== null ? Number(testnetBlockTimestamp) : nowS;
   return feeds.map((f) => ({
     feed: f.key,
-    mainnet: f.mainnet ? toReading(f.mainnetAddress, f.mainnet) : null,
+    mainnet: f.mainnet && f.mainnetAddress ? toReading(f.mainnetAddress, f.mainnet) : null,
     testnet: f.testnet && f.testnetAddress ? toReading(f.testnetAddress, f.testnet) : null,
     marketOpen: feedMarketOpen(f.key, nowMs),
     mainnetAgeSeconds: f.mainnet ? nowS - Number(f.mainnet.updatedAt) : null,

@@ -1,9 +1,25 @@
 # Copy to .dev.vars (gitignored) for `wrangler dev`. Never commit a real key.
-# Testnet keeper key: must be an updater on each SkateMockFeed (setUpdater) and hold testnet ETH for gas.
+# Testnet keeper key: must be an updater on each SkateMockFeed (setUpdater) and hold testnet ETH for gas. The rate
+# keeper borrows from this address too, against the collateral SetupRateKeeper supplies for it.
 KEEPER_PK=0x0000000000000000000000000000000000000000000000000000000000000000
 
 # Optional overrides of wrangler.jsonc vars, e.g. once the testnet feeds are deployed:
 # FEED_NVDA=0x...
 # FEED_MSTR=0x...
 # FEED_CBBTC=0x...
+# FEED_SYRUPUSDG=0x...
 # FEED_USDG=0x...
+# Rate keeper: target borrow APY per market (JSON). Unset = off.
+# RATE_TARGETS={"cbBTC":0.049,"NVDA":0.063,"MSTR":0.075,"syrupUSDG":0.042}
+# RATE_RAMP_UTILIZATION=0.92
+# Testnet SkateMarketMaker; the keeper aligns its pools to the oracle after each price push:
+# MARKET_MAKER=0x...
+
+# Telegram liquidation alerts (also need the ALERTS KV binding in wrangler.jsonc). Create a bot with @BotFather.
+# TELEGRAM_BOT_TOKEN=123456:ABC...
+# TELEGRAM_BOT_USERNAME=SkateAlertsBot
+# Any random string (1-256 chars of A-Z a-z 0-9 _ -), e.g. `openssl rand -hex 32`. Register the webhook with it once:
+#   curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
+#     -d url=https://skate-worker.mallard.workers.dev/v1/alerts/telegram/webhook \
+#     -d secret_token=$TELEGRAM_WEBHOOK_SECRET -d 'allowed_updates=["message"]'
+# TELEGRAM_WEBHOOK_SECRET=...

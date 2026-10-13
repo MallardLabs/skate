@@ -9,8 +9,17 @@
   "observability": { "enabled": true },
   // Price keeper: copy Robinhood Chain mainnet Chainlink answers onto the testnet mock feeds. While a market is open
   // the keeper re-stamps each feed every KEEPER_REFRESH_SECONDS so it stays fresh (freshness = market open); off-hours
-  // it lets them go stale. Gas: ≈ 4 feeds × 288 refreshes/day × ~40k gas × 0.01 gwei ≈ 0.0005 testnet ETH/day.
-  "triggers": { "crons": ["* * * * *"] },
+  // it lets them go stale. Gas: ≈ 5 feeds × 288 refreshes/day × ~40k gas × 0.01 gwei ≈ 0.0006 testnet ETH/day (less
+  // on weekends, when the stock feeds rest).
+  // Rate keeper: right after the price keeper, on the same trigger and key, it borrows or repays USDG from its own
+  // position so each market's borrow APY sits at RATE_TARGETS. It only trades when users or time have moved a rate
+  // more than 0.05 points from target, so usually a few transactions a day.
+  // Telegram liquidation alerts run on their own "*/5" trigger (ALERTS_CRON in src/alerts/config.ts): a separate
+  // invocation with its own limits, so they can't slow or break the keeper.
+  "triggers": { "crons": ["* * * * *", "*/5 * * * *"] },
+  // Telegram alerts store link tokens and subscriptions in KV. Off until bound: create the namespace with
+  // `wrangler kv namespace create skate-alerts`, then uncomment the next line with the id it prints.
+  // "kv_namespaces": [{ "binding": "ALERTS", "id": "<namespace id>" }],
   "vars": {
     // Comma-separated; tried in order (the public Robinhood RPC intermittently rejects Cloudflare egress).
     "MAINNET_RPC_URL": "https://rpc.mainnet.chain.robinhood.com,https://robinhood.drpc.org,https://4663.rpc.thirdweb.com",
@@ -20,7 +29,24 @@
     "FEED_NVDA": "0xf5EBF95beB1797Ab0Ff573B81bE16F3d777E71AC",
     "FEED_MSTR": "0xb9A4BC18fA1397eA8fE61Fc1f4f7fE57f704Fb19",
     "FEED_CBBTC": "0xdD54B4990c036db4700d88D4Dd0001ac7755022d",
-    "FEED_USDG": "0xFae9CB07598c5693fb73940AD0A7aDC23F6e6c92"
+    // syrupUSDG / USDG Exchange Rate (18 decimals), added by contracts/script/AddMarkets.s.sol: paste the
+    // FEED_SYRUPUSDG=0x… address it logs.
+    "FEED_SYRUPUSDG": "0xbF5EdffEb91547be8A55bfa21296bf7E6B8e11C2",
+    "FEED_USDG": "0xFae9CB07598c5693fb73940AD0A7aDC23F6e6c92",
+    // syrupUSDG's native APY (docs/rates.md), used only if the mainnet exchange rate can't be read: the keeper then
+    // accrues the feed itself.
+    "SYRUP_APY": "0.05",
+    // Rate keeper targets: borrow APY per market, from docs/rates.md (mainnet 30-day averages, 2026-10-12). Empty = off.
+    // It holds until SetupRateKeeper has given the keeper its position (see README).
+    "RATE_TARGETS": "{\"cbBTC\":0.049,\"NVDA\":0.063,\"MSTR\":0.075,\"syrupUSDG\":0.042}",
+    // Optional, e.g. "0.92": hold utilization at least this high while a rate at target is well under its goal, so the
+    // IRM converges in days instead of weeks, but borrowers pay ~1.6x the target meanwhile. Empty = APY on target now.
+    "RATE_RAMP_UTILIZATION": "",
+    // Testnet SkateMarketMaker (deployments/46630.json "marketMaker" after MigrateToUniswap). Empty = no pool alignment.
+    "MARKET_MAKER": "0xDA3F54BCc4c235D77f83372242d9fF4e367Af1F0",
+    // Telegram alert bot's username, without @ (used in t.me links). Empty = alerts off.
+    "TELEGRAM_BOT_USERNAME": ""
   }
-  // Secret (not a var): KEEPER_PK. Locally via .dev.vars; in production via `wrangler secret put KEEPER_PK`.
+  // Secrets (not vars), locally via .dev.vars, in production via `wrangler secret put <NAME>`: KEEPER_PK, and for
+  // alerts TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET.
 }

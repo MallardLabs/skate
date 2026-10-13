@@ -16,6 +16,9 @@ export const ADAPTERS: Record<Venue, VenueAdapter> = { hyperliquid, lighter, arc
 export const CURRENT_TTL_S = 120;
 /** Trailing averages barely move within half an hour, and history calls are the expensive ones. */
 export const HISTORY_TTL_S = 1800;
+/** How long past their TTL cached rates may still be served while they refresh. */
+export const CURRENT_STALE_S = 900;
+export const HISTORY_STALE_S = 6 * 3600;
 
 export interface HistoryAprs {
   apr7d: number | null;
@@ -38,8 +41,9 @@ export async function getFunding(assets: readonly string[], ctx?: WaitUntil): Pr
 export async function venueFunding(adapter: VenueAdapter, asset: string, market: VenueMarket, ctx?: WaitUntil): Promise<VenueFunding> {
   const key = `${adapter.venue}:${asset}`;
   const [current, history] = await Promise.allSettled([
-    cached(`current:v1:${key}`, CURRENT_TTL_S, () => adapter.fetchCurrent(market), { ctx }),
-    cached(`history:v1:${key}`, HISTORY_TTL_S, () => historyAprs(adapter, market, Date.now()), { ctx }),
+    // Stale-while-revalidate: once a venue has answered, callers never wait on it again; a background load refreshes.
+    cached(`current:v1:${key}`, CURRENT_TTL_S, () => adapter.fetchCurrent(market, ctx), { ctx, staleSeconds: CURRENT_STALE_S }),
+    cached(`history:v1:${key}`, HISTORY_TTL_S, () => historyAprs(adapter, market, Date.now(), ctx), { ctx, staleSeconds: HISTORY_STALE_S }),
   ]);
 
   const base = {
@@ -80,9 +84,9 @@ export async function venueFunding(adapter: VenueAdapter, asset: string, market:
   };
 }
 
-export async function historyAprs(adapter: VenueAdapter, market: VenueMarket, nowMs: number): Promise<HistoryAprs> {
+export async function historyAprs(adapter: VenueAdapter, market: VenueMarket, nowMs: number, ctx?: WaitUntil): Promise<HistoryAprs> {
   // Fetch slightly more than 30 days so the first in-window settlement is never cut off by clock skew.
-  const history = await adapter.fetchHistory(market, nowMs - 30 * DAY_MS - HOUR_MS, nowMs);
+  const history = await adapter.fetchHistory(market, nowMs - 30 * DAY_MS - HOUR_MS, nowMs, ctx);
   const w7 = windowApr(history.points, nowMs, 7, history.intervalHours);
   const w30 = windowApr(history.points, nowMs, 30, history.intervalHours);
   const notes = [...(history.notes ?? [])];

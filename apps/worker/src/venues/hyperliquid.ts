@@ -1,4 +1,4 @@
-import { cached } from '../cache';
+import { cached, type WaitUntil } from '../cache';
 import { num, postJson, UpstreamError } from '../http';
 import { annualize, nextHour, type FundingPoint } from '../funding/math';
 import { MAX_PAGES, type CurrentFunding, type VenueAdapter } from './types';
@@ -42,9 +42,9 @@ export function normalizeHyperliquidHistory(rows: readonly HlFundingRow[]): Fund
   return rows.map((r) => ({ time: r.time, rate: Number(r.fundingRate) })).filter((p) => Number.isFinite(p.rate));
 }
 
-function loadMeta(dex: string): Promise<HlMetaAndAssetCtxs> {
+function loadMeta(dex: string, ctx?: WaitUntil): Promise<HlMetaAndAssetCtxs> {
   // One call covers every market on the dex; memory-only cache dedupes concurrent assets.
-  return cached(`bulk:hyperliquid:meta:${dex}`, 60, () => postJson<HlMetaAndAssetCtxs>(API, dex ? { type: 'metaAndAssetCtxs', dex } : { type: 'metaAndAssetCtxs' }), { edge: false });
+  return cached(`bulk:hyperliquid:meta:${dex}`, 60, () => postJson<HlMetaAndAssetCtxs>(API, dex ? { type: 'metaAndAssetCtxs', dex } : { type: 'metaAndAssetCtxs' }), { edge: false, ctx });
 }
 
 export const hyperliquid: VenueAdapter = {
@@ -52,8 +52,8 @@ export const hyperliquid: VenueAdapter = {
   defaultIntervalHours: 1,
   marketUrl: ({ symbol }) => `https://app.hyperliquid.xyz/trade/${symbol}`,
 
-  async fetchCurrent({ symbol }) {
-    return normalizeHyperliquidCurrent(await loadMeta(dexOf(symbol)), symbol, Date.now());
+  async fetchCurrent({ symbol }, ctx) {
+    return normalizeHyperliquidCurrent(await loadMeta(dexOf(symbol), ctx), symbol, Date.now());
   },
 
   async fetchHistory({ symbol }, startMs, endMs) {

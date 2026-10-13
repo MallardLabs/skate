@@ -5,9 +5,39 @@ export interface Env {
   FEED_NVDA?: string;
   FEED_MSTR?: string;
   FEED_CBBTC?: string;
+  FEED_SYRUPUSDG?: string;
   FEED_USDG?: string;
   /** While a market is open, re-stamp unchanged testnet feeds this often (seconds, default 300). */
   KEEPER_REFRESH_SECONDS?: string;
-  /** Secret. Testnet keeper key (updater on every mock feed). */
+  /**
+   * syrupUSDG's yield (decimal APY, e.g. "0.05"). Only used when the mainnet exchange rate can't be read: the keeper then
+   * grows the testnet syrupUSDG feed at this rate so it keeps accruing. Defaults to DEFAULT_SYRUP_APY.
+   */
+  SYRUP_APY?: string;
+  /**
+   * Rate keeper: target borrow APY per market symbol, as JSON, e.g. {"cbBTC":0.049,"NVDA":0.063}. Markets without an
+   * entry are left alone; empty/unset = rate keeper off.
+   */
+  RATE_TARGETS?: string;
+  /**
+   * Optional rate keeper ramp, e.g. "0.92": while a market's rate at target is more than 0.5% under its target, hold
+   * utilization at least this high so the IRM catches up in days instead of weeks, at the price of a borrow APY above
+   * target meanwhile (x1.6 at 92%, x2.5 at 95%). Empty/unset = no ramp: the APY sits on target from the first run.
+   */
+  RATE_RAMP_UTILIZATION?: string;
+  /**
+   * Testnet SkateMarketMaker. When set, the keeper calls alignAll() after pushing prices, playing the arbitrageurs that
+   * keep mainnet pools at the market price. Empty/unset = skip.
+   */
+  MARKET_MAKER?: string;
+  /** Secret. Testnet keeper key: updater on every mock feed, and the rate keeper's borrower (SetupRateKeeper). */
   KEEPER_PK?: string;
+  /** Telegram liquidation alerts: link tokens, subscriptions and rate limits. Unset = alerts off. */
+  ALERTS?: KVNamespace;
+  /** Secret. The alert bot's token from @BotFather. */
+  TELEGRAM_BOT_TOKEN?: string;
+  /** Secret. The `secret_token` passed to setWebhook; Telegram echoes it in X-Telegram-Bot-Api-Secret-Token. */
+  TELEGRAM_WEBHOOK_SECRET?: string;
+  /** The alert bot's username (without @), for t.me links. */
+  TELEGRAM_BOT_USERNAME?: string;
 }

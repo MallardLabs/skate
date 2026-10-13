@@ -6,20 +6,39 @@ import { isUsEquity24x5Open } from './decide';
 export const DEFAULT_MAINNET_RPC = 'https://rpc.mainnet.chain.robinhood.com';
 export const DEFAULT_TESTNET_RPC = 'https://rpc.testnet.chain.robinhood.com';
 
-/** Robinhood Chain mainnet (4663) Chainlink feeds, 8 decimals. Stock feeds only publish during 24/5 hours. */
-export const MAINNET_FEEDS: Record<FeedKey, Address> = {
-  NVDA: '0x379EC4f7C378F34a1B47E4F3cbeBCbAC3E8E9F15',
-  MSTR: '0x396118bdFB181e6240E74D243F266B061c0edc3D',
-  CBBTC: '0x0009cD492adf8167f9eEBf1293556A673530a21a',
-  USDG: '0x61B7e5650328764B076A108EFF5fa7282a1B9aD2',
+/**
+ * Robinhood Chain mainnet (4663) Chainlink feeds the keeper mirrors, 8 decimals unless noted. Stock feeds only publish
+ * during 24/5 hours. Addresses from Chainlink's Robinhood feed list, each checked on-chain (description, decimals) on
+ * 2026-10-12. A key without a feed is skipped.
+ */
+export const MAINNET_FEEDS: Partial<Record<FeedKey, Address>> = {
+  NVDA: '0x379EC4f7C378F34a1B47E4F3cbeBCbAC3E8E9F15', // RHNVDA / USD
+  MSTR: '0x396118bdFB181e6240E74D243F266B061c0edc3D', // Robinhood MSTR / USD
+  CBBTC: '0x0009cD492adf8167f9eEBf1293556A673530a21a', // CBBTC / USD
+  // syrupUSDG / USDG Exchange Rate, 18 decimals: USDG per syrupUSDG (Maple's yield, ~1.0145 and rising, published
+  // daily). The feed the mainnet syrupUSDG/USDG Morpho market (0x919a…61c7) prices with; the testnet feed copies it.
+  SYRUPUSDG: '0x3bEdEA9CE3ead0Db4EA60dC497568DEdDe85dBa3',
+  USDG: '0x61B7e5650328764B076A108EFF5fa7282a1B9aD2', // USDG / USD
 };
 
-export const FEED_KEYS = Object.keys(MAINNET_FEEDS) as FeedKey[];
+/** Trading hours per feed: stock feeds follow the 24/5 session; cbBTC, syrupUSDG and USDG trade 24/7. */
+export const FEED_HOURS: Record<FeedKey, '24/5' | '24/7'> = {
+  NVDA: '24/5',
+  MSTR: '24/5',
+  CBBTC: '24/7',
+  SYRUPUSDG: '24/7',
+  USDG: '24/7',
+};
 
-/** Trading hours per feed: stock feeds follow the 24/5 session, the rest trade 24/7. */
-export const FEED_HOURS: Record<FeedKey, '24/5' | '24/7'> = { NVDA: '24/5', MSTR: '24/5', CBBTC: '24/7', USDG: '24/7' };
+/**
+ * syrupUSDG's yield when the mainnet exchange rate can't be read: 5.0%, its native APY in docs/rates.md (the mainnet
+ * feed's 30-day growth to 2026-10-12, matching Maple's API and the Ethereum vault).
+ */
+export const DEFAULT_SYRUP_APY = 0.05;
 
-/** Matches SkateOracleSwapper's staleAfter: a round older than this is reported as `stale`. */
+export const FEED_KEYS = Object.keys(FEED_HOURS) as FeedKey[];
+
+/** Matches the SDK's FEED_STALE_AFTER_S: a round older than this is reported as `stale` ("market closed"). */
 export const STALE_AFTER_S = 30 * 60;
 
 /** Default re-stamp interval while a market is open (must stay well under STALE_AFTER_S). */
@@ -27,6 +46,13 @@ export const DEFAULT_REFRESH_S = 5 * 60;
 
 export function feedMarketOpen(key: FeedKey, nowMs: number): boolean {
   return FEED_HOURS[key] === '24/7' || isUsEquity24x5Open(nowMs);
+}
+
+/** SYRUP_APY as a decimal APY, falling back to DEFAULT_SYRUP_APY when unset or outside [0, 1). */
+export function syrupApy(env: Env): number {
+  const s = env.SYRUP_APY?.trim();
+  const n = s ? Number(s) : NaN;
+  return Number.isFinite(n) && n >= 0 && n < 1 ? n : DEFAULT_SYRUP_APY;
 }
 
 /** KEEPER_REFRESH_SECONDS, falling back to 5 min when unset or invalid. */
@@ -45,16 +71,20 @@ export const FEED_ABI = parseAbi([
   'error FutureTimestamp()',
 ]);
 
+/** Testnet SkateMarketMaker (contracts/src/mocks/SkateMarketMaker.sol): pools off the oracle, and the fix. */
+export const MARKET_MAKER_ABI = parseAbi(['function misaligned() view returns (uint256[])', 'function alignAll()']);
+
+/** MARKET_MAKER as an address, or null when unset/empty/invalid. */
+export function marketMaker(env: Env): Address | null {
+  const s = env.MARKET_MAKER?.trim();
+  return s && isAddress(s) ? (s as Address) : null;
+}
+
 /** Testnet mock feed address per key, or null when the var is unset/empty/invalid. */
 export function testnetFeeds(env: Env): Record<FeedKey, Address | null> {
   const pick = (v: string | undefined): Address | null => {
     const s = v?.trim();
     return s && isAddress(s) ? (s as Address) : null;
   };
-  return {
-    NVDA: pick(env.FEED_NVDA),
-    MSTR: pick(env.FEED_MSTR),
-    CBBTC: pick(env.FEED_CBBTC),
-    USDG: pick(env.FEED_USDG),
-  };
+  return Object.fromEntries(FEED_KEYS.map((k) => [k, pick(env[`FEED_${k}`])])) as Record<FeedKey, Address | null>;
 }

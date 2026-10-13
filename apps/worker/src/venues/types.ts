@@ -1,3 +1,4 @@
+import type { WaitUntil } from '../cache';
 import type { Venue } from '../types';
 import type { FundingPoint } from '../funding/math';
 
@@ -27,9 +28,10 @@ export interface VenueAdapter {
   venue: Venue;
   defaultIntervalHours: number;
   marketUrl(market: VenueMarket): string;
-  fetchCurrent(market: VenueMarket): Promise<CurrentFunding>;
+  /** `ctx` is the current request's context; pass it to `cached` so in-flight dedupe stays within this request. */
+  fetchCurrent(market: VenueMarket, ctx?: WaitUntil): Promise<CurrentFunding>;
   /** All settlements in [startMs, endMs], following the venue's pagination. */
-  fetchHistory(market: VenueMarket, startMs: number, endMs: number): Promise<FundingHistory>;
+  fetchHistory(market: VenueMarket, startMs: number, endMs: number, ctx?: WaitUntil): Promise<FundingHistory>;
 }
 
 /** Upper bound on pages per history fetch, so a misbehaving API can't loop us forever. */

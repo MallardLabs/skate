@@ -32,7 +32,8 @@ export function testnetClient(env: Env): PublicClient {
 
 export interface FeedSnapshot {
   key: FeedKey;
-  mainnetAddress: Address;
+  /** Null when there is no mainnet feed to mirror (see MAINNET_FEEDS). */
+  mainnetAddress: Address | null;
   testnetAddress: Address | null;
   mainnet: RoundData | null;
   testnet: RoundData | null;
@@ -49,21 +50,25 @@ export interface FeedsSnapshot {
 export async function readFeeds(env: Env): Promise<FeedsSnapshot> {
   const testAddrs = testnetFeeds(env);
   const testKeys = FEED_KEYS.filter((k) => testAddrs[k]);
+  const mainKeys = FEED_KEYS.filter((k) => MAINNET_FEEDS[k]);
 
   const [mainRes, testRes, blockRes] = await Promise.allSettled([
-    readRounds(mainnetClient(env), FEED_KEYS.map((k) => MAINNET_FEEDS[k])),
+    readRounds(mainnetClient(env), mainKeys.map((k) => MAINNET_FEEDS[k]!)),
     testKeys.length ? readRounds(testnetClient(env), testKeys.map((k) => testAddrs[k]!)) : Promise.resolve([]),
     testKeys.length ? testnetClient(env).getBlock({ blockTag: 'latest' }) : Promise.resolve(null),
   ]);
 
-  const feeds = FEED_KEYS.map((key, i): FeedSnapshot => {
+  const feeds = FEED_KEYS.map((key): FeedSnapshot => {
     const errors: string[] = [];
     let mainnet: RoundData | null = null;
-    if (mainRes.status === 'fulfilled') {
-      const r = mainRes.value[i]!;
-      if (r instanceof Error) errors.push(`mainnet: ${r.message}`);
-      else mainnet = r;
-    } else errors.push(`mainnet: ${errorMessage(mainRes.reason)}`);
+    const mi = mainKeys.indexOf(key);
+    if (mi >= 0) {
+      if (mainRes.status === 'fulfilled') {
+        const r = mainRes.value[mi]!;
+        if (r instanceof Error) errors.push(`mainnet: ${r.message}`);
+        else mainnet = r;
+      } else errors.push(`mainnet: ${errorMessage(mainRes.reason)}`);
+    }
 
     let testnet: RoundData | null = null;
     const ti = testKeys.indexOf(key);
@@ -77,7 +82,7 @@ export async function readFeeds(env: Env): Promise<FeedsSnapshot> {
 
     return {
       key,
-      mainnetAddress: MAINNET_FEEDS[key],
+      mainnetAddress: MAINNET_FEEDS[key] ?? null,
       testnetAddress: testAddrs[key],
       mainnet,
       testnet,

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { parseAssets } from '../src/assets';
-import { clearMemoryCache } from '../src/cache';
+import { MARKETS, parseAssets, SUPPORTED_ASSETS } from '../src/assets';
+import { cached, clearMemoryCache, type WaitUntil } from '../src/cache';
 import { historyAprs, venueFunding } from '../src/funding';
 import { HOUR_MS } from '../src/funding/math';
 import type { VenueAdapter } from '../src/venues/types';
@@ -97,5 +97,101 @@ describe('parseAssets', () => {
 
   it('uppercases, dedupes and reports unknown assets', () => {
     expect(parseAssets('nvda, SPY,NVDA,doge')).toEqual({ assets: ['NVDA', 'SPY'], unknown: ['DOGE'] });
+  });
+
+  it("covers every Skate market's funding asset", () => {
+    // cbBTC compares against BTC perps. syrupUSDG has no perp to compare with.
+    expect(parseAssets('btc,nvda,mstr').unknown).toEqual([]);
+    expect(SUPPORTED_ASSETS).toEqual(Object.keys(MARKETS));
+  });
+});
+
+describe('cached', () => {
+  const requestCtx = (): WaitUntil => ({ waitUntil: () => {} });
+
+  it("never makes a request wait on another request's in-flight load", async () => {
+    // Request A starts a load that never settles: in Workers, that is what happens when A is canceled mid-fetch.
+    const a = requestCtx();
+    void cached('bulk:test', 60, () => new Promise<number>(() => {}), { ctx: a });
+    // Request B must load for itself instead of hanging on A's promise.
+    let calls = 0;
+    const b = requestCtx();
+    const value = await cached('bulk:test', 60, async () => ++calls, { ctx: b });
+    expect(value).toBe(1);
+    expect(calls).toBe(1);
+  });
+
+  it('dedupes concurrent loads within one request', async () => {
+    let calls = 0;
+    const load = async () => {
+      calls++;
+      await new Promise((r) => setTimeout(r, 5));
+      return 'x';
+    };
+    const ctx = requestCtx();
+    expect(await Promise.all([cached('k', 60, load, { ctx }), cached('k', 60, load, { ctx })])).toEqual(['x', 'x']);
+    expect(calls).toBe(1);
+  });
+
+  it('shares settled values across requests until they expire', async () => {
+    let calls = 0;
+    const load = async () => ++calls;
+    expect(await cached('k', 60, load, { ctx: requestCtx() })).toBe(1);
+    expect(await cached('k', 60, load, { ctx: requestCtx() })).toBe(1);
+    expect(await cached('fresh', 0, load, { ctx: requestCtx() })).toBe(2);
+    expect(await cached('fresh', 0, load, { ctx: requestCtx() })).toBe(3);
+  });
+
+  it('does not keep failures', async () => {
+    let calls = 0;
+    const load = async () => {
+      if (calls++ === 0) throw new Error('flaky');
+      return 'ok';
+    };
+    await expect(cached('k', 60, load, { ctx: requestCtx() })).rejects.toThrow('flaky');
+    expect(await cached('k', 60, load, { ctx: requestCtx() })).toBe('ok');
+  });
+});
+
+describe('cached: stale-while-revalidate', () => {
+  const ctxWith = () => {
+    const tasks: Promise<unknown>[] = [];
+    return { ctx: { waitUntil: (p: Promise<unknown>) => void tasks.push(p) }, settle: () => Promise.all(tasks) };
+  };
+
+  it('answers with the expired value at once and refreshes in the background', async () => {
+    clearMemoryCache();
+    let calls = 0;
+    const load = async () => ++calls;
+    const first = ctxWith();
+    expect(await cached('swr', 0, load, { ctx: first.ctx, staleSeconds: 60 })).toBe(1);
+    const second = ctxWith();
+    expect(await cached('swr', 0, load, { ctx: second.ctx, staleSeconds: 60 })).toBe(1); // stale, served at once
+    await second.settle();
+    const third = ctxWith();
+    expect(await cached('swr', 0, load, { ctx: third.ctx, staleSeconds: 60 })).toBe(2); // the refreshed value
+  });
+
+  it('keeps serving the stale value when the refresh fails', async () => {
+    clearMemoryCache();
+    let fail = false;
+    const load = async () => {
+      if (fail) throw new Error('down');
+      return 'ok';
+    };
+    expect(await cached('swr-fail', 0, load, { ctx: ctxWith().ctx, staleSeconds: 60 })).toBe('ok');
+    fail = true;
+    const c = ctxWith();
+    expect(await cached('swr-fail', 0, load, { ctx: c.ctx, staleSeconds: 60 })).toBe('ok');
+    await c.settle();
+    expect(await cached('swr-fail', 0, load, { ctx: ctxWith().ctx, staleSeconds: 60 })).toBe('ok');
+  });
+
+  it('loads normally past the stale window', async () => {
+    clearMemoryCache();
+    let calls = 0;
+    const load = async () => ++calls;
+    expect(await cached('swr-old', 0, load, { ctx: ctxWith().ctx })).toBe(1);
+    expect(await cached('swr-old', 0, load, { ctx: ctxWith().ctx })).toBe(2); // no staleSeconds: blocking load
   });
 });

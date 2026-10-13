@@ -1,16 +1,25 @@
+import { ALERTS_CRON } from './alerts/config';
+import { alertsConfigResponse, linkTelegram, telegramWebhook } from './alerts/routes';
+import { runAlerts } from './alerts/run';
 import { parseAssets, SUPPORTED_ASSETS } from './assets';
 import type { Env } from './env';
 import { getFunding } from './funding';
 import { CORS_HEADERS, errorMessage, json } from './http';
 import { runKeeper } from './keeper/run';
 import { keeperStatus } from './keeper/status';
+import { runRates } from './rates/run';
+import { getYields } from './yields';
+
+/** Routes that take a POST body. Everything else is GET/HEAD only. */
+const POST_ROUTES = new Set(['/v1/alerts/telegram/link', '/v1/alerts/telegram/webhook']);
 
 export default {
   async fetch(request, env, ctx): Promise<Response> {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
-    if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'Method not allowed' }, { status: 405 });
-
     const url = new URL(request.url);
+    const allowed = POST_ROUTES.has(url.pathname) ? ['POST'] : ['GET', 'HEAD'];
+    if (!allowed.includes(request.method)) return json({ error: 'Method not allowed' }, { status: 405 });
+
     try {
       switch (url.pathname) {
         case '/':
@@ -25,8 +34,20 @@ export default {
           return json(await getFunding(assets, ctx), { maxAge: 60 });
         }
 
+        case '/v1/yields':
+          return json(await getYields(env, ctx), { maxAge: 300 });
+
         case '/v1/keeper/status':
           return json(await keeperStatus(env, ctx), { maxAge: 15 });
+
+        case '/v1/alerts/config':
+          return json(alertsConfigResponse(env), { maxAge: 60 });
+
+        case '/v1/alerts/telegram/link':
+          return await linkTelegram(request, env);
+
+        case '/v1/alerts/telegram/webhook':
+          return await telegramWebhook(request, env);
 
         default:
           return json({ error: 'Not found' }, { status: 404 });
@@ -37,11 +58,27 @@ export default {
     }
   },
 
-  async scheduled(_controller, env, ctx): Promise<void> {
+  async scheduled(controller, env, ctx): Promise<void> {
+    // Each cron trigger is its own invocation, so the alerts can't hold up or break a keeper run.
+    if (controller.cron === ALERTS_CRON) {
+      ctx.waitUntil(
+        runAlerts(env, controller.scheduledTime).catch((err) => {
+          console.error('[alerts] run crashed:', err);
+        }),
+      );
+      return;
+    }
+    // The rate keeper shares the keeper's key, so it runs once the price keeper's transactions have landed (no nonce
+    // races), and in its own catch: nothing it does can stop or fail a price update.
     ctx.waitUntil(
-      runKeeper(env).catch((err) => {
-        console.error('[keeper] run crashed:', err);
-      }),
+      (async () => {
+        await runKeeper(env).catch((err) => {
+          console.error('[keeper] run crashed:', err);
+        });
+        await runRates(env).catch((err) => {
+          console.error('[rates] run crashed:', err);
+        });
+      })(),
     );
   },
 } satisfies ExportedHandler<Env>;

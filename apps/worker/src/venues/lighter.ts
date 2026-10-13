@@ -59,10 +59,10 @@ export const lighter: VenueAdapter = {
   defaultIntervalHours: 1,
   marketUrl: ({ symbol }) => `https://app.lighter.xyz/trade/${symbol}`,
 
-  async fetchCurrent({ id }) {
+  async fetchCurrent({ id }, ctx) {
     const mid = marketId(id);
     const [rates, details] = await Promise.all([
-      cached('bulk:lighter:funding-rates', 60, () => fetchJson<LighterFundingRates>(`${BASE}/funding-rates`), { edge: false }),
+      cached('bulk:lighter:funding-rates', 60, () => fetchJson<LighterFundingRates>(`${BASE}/funding-rates`), { edge: false, ctx }),
       // Mark price is a nice-to-have; don't fail the venue over it.
       fetchJson<LighterOrderBookDetails>(`${BASE}/orderBookDetails?market_id=${mid}`).catch(() => null),
     ]);

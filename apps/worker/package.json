@@ -10,6 +10,7 @@
     "build": "wrangler deploy --dry-run --outdir dist"
   },
   "dependencies": {
+    "@skate/sdk": "workspace:*",
     "viem": "^2.38.0"
   },
   "devDependencies": {

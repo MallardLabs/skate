@@ -1,0 +1,67 @@
+import type { Env } from '../env';
+import type { AlertThreshold } from '../types';
+
+/** The alerts' cron trigger. Must match the second entry of `triggers.crons` in wrangler.jsonc character for character. */
+export const ALERTS_CRON = '*/5 * * * *';
+
+/** Health factors a subscriber can pick. They apply to longs; a yield loop uses the matching YIELD_THRESHOLDS level. */
+export const THRESHOLDS: readonly AlertThreshold[] = [1.25, 1.15, 1.05];
+
+/**
+ * The same three levels for yield loops (Earn), matched by position. A loop's collateral is priced at its issuer's
+ * exchange rate, so its health only drifts with interest or a write-down of that rate, never with a pool: it sits
+ * close to 1.00 by design (1.14 at 5×), and longs' levels would alert from the moment it opens.
+ */
+export const YIELD_THRESHOLDS: readonly number[] = [1.04, 1.02, 1.01];
+
+/** Earn's yield markets, by symbol (the web's MARKET_META kind "yield"). */
+export const YIELD_MARKETS: ReadonlySet<string> = new Set(['syrupUSDG']);
+
+export const isYieldMarket = (symbol: string) => YIELD_MARKETS.has(symbol);
+
+/** The yield level matching a long's level (1.15 → 1.02); the level itself if it isn't one of THRESHOLDS. */
+export function yieldThreshold(level: number): number {
+  const i = (THRESHOLDS as readonly number[]).indexOf(level);
+  return i >= 0 ? YIELD_THRESHOLDS[i]! : level;
+}
+
+/** A subscriber's level as it applies to one market: a yield loop gets the matching yield level. */
+export const thresholdFor = (level: number, symbol: string): number => (isYieldMarket(symbol) ? yieldThreshold(level) : level);
+
+/** Positions are watched on Robinhood Chain testnet, where Skate's markets live. */
+export const ALERTS_CHAIN_ID = 46630;
+
+export const PORTFOLIO_URL = 'https://skate.mallard.workers.dev/portfolio';
+
+/** One-time link tokens expire after 15 minutes. */
+export const LINK_TTL_S = 15 * 60;
+
+/** Per IP, at most this many link requests per window. */
+export const LINK_RATE_LIMIT = 10;
+export const LINK_RATE_WINDOW_S = 10 * 60;
+
+/** While a position stays below its threshold, remind the subscriber this often. */
+export const REMIND_AFTER_MS = 4 * 60 * 60 * 1000;
+
+/** A position re-arms once its health is this far back above the threshold, so jitter around it can't spam. */
+export const RECOVERY_MARGIN = 0.02;
+
+export interface AlertsConfig {
+  kv: KVNamespace;
+  botToken: string;
+  botUsername: string;
+  webhookSecret: string;
+}
+
+/** Alerts are on only with the ALERTS binding, both Telegram secrets and the bot's username; null otherwise. */
+export function alertsConfig(env: Env): AlertsConfig | null {
+  const botToken = env.TELEGRAM_BOT_TOKEN?.trim();
+  const webhookSecret = env.TELEGRAM_WEBHOOK_SECRET?.trim();
+  const botUsername = env.TELEGRAM_BOT_USERNAME?.trim().replace(/^@/, '');
+  if (!env.ALERTS || !botToken || !webhookSecret || !botUsername) return null;
+  return { kv: env.ALERTS, botToken, botUsername, webhookSecret };
+}
+
+export function isThreshold(x: unknown): x is AlertThreshold {
+  return typeof x === 'number' && (THRESHOLDS as readonly number[]).includes(x);
+}

@@ -57,8 +57,8 @@ export const arcus: VenueAdapter = {
   defaultIntervalHours: 1,
   marketUrl: ({ symbol }) => `https://app.arcus.xyz/trade/${symbol}`,
 
-  async fetchCurrent({ symbol }) {
-    const raw = await cached('bulk:arcus:markets', 60, () => fetchJson<ArcusMarkets>(`${BASE}/markets`), { edge: false });
+  async fetchCurrent({ symbol }, ctx) {
+    const raw = await cached('bulk:arcus:markets', 60, () => fetchJson<ArcusMarkets>(`${BASE}/markets`), { edge: false, ctx });
     return normalizeArcusCurrent(raw, symbol);
   },
 
