@@ -1,13 +1,14 @@
 import "@rainbow-me/rainbowkit/styles.css";
 import "./styles.css";
 
-import { darkTheme, lightTheme, RainbowKitProvider } from "@rainbow-me/rainbowkit";
+import { darkTheme, RainbowKitProvider } from "@rainbow-me/rainbowkit";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRouter, RouterProvider } from "@tanstack/react-router";
+import { domMax, LazyMotion, MotionConfig } from "motion/react";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { WagmiProvider } from "wagmi";
-import { useTheme } from "./lib/theme";
+import "./lib/theme"; // follows the OS from the start, not just once the menu has been opened
 import { wagmiConfig } from "./lib/wagmi";
 import { routeTree } from "./routeTree.gen";
 
@@ -30,63 +31,38 @@ declare module "@tanstack/react-router" {
   }
 }
 
-type Theme = ReturnType<typeof lightTheme>;
-
-const fontStack = '"Archivo Variable", ui-sans-serif, system-ui, sans-serif';
-
-function rk(base: Theme, c: { accent: string; onAccent: string; modal: string; ink: string; ink2: string; line: string; sunk: string }): Theme {
-  return {
-    ...base,
-    colors: {
-      ...base.colors,
-      accentColor: c.accent,
-      accentColorForeground: c.onAccent,
-      connectButtonBackground: c.modal,
-      connectButtonInnerBackground: c.sunk,
-      connectButtonText: c.ink,
-      modalBackground: c.modal,
-      modalBorder: c.line,
-      modalText: c.ink,
-      modalTextSecondary: c.ink2,
-      profileForeground: c.modal,
-      actionButtonSecondaryBackground: c.sunk,
-      generalBorder: c.line,
-      menuItemBackground: c.sunk,
-    },
-    fonts: { body: fontStack },
-    radii: { ...base.radii, connectButton: "10px", actionButton: "10px", modal: "18px", menuButton: "10px" },
-    shadows: { ...base.shadows, connectButton: "0 0 0 1px " + c.line },
-  };
-}
-
-const themes = {
-  light: rk(lightTheme(), {
-    accent: "#1e40d8",
-    onAccent: "#ffffff",
-    modal: "#fbfdfe",
-    ink: "#0c2236",
-    ink2: "#405a6f",
-    line: "#cbd8e1",
-    sunk: "#e1eaf0",
-  }),
-  dark: rk(darkTheme(), {
-    accent: "#7d95ff",
-    onAccent: "#07122a",
-    modal: "#0e1e2d",
-    ink: "#e4eef5",
-    ink2: "#a5bac9",
-    line: "#1f3649",
-    sunk: "#13283a",
-  }),
+/** RainbowKit in the app's black and white. */
+const base = darkTheme({ accentColor: "#ffffff", accentColorForeground: "#000000", borderRadius: "large", overlayBlur: "small" });
+const rainbowTheme: typeof base = {
+  ...base,
+  colors: {
+    ...base.colors,
+    modalBackground: "#0b0b0d",
+    modalBorder: "rgba(255,255,255,0.08)",
+    modalText: "#ffffff",
+    modalTextSecondary: "#a1a1a8",
+    modalBackdrop: "rgba(0,0,0,0.7)",
+    actionButtonSecondaryBackground: "#151518",
+    generalBorder: "rgba(255,255,255,0.08)",
+    menuItemBackground: "#151518",
+    profileForeground: "#0b0b0d",
+    connectButtonBackground: "#151518",
+    connectButtonInnerBackground: "#232327",
+    connectButtonText: "#ffffff",
+  },
+  fonts: { body: '"Geist Variable", ui-sans-serif, system-ui, sans-serif' },
 };
 
 function App() {
-  const theme = useTheme();
   return (
     <WagmiProvider config={wagmiConfig}>
       <QueryClientProvider client={queryClient}>
-        <RainbowKitProvider theme={themes[theme]} modalSize="compact" appInfo={{ appName: "Skate" }}>
-          <RouterProvider router={router} />
+        <RainbowKitProvider theme={rainbowTheme} modalSize="compact" appInfo={{ appName: "skate9" }}>
+          <LazyMotion features={domMax} strict>
+            <MotionConfig reducedMotion="user" transition={{ type: "spring", stiffness: 420, damping: 38 }}>
+              <RouterProvider router={router} />
+            </MotionConfig>
+          </LazyMotion>
         </RainbowKitProvider>
       </QueryClientProvider>
     </WagmiProvider>

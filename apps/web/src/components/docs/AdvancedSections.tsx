@@ -1,0 +1,750 @@
+import {
+  FEED_STALE_AFTER_S,
+  leverageLimits,
+  oracleAmountOut,
+  worstCaseEquityLossBps,
+  type MarketSnapshot,
+  type SkateDeployment,
+  type SkateMarket,
+} from "@skate/sdk";
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { Check, ChevronRight, Copy, Info, Landmark, Layers, Repeat, ShieldCheck, TriangleAlert, type LucideIcon } from "lucide-react";
+import { m } from "motion/react";
+import { useState, type ReactNode } from "react";
+import type { Address } from "viem";
+import { cn } from "../../lib/cn";
+import { FUNDING_API_URL, FUNDING_FIXTURE } from "../../lib/env";
+import { fmtLev, fmtPct, fmtPrice, shortAddr } from "../../lib/format";
+import { isUsEquityOpen, useNow } from "../../lib/hours";
+import { marketMeta, MAX_EQUITY_LOSS_BPS, priceDigits, skateKeys, sortMarkets, useNetwork, useQuoter } from "../../lib/skate";
+import { useNativeYield } from "../../lib/yields";
+import { AnimatedNumber, AssetMark } from "../ui";
+
+/* ---------- Reference data (mirrors the worker and contracts; see the comments for where each comes from) ---------- */
+
+const MAINNET_EXPLORER = "https://robinhoodchain.blockscout.com";
+
+/** Robinhood Chain mainnet Chainlink feeds the price keeper copies onto the testnet feeds (apps/worker/src/keeper/config.ts). */
+const MAINNET_FEEDS: Record<string, { name: string; address: Address }> = {
+  cbBTC: { name: "CBBTC / USD", address: "0x0009cD492adf8167f9eEBf1293556A673530a21a" },
+  NVDA: { name: "RHNVDA / USD", address: "0x379EC4f7C378F34a1B47E4F3cbeBCbAC3E8E9F15" },
+  MSTR: { name: "Robinhood MSTR / USD", address: "0x396118bdFB181e6240E74D243F266B061c0edc3D" },
+  syrupUSDG: { name: "syrupUSDG / USDG Exchange Rate", address: "0x3bEdEA9CE3ead0Db4EA60dC497568DEdDe85dBa3" },
+};
+const MAINNET_USDG_FEED: Address = "0x61B7e5650328764B076A108EFF5fa7282a1B9aD2";
+
+/** Addresses the SDK deployment doesn't carry (contracts/deployments/46630.json). */
+const EXTRA: Record<number, { oracleFactory: Address; keeper: Address }> = {
+  46630: { oracleFactory: "0x2525DF9fc932580F348Bd5E279a207bF3a5AFcD3", keeper: "0xed2F6344889DcFeCd9E56cA536035C300c8F00eb" },
+};
+
+/** The worker's RATE_TARGETS (apps/worker/wrangler.jsonc), shown when the worker can't be reached. */
+const RATE_TARGETS: Record<string, number> = { cbBTC: 0.049, NVDA: 0.063, MSTR: 0.075, syrupUSDG: 0.042 };
+
+/** USDG on each side of the market maker's full-range position (contracts/script/SkateSystem.sol). */
+const POOL_DEPTH_USD: Record<string, number> = { cbBTC: 10e6, NVDA: 10e6, MSTR: 5e6, syrupUSDG: 350e6 };
+
+/** The mainnet pool each testnet pool copies (docs/robinhood-chain.md, "Mainnet DEX depth"). */
+const POOL_MAINNET: Record<string, string> = {
+  cbBTC: "Mainnet's deepest is v3, 0.05%",
+  NVDA: "Mainnet's deepest is v3, 0.05%",
+  MSTR: "Mainnet's v4 pools beat its 1% v3 pool",
+  syrupUSDG: "Same as mainnet's v4 pool",
+};
+
+const MORPHO_RH = (id: string) => `https://app.morpho.org/robinhood-chain/market/${id}`;
+const SRC = {
+  morphoBase: "https://app.morpho.org/base/market/0x9103c3b4e834476c9a62ea009ba2c884ee42e94e6e314a26f04d312434191836",
+  aaveUsdc: "https://app.aave.com/reserve-overview/?underlyingAsset=0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48&marketName=proxy_aave_v3",
+  morphoRhNvda: MORPHO_RH("0x8b16891f032a93b771347c9cb470a780e6699dd701553d3402aa3cdba6189c3e"),
+  morphoRhSyrup: MORPHO_RH("0x919a9b6b94dae7c86620eaf7a08e597aae8a4c3a9e9c7671771fbaf62b6b61c7"),
+  kamino: "https://app.kamino.finance/",
+  jupiter: "https://jup.ag/lend/borrow",
+  maple: "https://maple.finance/",
+  syrupFeed: `${MAINNET_EXPLORER}/address/${MAINNET_FEEDS.syrupUSDG!.address}`,
+  uniswapDeployments: "https://docs.uniswap.org/contracts/v4/deployments",
+  morphoIrm: "https://docs.morpho.org/learn/concepts/irm/",
+};
+
+type Source = { label: string; href: string } | { label: string; internal: "mstr" };
+
+/** Why each target, from docs/rates.md (mainnet data read 2026-10-12). */
+const WHY: Record<string, { confidence: string; body: string; sources: Source[] }> = {
+  cbBTC: {
+    confidence: "Medium-high",
+    body: "No cbBTC market on Robinhood has borrowers yet. So we size-weight the 30-day borrow APY of 15 Morpho BTC markets on Ethereum, Base and Arbitrum ($2.1B borrowed): 4.87%. Aave v3 USDC agrees at 4.91%.",
+    sources: [
+      { label: "Morpho cbBTC/USDC", href: SRC.morphoBase },
+      { label: "Aave v3 USDC", href: SRC.aaveUsdc },
+    ],
+  },
+  NVDA: {
+    confidence: "Medium-low",
+    body: "Every stock-collateral market with real borrows, weighted by size: Robinhood Morpho ($1.7M at 9.2%), Kamino xStocks ($5.1M at 5.6%) and Jupiter ($4.4M at 5.4–6.2%). Result: 6.28%.",
+    sources: [
+      { label: "Morpho NVDA/USDG", href: SRC.morphoRhNvda },
+      { label: "Kamino", href: SRC.kamino },
+      { label: "Jupiter Lend", href: SRC.jupiter },
+    ],
+  },
+  MSTR: {
+    confidence: "Low",
+    body: "Nobody borrows against MSTR yet. We take NVDA's 6.3% and add MSTR's extra perp funding: 11.1% against NVDA's 9.8% over 30 days, across five venues. An estimate.",
+    sources: [{ label: "Live MSTR funding", internal: "mstr" }],
+  },
+  syrupUSDG: {
+    confidence: "High",
+    body: "The same market runs on Robinhood mainnet: $118M borrowed at 4.22% over 30 days, at 90% utilization.",
+    sources: [{ label: "Morpho syrupUSDG/USDG", href: SRC.morphoRhSyrup }],
+  },
+};
+
+/* ---------- Shared bits ---------- */
+
+const rise = {
+  initial: { opacity: 0, y: 10 },
+  whileInView: { opacity: 1, y: 0 },
+  viewport: { once: true, margin: "-40px" },
+  transition: { duration: 0.35, ease: [0.22, 1, 0.36, 1] },
+} as const;
+
+const linkClass = "underline decoration-line-strong underline-offset-2 transition-colors hover:text-ink hover:decoration-ink";
+
+function Ext({ href, children, className }: { href: string; children: ReactNode; className?: string }) {
+  return (
+    <a href={href} target="_blank" rel="noreferrer noopener" className={cn(linkClass, className)}>
+      {children}
+      <span className="sr-only"> (opens in a new tab)</span>
+    </a>
+  );
+}
+
+function CopyButton({ value, label }: { value: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      aria-label={copied ? "Copied" : `Copy ${label}`}
+      onClick={() => {
+        void navigator.clipboard?.writeText(value);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      }}
+      className="-m-1 shrink-0 rounded-md p-1 text-ink-3 transition-colors hover:text-ink"
+    >
+      {copied ? <Check width={14} height={14} aria-hidden className="text-up" /> : <Copy width={14} height={14} aria-hidden />}
+    </button>
+  );
+}
+
+/** A short address that links to the explorer, with a copy button. */
+function Addr({ address, explorer, base, label }: { address: string; explorer: string | null; base?: string; label: string }) {
+  const href = base ?? explorer;
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      {href ? (
+        <Ext href={`${href}/address/${address}`} className="num">
+          {shortAddr(address)}
+        </Ext>
+      ) : (
+        <span className="num">{shortAddr(address)}</span>
+      )}
+      <CopyButton value={address} label={label} />
+    </span>
+  );
+}
+
+function Field({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
+  return (
+    <div className={cn("min-w-0", className)}>
+      <dt className="text-xs font-medium text-ink-3">{label}</dt>
+      <dd className="mt-1 min-w-0 text-[13px] font-medium text-ink-2">{children}</dd>
+    </div>
+  );
+}
+
+const pct1 = (x: number) => `${(x * 100).toFixed(1)}%`;
+const pct2 = (x: number) => fmtPct(x, 2);
+const usdCompact = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 0 });
+
+/* ---------- Markets ---------- */
+
+export function MarketCards({
+  deployment,
+  snaps,
+  explorer,
+}: {
+  deployment: SkateDeployment | undefined;
+  snaps: Record<string, MarketSnapshot> | undefined;
+  explorer: string | null;
+}) {
+  const now = useNow(60_000);
+  if (!deployment) return <p className="text-sm text-ink-3">No markets on this network.</p>;
+  return (
+    <ul className="flex flex-col gap-3">
+      {sortMarkets(deployment.markets).map((mk, i) => (
+        <m.li key={mk.symbol} {...rise} transition={{ ...rise.transition, delay: i * 0.04 }}>
+          <MarketCard market={mk} snap={snaps?.[mk.symbol]} explorer={explorer} stockOpen={isUsEquityOpen(now)} />
+        </m.li>
+      ))}
+    </ul>
+  );
+}
+
+function MarketCard({
+  market,
+  snap,
+  explorer,
+  stockOpen,
+}: {
+  market: SkateMarket;
+  snap: MarketSnapshot | undefined;
+  explorer: string | null;
+  stockOpen: boolean;
+}) {
+  const meta = marketMeta(market.symbol);
+  const lltv = Number(market.params.lltv) / 1e18;
+  const lim = leverageLimits(market.params.lltv);
+  const feed = MAINNET_FEEDS[market.symbol];
+  const yieldMarket = meta.kind === "yield";
+  const stock = meta.kind === "stock";
+  return (
+    <article className="rounded-[20px] border border-line bg-panel p-5">
+      <header className="flex items-center gap-3">
+        <AssetMark symbol={market.symbol} size={36} />
+        <div className="min-w-0 flex-1">
+          <h3 className="text-[15px] font-semibold">{market.symbol}</h3>
+          <p className="truncate text-[13px] text-ink-3">
+            {meta.fullName ?? meta.name}
+            {meta.issuer ? `, from ${meta.issuer}` : ""}
+          </p>
+        </div>
+        <div className="text-right">
+          <AnimatedNumber
+            value={snap && snap.priceUsd > 0 ? snap.priceUsd : null}
+            format={(n) => fmtPrice(n, priceDigits(market.symbol))}
+            className="text-[15px] font-semibold"
+          />
+          <p className="text-xs text-ink-3">{yieldMarket ? "USDG per token" : "Oracle price"}</p>
+        </div>
+      </header>
+
+      <dl className="mt-5 grid grid-cols-2 gap-x-4 gap-y-4 border-t border-line pt-4 sm:grid-cols-4">
+        <Field label="Collateral">
+          {market.symbol} <Addr address={market.collateral.address} explorer={explorer} label={`${market.symbol} address`} />
+        </Field>
+        <Field label="Loan">
+          USDG <Addr address={market.loan.address} explorer={explorer} label="USDG address" />
+        </Field>
+        <Field label="LLTV">
+          <span className="num font-semibold text-ink">{pct1(lltv)}</span>
+        </Field>
+        <Field label="Max leverage">
+          <span className="num font-semibold text-ink">{fmtLev(lim.recommendedMax)}</span>
+          <span className="block text-xs text-ink-3">
+            Morpho allows <span className="num">{fmtLev(lim.max)}</span>
+          </span>
+        </Field>
+        <Field label="Borrow APY">
+          <AnimatedNumber value={snap?.borrowApy ?? null} format={pct2} className="font-semibold text-ink" />
+        </Field>
+        <Field label="Supply APY">
+          <AnimatedNumber value={snap?.supplyApy ?? null} format={pct2} className="font-semibold text-ink" />
+        </Field>
+        <Field label="Utilization">
+          <AnimatedNumber value={snap?.utilization ?? null} format={pct1} className="font-semibold text-ink" />
+        </Field>
+        <Field label="Hours">
+          <span className="font-semibold text-ink">{stock ? "24/5" : "24/7"}</span>
+          {stock && <span className="text-ink-3"> {stockOpen ? "open now" : "closed now"}</span>}
+        </Field>
+        <Field label="Oracle" className="col-span-2 sm:col-span-4">
+          <span className="leading-relaxed text-pretty">
+            Copies Chainlink&rsquo;s mainnet{" "}
+            {feed ? <Ext href={`${MAINNET_EXPLORER}/address/${feed.address}`}>{feed.name}</Ext> : "feed"}
+            {yieldMarket ? (
+              <>: Maple&rsquo;s exchange rate, not a USD price, so pools can&rsquo;t move it. </>
+            ) : (
+              <>
+                {" "}
+                over <Ext href={`${MAINNET_EXPLORER}/address/${MAINNET_USDG_FEED}`}>USDG / USD</Ext>.{" "}
+              </>
+            )}
+            Morpho oracle <Addr address={market.params.oracle} explorer={explorer} label={`${market.symbol} oracle address`} />
+          </span>
+        </Field>
+        <Field label="Morpho market id" className="col-span-2 sm:col-span-4">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="num">{shortAddr(market.id)}</span>
+            <CopyButton value={market.id} label={`${market.symbol} market id`} />
+          </span>
+        </Field>
+      </dl>
+    </article>
+  );
+}
+
+/* ---------- Rates ---------- */
+
+interface RateRow {
+  market: string;
+  borrowApy: number;
+  targetApy: number | null;
+  rateAtTargetApy: number;
+  utilization: number;
+}
+
+/** The worker's rate keeper status (GET /v1/keeper/status → rates). Absent when the worker can't be reached. */
+export function useRateStatus() {
+  return useQuery({
+    queryKey: ["keeper-rates", FUNDING_API_URL],
+    enabled: !FUNDING_FIXTURE,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    retry: 1,
+    queryFn: async ({ signal }) => {
+      const res = await fetch(`${FUNDING_API_URL}/v1/keeper/status`, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+        headers: { accept: "application/json" },
+      });
+      if (!res.ok) throw new Error(`Keeper status returned HTTP ${res.status}`);
+      const body = (await res.json()) as { rates?: { markets?: RateRow[] } };
+      return Object.fromEntries((body.rates?.markets ?? []).map((r) => [r.market, r])) as Record<string, RateRow>;
+    },
+  });
+}
+
+export function RateTable({
+  markets,
+  snaps,
+  rates,
+}: {
+  markets: SkateMarket[];
+  snaps: Record<string, MarketSnapshot> | undefined;
+  rates: Record<string, RateRow> | undefined;
+}) {
+  const cols = "sm:grid sm:grid-cols-[minmax(0,1.3fr)_repeat(4,minmax(0,1fr))] sm:items-center sm:gap-4";
+  return (
+    <m.div {...rise} className="rounded-[20px] border border-line bg-panel px-5 py-1">
+      <div aria-hidden className={cn("hidden border-b border-line py-3 text-xs font-medium text-ink-3", cols)}>
+        <span>Market</span>
+        <span className="text-right">Target</span>
+        <span className="text-right">Borrow APY now</span>
+        <span className="text-right">Utilization</span>
+        <span className="text-right">Rate at target</span>
+      </div>
+      <ul>
+        {markets.map((mk) => {
+          const r = rates?.[mk.symbol];
+          const snap = snaps?.[mk.symbol];
+          const target = r?.targetApy ?? RATE_TARGETS[mk.symbol] ?? null;
+          const cells: [string, ReactNode][] = [
+            ["Target", <span className="num font-semibold text-ink">{target === null ? "—" : pct1(target)}</span>],
+            ["Borrow APY now", <AnimatedNumber value={snap?.borrowApy ?? r?.borrowApy ?? null} format={pct2} className="font-semibold text-ink" />],
+            ["Utilization", <AnimatedNumber value={snap?.utilization ?? r?.utilization ?? null} format={pct1} />],
+            ["Rate at target", <AnimatedNumber value={r?.rateAtTargetApy ?? null} format={pct2} />],
+          ];
+          return (
+            <li key={mk.symbol} className={cn("border-b border-line py-3.5 last:border-b-0", cols)}>
+              <span className="flex items-center gap-2.5 text-sm font-semibold">
+                <AssetMark symbol={mk.symbol} size={22} />
+                {mk.symbol}
+              </span>
+              <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2.5 sm:contents">
+                {cells.map(([label, value]) => (
+                  <div key={label} className="min-w-0 sm:text-right">
+                    <dt className="text-xs font-medium text-ink-3 sm:sr-only">{label}</dt>
+                    <dd className="mt-0.5 text-sm text-ink-2 sm:mt-0">{value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </li>
+          );
+        })}
+      </ul>
+    </m.div>
+  );
+}
+
+const KEEPER_BOUNDS = [
+  ["Step", "At most 10% of a market's supply per run."],
+  ["Cap", "Never above 95% utilization. Over it, the keeper repays first."],
+  ["Band", "Holds while the APY is within 0.05 points of target."],
+  ["Own risk", "Its LTV stays under half the LLTV."],
+  ["One at a time", "Skips a run while any keeper transaction is unconfirmed."],
+] as const;
+
+export function KeeperBounds() {
+  return <CheckList items={KEEPER_BOUNDS} />;
+}
+
+export function TargetCards({ markets }: { markets: SkateMarket[] }) {
+  return (
+    <ul className="grid gap-3 sm:grid-cols-2">
+      {markets.map((mk, i) => {
+        const why = WHY[mk.symbol];
+        const target = RATE_TARGETS[mk.symbol];
+        if (!why || target === undefined) return null;
+        return (
+          <m.li
+            key={mk.symbol}
+            {...rise}
+            transition={{ ...rise.transition, delay: (i % 2) * 0.05 }}
+            className="flex flex-col gap-2.5 rounded-tile border border-line bg-panel p-[18px]"
+          >
+            <div className="flex items-baseline justify-between gap-3">
+              <h4 className="text-[15px] font-semibold">{mk.symbol}</h4>
+              <span className="text-xs text-ink-3">Confidence: {why.confidence.toLowerCase()}</span>
+            </div>
+            <span className="display text-[26px] tracking-[-0.03em]">{pct1(target)}</span>
+            <p className="text-[13px] leading-normal text-ink-2 text-pretty">{why.body}</p>
+            <p className="mt-auto flex flex-wrap gap-x-3 gap-y-1 pt-1 text-xs text-ink-3">
+              {why.sources.map((s) =>
+                "href" in s ? (
+                  <Ext key={s.label} href={s.href}>
+                    {s.label}
+                  </Ext>
+                ) : (
+                  <Link key={s.label} to="/" search={{ m: "MSTR" }} className={linkClass}>
+                    {s.label}
+                  </Link>
+                ),
+              )}
+            </p>
+          </m.li>
+        );
+      })}
+    </ul>
+  );
+}
+
+export function YieldAndCaveat() {
+  const y = useNativeYield("syrupUSDG");
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      <m.div {...rise} className="flex flex-col gap-2.5 rounded-tile border border-line bg-panel p-[18px]">
+        <h4 className="text-[15px] font-semibold">syrupUSDG native yield</h4>
+        <AnimatedNumber value={y.apy} format={pct2} className="display text-[26px] tracking-[-0.03em]" />
+        <p className="text-[13px] leading-normal text-ink-2 text-pretty">
+          {y.fallback ? "The 5.0% fallback while the feed can't be read. " : "Live: the 30-day growth of Chainlink's mainnet exchange rate. "}
+          Maple&rsquo;s API and the Ethereum vault agree at 5.0%. Looping pays while borrowing costs less.
+        </p>
+        <p className="mt-auto flex flex-wrap gap-x-3 gap-y-1 pt-1 text-xs text-ink-3">
+          <Ext href={SRC.syrupFeed}>Chainlink feed</Ext>
+          <Ext href={SRC.maple}>Maple</Ext>
+        </p>
+      </m.div>
+      <m.div
+        {...rise}
+        transition={{ ...rise.transition, delay: 0.05 }}
+        className="flex flex-col gap-2.5 rounded-tile border border-down/20 bg-down/5 p-[18px]"
+      >
+        <TriangleAlert width={18} height={18} aria-hidden className="text-down" />
+        <h4 className="text-[15px] font-semibold">Mainnet can spike</h4>
+        <p className="text-[13px] leading-normal text-ink-2 text-pretty">
+          Robinhood&rsquo;s stock markets have few lenders. When utilization hits 100%, the rate compounds daily: NVDA&rsquo;s went from 6% to
+          43% in two weeks. The targets use 30-day averages across venues, so testnet won&rsquo;t show that.
+        </p>
+        <p className="mt-auto pt-1 text-xs text-ink-3">
+          <Ext href={SRC.morphoRhNvda}>Morpho NVDA/USDG</Ext>
+        </p>
+      </m.div>
+    </div>
+  );
+}
+
+/* ---------- Uniswap v4 ---------- */
+
+export function SwapFlow() {
+  const steps: { icon: LucideIcon; title: string; sub: string }[] = [
+    { icon: Landmark, title: "Borrow", sub: "USDG from Morpho" },
+    { icon: Repeat, title: "Swap", sub: "UniversalRouter, V4_SWAP" },
+    { icon: Layers, title: "Supply", sub: "to Morpho as collateral" },
+  ];
+  return (
+    <div className="rounded-[24px] border border-line bg-panel p-4 sm:p-6">
+      <ol className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-2.5">
+        {steps.map((s, i) => (
+          <m.li
+            key={s.title}
+            initial={{ opacity: 0, y: 8 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true, margin: "-40px" }}
+            transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1], delay: i * 0.06 }}
+            className="flex min-w-0 items-center gap-2.5 sm:flex-1"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-3 rounded-2xl bg-raised p-4 sm:flex-col sm:items-start sm:gap-2.5">
+              <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-[10px] bg-chip">
+                <s.icon width={16} height={16} />
+              </span>
+              <span className="flex min-w-0 flex-col gap-0.5 sm:gap-2.5">
+                <span className="text-[15px] font-semibold">
+                  <span className="sr-only">{i + 1}. </span>
+                  {s.title}
+                </span>
+                <span className="truncate text-[13px] font-medium text-ink-3">{s.sub}</span>
+              </span>
+            </div>
+            {i < steps.length - 1 && <ChevronRight width={16} height={16} aria-hidden className="hidden shrink-0 text-ink-3 sm:block" />}
+          </m.li>
+        ))}
+      </ol>
+      <div className="mt-3.5 flex items-center gap-3">
+        <span aria-hidden className="h-px flex-1 bg-line-strong" />
+        <span className="text-xs font-semibold whitespace-nowrap text-ink-2">One Bundler3 transaction</span>
+        <span aria-hidden className="h-px flex-1 bg-line-strong" />
+      </div>
+    </div>
+  );
+}
+
+const IMPACT_USDG = 10_000n * 10n ** 6n;
+
+/** What a $10k USDG buy costs against the oracle in each pool, fee included, from the V4Quoter. */
+function useBuyCost(markets: SkateMarket[], snaps: Record<string, MarketSnapshot> | undefined) {
+  const quoter = useQuoter();
+  const { chainId } = useNetwork();
+  return useQuery({
+    queryKey: [...skateKeys.all(chainId), "docs-buy-cost", markets.map((mk) => mk.symbol).join(",")],
+    enabled: !!quoter && !!snaps,
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    queryFn: async () => {
+      const out = await Promise.all(
+        markets.map(async (mk) => {
+          const snap = snaps![mk.symbol];
+          if (!snap || snap.oraclePrice <= 0n) return [mk.symbol, null] as const;
+          try {
+            const got = await quoter!.quote(mk.pool, mk.loan.address, IMPACT_USDG);
+            const fair = oracleAmountOut(IMPACT_USDG, snap.oraclePrice, "buyCollateral");
+            return [mk.symbol, fair > 0n ? Number(fair - got) / Number(fair) : null] as const;
+          } catch {
+            return [mk.symbol, null] as const;
+          }
+        }),
+      );
+      return Object.fromEntries(out) as Record<string, number | null>;
+    },
+  });
+}
+
+export function PoolTable({ markets, snaps }: { markets: SkateMarket[]; snaps: Record<string, MarketSnapshot> | undefined }) {
+  const cost = useBuyCost(markets, snaps);
+  const cols = "sm:grid sm:grid-cols-[minmax(0,2fr)_repeat(5,minmax(0,1fr))] sm:items-center sm:gap-4";
+  return (
+    <m.div {...rise} className="rounded-[20px] border border-line bg-panel px-5 py-1">
+      <div aria-hidden className={cn("hidden border-b border-line py-3 text-xs font-medium text-ink-3", cols)}>
+        <span>Pool</span>
+        <span className="text-right">Fee</span>
+        <span className="text-right">Tick spacing</span>
+        <span className="text-right">Depth</span>
+        <span className="text-right">$10k buy</span>
+        <span className="text-right">Off oracle</span>
+      </div>
+      <ul>
+        {markets.map((mk) => {
+          const snap = snaps?.[mk.symbol];
+          const dev = snap && Number.isFinite(snap.poolDeviationBps) ? snap.poolDeviationBps / 10_000 : null;
+          const depth = POOL_DEPTH_USD[mk.symbol];
+          const cells: [string, ReactNode][] = [
+            ["Fee", <span className="num font-semibold text-ink">{fmtPct(mk.pool.fee / 1e6, 2)}</span>],
+            ["Tick spacing", <span className="num">{mk.pool.tickSpacing}</span>],
+            ["Depth", <span className="num">{depth ? `${usdCompact.format(depth)} a side` : "—"}</span>],
+            ["$10k buy", <AnimatedNumber value={cost.data?.[mk.symbol] ?? null} format={pct2} />],
+            ["Off oracle", <AnimatedNumber value={dev} format={pct2} />],
+          ];
+          return (
+            <li key={mk.symbol} className={cn("border-b border-line py-3.5 last:border-b-0", cols)}>
+              <span className="flex min-w-0 items-center gap-2.5">
+                <AssetMark symbol={mk.symbol} size={22} />
+                <span className="min-w-0">
+                  <span className="block text-sm font-semibold">{mk.symbol}/USDG</span>
+                  <span className="block text-xs text-ink-3">
+                    {mk.pool.hooks === "0x0000000000000000000000000000000000000000" ? "No hooks. " : "Has a hook. "}
+                    {POOL_MAINNET[mk.symbol] ?? ""}
+                  </span>
+                </span>
+              </span>
+              <dl className="mt-3 grid grid-cols-3 gap-x-4 gap-y-2.5 sm:contents">
+                {cells.map(([label, value]) => (
+                  <div key={label} className="min-w-0 sm:text-right">
+                    <dt className="text-xs font-medium text-ink-3 sm:sr-only">{label}</dt>
+                    <dd className="mt-0.5 text-sm text-ink-2 sm:mt-0">{value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </li>
+          );
+        })}
+      </ul>
+    </m.div>
+  );
+}
+
+export function SwapperCompare() {
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      <m.div {...rise} className="flex flex-col gap-2.5 rounded-[20px] border border-line bg-panel p-5">
+        <span className="text-[13px] font-semibold text-ink-2">Before: oracle swapper</span>
+        <p className="text-[13px] leading-normal text-ink-3 text-pretty">
+          An endlessly deep mock filled every swap at the oracle price, less a flat fee. No price impact, and a quote never failed.
+        </p>
+      </m.div>
+      <m.div
+        {...rise}
+        transition={{ ...rise.transition, delay: 0.05 }}
+        className="flex flex-col gap-2.5 rounded-[20px] border border-line-strong bg-raised p-5"
+      >
+        <span className="text-[13px] font-semibold">Now: Uniswap v4</span>
+        <p className="text-[13px] leading-normal text-ink-2 text-pretty">
+          You pay the pool&rsquo;s own fee and price impact, through mainnet&rsquo;s router and quoter. A quote can fail, as it would on mainnet.
+        </p>
+      </m.div>
+    </div>
+  );
+}
+
+/* ---------- MEV ---------- */
+
+const MEV_GUARDS = [
+  ["Oracle anchor", "Planning refuses a quote more than 1.5% under the oracle. On-chain, the fill can't land more than 1.5% plus your slippage under it."],
+  ["Price floor", "minHopPriceX36 sets the same limit per unit sold."],
+  ["Deadline", "10 minutes. A held-back transaction can't land later."],
+  ["Pool key", "Only the market's own pool: the right tokens and no hooks."],
+  ["Equity cap", `Every increase is capped at ${MAX_EQUITY_LOSS_BPS / 100}% of equity. Exits aren't, so you can always leave.`],
+  [
+    "Lagging feeds",
+    `If a feed falls more than ${FEED_STALE_AFTER_S / 60} minutes behind during market hours, increases wait. Reducing and closing still work.`,
+  ],
+  [
+    "Weekends",
+    "Stock markets keep lending while stocks are closed. Morpho prices on the last close and never checks its age, so skate9 accepts a price as old as that close. The risk is a gap at the open.",
+  ],
+  ["Liquidation", "Pools can't liquidate you. Morpho prices with the oracle."],
+  ["Ordering", "Robinhood Chain's sequencer is first come, first served, with no public mempool."],
+] as const;
+
+function CheckList({ items }: { items: readonly (readonly [string, string])[] }) {
+  return (
+    <m.ul {...rise} className="rounded-[20px] border border-line bg-panel px-5 py-1">
+      {items.map(([k, v]) => (
+        <li key={k} className="flex items-start gap-4 border-b border-line py-3.5 last:border-b-0">
+          <ShieldCheck width={16} height={16} aria-hidden className="mt-0.5 shrink-0 text-up" />
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:gap-4">
+            <span className="shrink-0 text-sm font-semibold sm:w-[140px]">{k}</span>
+            <span className="text-sm leading-normal text-ink-2 text-pretty">{v}</span>
+          </div>
+        </li>
+      ))}
+    </m.ul>
+  );
+}
+
+export function MevGuards() {
+  return <CheckList items={MEV_GUARDS} />;
+}
+
+const LEVERAGES = [2, 3, 5];
+const SLIPPAGES = [10, 30, 100];
+
+/** Worst-case equity loss when a swap of L× equity fills exactly at its on-chain limit, before the 2% cap. */
+export function WorstCaseTable() {
+  return (
+    <m.div {...rise} className="overflow-hidden rounded-[20px] border border-line bg-panel">
+      <table className="w-full text-sm">
+        <caption className="sr-only">Worst-case equity loss by leverage and slippage</caption>
+        <thead>
+          <tr className="border-b border-line text-xs font-medium text-ink-3">
+            <th scope="col" className="px-5 py-3 text-left font-medium">
+              Slippage
+            </th>
+            {LEVERAGES.map((l) => (
+              <th key={l} scope="col" className="px-5 py-3 text-right font-medium">
+                {l}×
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {SLIPPAGES.map((s) => (
+            <tr key={s} className="border-b border-line last:border-b-0">
+              <th scope="row" className="num px-5 py-3 text-left font-semibold">
+                {fmtPct(s / 10_000, 1)}
+                {s === 30 && <span className="font-normal text-ink-3"> default</span>}
+              </th>
+              {LEVERAGES.map((l) => (
+                <td key={l} className="num px-5 py-3 text-right text-ink-2">
+                  {fmtPct(worstCaseEquityLossBps(l, { slippageBps: s }) / 10_000, 1)}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </m.div>
+  );
+}
+
+export function ResidualRisks() {
+  const items: [string, string][] = [
+    ["Reordering", "The sequencer or your RPC provider could still front-run. The limits hold either way."],
+    ["Trusted oracle", "Limits are measured against the oracle, so they're only as good as its price."],
+  ];
+  return (
+    <ul className="grid gap-3 sm:grid-cols-2">
+      {items.map(([k, v], i) => (
+        <m.li
+          key={k}
+          {...rise}
+          transition={{ ...rise.transition, delay: i * 0.05 }}
+          className="flex flex-col gap-2.5 rounded-tile border border-line bg-panel p-[18px]"
+        >
+          <Info width={18} height={18} aria-hidden className="text-ink-2" />
+          <h4 className="text-[15px] font-semibold">{k}</h4>
+          <p className="text-[13px] leading-normal text-ink-2 text-pretty">{v}</p>
+        </m.li>
+      ))}
+    </ul>
+  );
+}
+
+/* ---------- Contracts ---------- */
+
+export function AddressList({ deployment, chainId, explorer }: { deployment: SkateDeployment | undefined; chainId: number; explorer: string | null }) {
+  const d = deployment;
+  if (!d) return <p className="text-sm text-ink-3">No contracts on this network.</p>;
+  const extra = EXTRA[chainId];
+  const rows: [string, string, string | null | undefined][] = [
+    ["Morpho Blue", "Lending markets", d.morpho],
+    ["AdaptiveCurveIrm", "Interest rates", d.irm],
+    ["Oracle factory", "MorphoChainlinkOracleV2Factory", extra?.oracleFactory],
+    ["Bundler3", "Runs each bundle", d.bundler3],
+    ["GeneralAdapter1", "Calls Morpho for the bundle", d.generalAdapter1],
+    ["PoolManager", "Uniswap v4 pools", d.uniswap.poolManager],
+    ["V4Quoter", "Swap quotes", d.uniswap.v4Quoter],
+    ["UniversalRouter", "Swaps, version 2.1.1", d.uniswap.universalRouter],
+    ["Market maker", "Testnet only: seeds and aligns pools", d.marketMaker],
+    ["USDG", "Mock loan token", d.usdg],
+    ["Keeper", "Feeds, rates and pool alignment", extra?.keeper],
+  ];
+  return (
+    <m.ul {...rise} className="rounded-[20px] border border-line bg-panel px-5 py-1">
+      {rows
+        .filter((r): r is [string, string, string] => !!r[2])
+        .map(([name, note, addr]) => (
+          <li key={name} className="flex items-center gap-4 border-b border-line py-3 last:border-b-0">
+            <div className="min-w-0 flex-1 sm:flex sm:items-baseline sm:gap-3">
+              <p className="text-sm font-semibold">{name}</p>
+              <p className="text-[13px] text-ink-3 sm:truncate">{note}</p>
+            </div>
+            <span className="shrink-0 text-[13px] text-ink-2">
+              <Addr address={addr} explorer={explorer} label={`${name} address`} />
+            </span>
+          </li>
+        ))}
+    </m.ul>
+  );
+}
+
+export { SRC };

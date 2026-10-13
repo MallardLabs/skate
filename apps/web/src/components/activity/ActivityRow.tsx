@@ -1,0 +1,180 @@
+import type { ActivityItem, ActivityKind } from "@skate/sdk";
+import {
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  ArrowUpRight,
+  Plus,
+  ShieldCheck,
+  SlidersHorizontal,
+  TriangleAlert,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import { m } from "motion/react";
+import { cn } from "../../lib/cn";
+import { fmtToken, shortAddr } from "../../lib/format";
+import { isYieldMarket } from "../../lib/skate";
+import { explorerTxUrl } from "../../lib/wagmi";
+import { AssetMark } from "../ui";
+
+export type ActivityFilter = "all" | "open" | "adjust" | "close";
+
+const GROUP: Record<ActivityKind, ActivityFilter | null> = {
+  open: "open",
+  increase: "adjust",
+  decrease: "adjust",
+  deposit: "adjust",
+  withdraw: "adjust",
+  borrow: "adjust",
+  repay: "adjust",
+  close: "close",
+  liquidation: "close",
+  authorize: null,
+};
+export const matchesFilter = (i: ActivityItem, f: ActivityFilter) => f === "all" || GROUP[i.kind] === f;
+
+/** What happened, in the row title. `{s}` is the market symbol. */
+const LABELS: Record<ActivityKind, string> = {
+  open: "Opened {s}",
+  increase: "Increased {s}",
+  decrease: "Reduced {s}",
+  close: "Closed {s}",
+  deposit: "Added {s} collateral",
+  withdraw: "Withdrew {s} collateral",
+  borrow: "Borrowed on {s}",
+  repay: "Repaid {s} debt",
+  liquidation: "Liquidated {s}",
+  authorize: "Enabled skate9",
+};
+
+/** Yield markets (Earn) say "loop" where a long just names the market. */
+const LOOP_LABELS: Partial<Record<ActivityKind, string>> = {
+  open: "Opened {s} loop",
+  increase: "Increased {s} loop",
+  decrease: "Reduced {s} loop",
+  close: "Closed {s} loop",
+  liquidation: "Liquidated {s} loop",
+};
+
+const BADGE: Record<ActivityKind, LucideIcon> = {
+  open: Plus,
+  increase: SlidersHorizontal,
+  decrease: SlidersHorizontal,
+  borrow: SlidersHorizontal,
+  repay: SlidersHorizontal,
+  deposit: ArrowDownToLine,
+  withdraw: ArrowUpFromLine,
+  close: X,
+  liquidation: TriangleAlert,
+  authorize: ShieldCheck,
+};
+
+const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+
+const abs = (x: bigint) => (x < 0n ? -x : x);
+const signed = (x: bigint, decimals: number, digits: number) => `${x > 0n ? "+" : x < 0n ? "−" : ""}${fmtToken(abs(x), decimals, digits)}`;
+
+interface Part {
+  text: string;
+  tone?: "down";
+  /** Hidden on phones to keep one line. */
+  wide?: boolean;
+}
+
+/** The amounts line: collateral and debt deltas, liquidation details, and the position afterwards. */
+function amountParts(i: ActivityItem): Part[] {
+  const mk = i.market;
+  if (!mk) return [{ text: i.authorized === false ? "Morpho authorization revoked" : "Morpho authorization" }];
+  const sym = mk.symbol;
+  const dec = mk.collateral.decimals;
+  const parts: Part[] = [];
+  if (i.kind === "liquidation" && i.liquidation) {
+    const l = i.liquidation;
+    parts.push({ text: `−${fmtToken(l.seized, dec, 4)} ${sym} seized`, tone: "down" });
+    parts.push({ text: `${fmtToken(l.repaid, 6, 2)} USDG repaid` });
+    if (l.badDebt > 0n) parts.push({ text: `${fmtToken(l.badDebt, 6, 2)} USDG bad debt`, tone: "down" });
+    parts.push({ text: `by ${shortAddr(l.liquidator)}`, wide: true });
+    return parts;
+  }
+  if (i.collateralDelta !== 0n) parts.push({ text: `${signed(i.collateralDelta, dec, 4)} ${sym}` });
+  if (i.debtDelta !== 0n)
+    parts.push({ text: `${fmtToken(abs(i.debtDelta), 6, 2)} USDG ${i.debtDelta > 0n ? "borrowed" : "repaid"}` });
+  const after = i.after;
+  if (after && i.kind !== "close" && (after.collateral > 0n || after.borrowShares > 0n))
+    parts.push({ text: `now ${fmtToken(after.collateral, dec, 4)} ${sym}${after.borrowShares === 0n ? ", no debt" : ""}`, wide: true });
+  return parts;
+}
+
+export function ActivityRow({ item: i, chainId, index }: { item: ActivityItem; chainId: number; index: number }) {
+  const sym = i.market?.symbol;
+  const liquidated = i.kind === "liquidation";
+  const Badge = BADGE[i.kind];
+  const label = (sym && isYieldMarket(sym) && LOOP_LABELS[i.kind]) || LABELS[i.kind];
+  const title = i.kind === "authorize" ? (i.authorized === false ? "Revoked skate9" : "Enabled skate9") : label.replace("{s}", sym ?? "");
+  const parts = amountParts(i);
+  const href = explorerTxUrl(chainId, i.txHash);
+  const time = i.timestamp ? timeFmt.format(new Date(i.timestamp * 1000)) : null;
+
+  const body = (
+    <>
+      <span className="relative size-10 shrink-0">
+        {sym ? (
+          <AssetMark symbol={sym} size={40} />
+        ) : (
+          <span aria-hidden className="flex size-10 items-center justify-center rounded-full bg-chip text-ink-2">
+            <ShieldCheck width={18} height={18} />
+          </span>
+        )}
+        {sym && (
+          <span
+            aria-hidden
+            className={cn(
+              "absolute -right-1 -bottom-1 flex size-5 items-center justify-center rounded-full border-2 border-panel transition-colors group-hover:border-raised",
+              liquidated ? "bg-down text-void" : "bg-chip text-ink",
+            )}
+          >
+            <Badge width={11} height={11} strokeWidth={2.5} />
+          </span>
+        )}
+      </span>
+      <span className="min-w-0 flex-1">
+        {/* On phones the time sits on the title line, so the amounts below get the row's full width. */}
+        <span className="flex items-baseline justify-between gap-3">
+          <span className={cn("truncate text-[15px] font-semibold", liquidated ? "text-down" : "text-ink")}>{title}</span>
+          {time && <span className="num shrink-0 text-[13px] font-medium text-ink-3 sm:hidden">{time}</span>}
+        </span>
+        {/* Phones wrap between amounts (a long loop row doesn't fit one line); wider screens keep one truncated line. */}
+        <span className="num mt-[3px] flex flex-wrap gap-x-3 text-[13px] leading-snug font-medium text-ink-3 sm:block sm:truncate">
+          {parts.map((p, k) => (
+            <span key={k} className={cn("whitespace-nowrap", k > 0 && "sm:ml-3", p.wide && "hidden sm:inline")}>
+              {k > 0 && <span className="sr-only">, </span>}
+              <span className={p.tone === "down" ? "text-down" : undefined}>{p.text}</span>
+            </span>
+          ))}
+        </span>
+      </span>
+      <span className="hidden shrink-0 items-center gap-2.5 text-[13px] font-medium text-ink-3 sm:flex">
+        {time && <span className="num">{time}</span>}
+        {href && <ArrowUpRight width={16} height={16} aria-hidden className="transition-colors group-hover:text-ink" />}
+      </span>
+    </>
+  );
+
+  const cls = "group flex items-center gap-3.5 rounded-2xl px-3.5 py-3 sm:px-3.5";
+  return (
+    <m.li
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1], delay: Math.min(index, 12) * 0.035 }}
+    >
+      {href ? (
+        <a href={href} target="_blank" rel="noreferrer noopener" className={cn(cls, "transition-colors hover:bg-raised")}>
+          {body}
+          <span className="sr-only"> (view transaction, opens in a new tab)</span>
+        </a>
+      ) : (
+        <div className={cls}>{body}</div>
+      )}
+    </m.li>
+  );
+}

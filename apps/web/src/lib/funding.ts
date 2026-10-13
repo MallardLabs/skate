@@ -1,16 +1,22 @@
 import type { FundingResponse, Venue, VenueFunding } from "@skate/sdk";
 import { useQuery } from "@tanstack/react-query";
 import { FUNDING_API_URL, FUNDING_FIXTURE } from "./env";
+import { FUNDING_ASSET, useNetwork } from "./skate";
 
-export const FUNDING_ASSETS = ["BTC", "NVDA", "MSTR"] as const;
-
-async function fetchFunding(signal: AbortSignal): Promise<FundingResponse> {
+async function fetchFunding(assets: string[], signal: AbortSignal): Promise<FundingResponse> {
   if (FUNDING_FIXTURE) return fundingFixture();
-  const timeout = AbortSignal.timeout(8_000);
-  const res = await fetch(`${FUNDING_API_URL}/v1/funding?assets=${FUNDING_ASSETS.join(",")}`, {
-    signal: AbortSignal.any([signal, timeout]),
-    headers: { accept: "application/json" },
-  });
+  const get = (list: string[]) =>
+    fetch(`${FUNDING_API_URL}/v1/funding?assets=${list.join(",")}`, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+      headers: { accept: "application/json" },
+    });
+  let res = await get(assets);
+  // A worker that predates a newly listed market rejects the whole request; ask again for what it supports.
+  if (res.status === 400) {
+    const supported = ((await res.json().catch(() => null)) as { supported?: string[] } | null)?.supported;
+    const known = assets.filter((a) => supported?.includes(a));
+    if (known.length) res = await get(known);
+  }
   if (!res.ok) throw new Error(`Funding feed returned HTTP ${res.status}`);
   const body = (await res.json()) as FundingResponse;
   if (!body || typeof body !== "object" || !body.assets) throw new Error("Funding feed returned an unexpected shape");
@@ -46,11 +52,14 @@ async function fillBlockedVenues(body: FundingResponse): Promise<FundingResponse
   return { ...body, assets };
 }
 
-/** Live perp funding from the Skate worker. Errors are expected (worker offline) and rendered as "unavailable". */
+/** Live perp funding for every listed market. Errors are expected (worker offline) and rendered as "unavailable". */
 export function useFunding() {
+  const { deployment } = useNetwork();
+  const assets = [...new Set((deployment?.markets ?? []).map((m) => FUNDING_ASSET[m.symbol]).filter((a): a is string => !!a))].sort();
+  if (!assets.length) assets.push("BTC", "MSTR", "NVDA");
   return useQuery({
-    queryKey: ["funding", FUNDING_FIXTURE ? "fixture" : FUNDING_API_URL],
-    queryFn: ({ signal }) => fetchFunding(signal),
+    queryKey: ["funding", FUNDING_FIXTURE ? "fixture" : FUNDING_API_URL, assets.join(",")],
+    queryFn: ({ signal }) => fetchFunding(assets, signal),
     staleTime: 60_000,
     refetchInterval: 120_000,
     retry: 1,
@@ -90,6 +99,31 @@ const RATES: Record<string, Row[]> = {
     ["binance", "MSTRUSDT", "https://www.binance.com/en/futures/MSTRUSDT", 0.1095, 0.0987, 0.095, 8],
     ["bitget", "MSTRUSDT", "https://www.bitget.com/futures/usdt/MSTRUSDT", 0.1314, 0.1289, 0.127, 8],
   ],
+  ETH: [
+    ["hyperliquid", "ETH", "https://app.hyperliquid.xyz/trade/ETH", 0.1051, 0.0982, 0.094, 1],
+    ["lighter", "ETH", "https://app.lighter.xyz/trade/ETH", 0.0876, 0.0851, 0.082, 1],
+    ["binance", "ETHUSDT", "https://www.binance.com/en/futures/ETHUSDT", 0.0712, 0.0688, 0.066, 8],
+    ["bitget", "ETHUSDT", "https://www.bitget.com/futures/usdt/ETHUSDT", 0.0767, 0.0741, 0.071, 8],
+  ],
+  ...Object.fromEntries(
+    (
+      [
+        ["TSLA", 0.1612, 0.1544, 0.149],
+        ["AAPL", 0.0613, 0.0598, 0.058],
+        ["AMZN", 0.0701, 0.0689, 0.067],
+        ["META", 0.0745, 0.0722, 0.07],
+        ["COIN", 0.1438, 0.1391, 0.135],
+        ["HOOD", 0.1533, 0.1472, 0.142],
+      ] as const
+    ).map(([a, now, d7, d30]): [string, Row[]] => [
+      a,
+      [
+        ["hyperliquid", `xyz:${a}`, `https://app.hyperliquid.xyz/trade/xyz:${a}`, now, d7, d30, 1],
+        ["lighter", a, `https://app.lighter.xyz/trade/${a}`, now * 1.12, d7 * 1.1, d30 * 1.1, 1],
+        ["binance", `${a}USDT`, `https://www.binance.com/en/futures/${a}USDT`, now * 0.86, d7 * 0.88, d30 * 0.9, 8],
+      ],
+    ]),
+  ),
 };
 
 export function fundingFixture(): FundingResponse {

@@ -26,11 +26,8 @@ export const defaultFees = (): FeeMap =>
 
 /** Borrow APR (simple, per year) from a snapshot; loopCost wants a simple rate. */
 export const snapBorrowApr = (s: MarketSnapshot) => rateToApr(s.borrowRatePerSecond);
-/**
- * Average swap cost per side in bps for a round trip. While the price is frozen the entry swap pays the closed-market
- * surcharge; the exit is assumed to happen in market hours, so the surcharge is spread over both sides.
- */
-export const snapSwapBps = (s: MarketSnapshot) => s.swapFeeBps + (s.priceStale ? s.staleSwapFeeBps / 2 : 0);
+/** Swap cost per side in bps: the pool's LP fee. Price impact depends on size and is shown in the trade preview. */
+export const snapSwapBps = (s: MarketSnapshot) => s.swapFeeBps;
 
 export interface CompareInput {
   equityUsd: number;
@@ -81,14 +78,3 @@ export const perpCarryOnEquity = (fundingApr: number, leverage: number) => fundi
 
 /** A leverage that's valid for the market: 3× where possible, otherwise the slider cap rounded down. */
 export const referenceLeverage = (recommendedMax: number) => Math.min(3, Math.floor(recommendedMax * 10) / 10);
-
-/** Cheapest venue by 30-day funding (falls back to 7d / current). */
-export function cheapestFunding(rows: VenueFunding[] | undefined) {
-  let best: { row: VenueFunding; apr: number } | null = null;
-  for (const r of rows ?? []) {
-    const apr = r.apr30d ?? r.apr7d ?? r.currentApr;
-    if (apr === null) continue;
-    if (!best || apr < best.apr) best = { row: r, apr };
-  }
-  return best;
-}

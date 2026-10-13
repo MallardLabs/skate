@@ -1,5 +1,4 @@
-import { robinhoodTestnet, type SkateDeployment } from "@skate/sdk";
-import type { Address, Hex } from "viem";
+import { robinhoodTestnet, toMarket, type SkateDeployment } from "@skate/sdk";
 import labJson from "../../../../contracts/deployments/46630.lab.json?raw";
 
 /**
@@ -12,24 +11,9 @@ export function withLab(deployments: Record<number, SkateDeployment>): Record<nu
   if (!base) return deployments;
   // lltv is a uint256 and wider than a double; quote big integers before parsing.
   const lab = JSON.parse(labJson.replace(/:\s*(\d{16,})/g, ': "$1"'));
-  const loan = base.markets[0]!.loan;
-  const market = {
-    symbol: lab.symbol as string,
-    id: lab.id as Hex,
-    params: {
-      loanToken: base.usdg,
-      collateralToken: lab.collateralToken as Address,
-      oracle: lab.oracle as Address,
-      irm: base.irm,
-      lltv: BigInt(lab.lltv),
-    },
-    collateral: {
-      address: lab.collateralToken as Address,
-      symbol: lab.symbol as string,
-      decimals: Number(lab.collateralDecimals),
-      feed: lab.feed as Address,
-    },
-    loan,
-  };
+  const market = toMarket(
+    { usdg: base.usdg, usdgFeed: base.markets[0]!.loan.feed, adaptiveCurveIrm: base.irm },
+    { ...lab, collateralDecimals: Number(lab.collateralDecimals), poolFee: Number(lab.poolFee), poolTickSpacing: Number(lab.poolTickSpacing) },
+  );
   return { ...deployments, [base.chainId]: { ...base, markets: [...base.markets, market] } };
 }

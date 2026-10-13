@@ -1,7 +1,7 @@
 // End-to-end on anvil with the mock "Anvil dev account #2" wallet:
-// faucet NVDA -> open 3x -> see it on /positions -> deleverage to 2x -> close.
+// faucet NVDA -> open 3x on Trade -> see it in Portfolio -> deleverage to 2x -> close; then the same from USDG on cbBTC.
 // Prereqs: anvil on :8545 with Skate deployed, `pnpm dev:anvil` on :5173.
-// Usage: node e2e/flow.mjs [--base http://localhost:5173] [--theme dark] [--width 390]
+// Usage: node e2e/flow.mjs [--base http://localhost:5173] [--width 390]
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,138 +13,133 @@ const opt = (k, d) => {
   return i >= 0 ? args[i + 1] : d;
 };
 const BASE = opt("--base", "http://localhost:5173");
-const theme = opt("--theme", "light");
 const width = Number(opt("--width", "1440"));
 const OUT = fileURLToPath(new URL("../screenshots/", import.meta.url));
 mkdirSync(OUT, { recursive: true });
 
 const browser = await chromium.launch();
-const ctx = await browser.newContext({ viewport: { width, height: 1000 } });
-await ctx.addInitScript((t) => {
-  localStorage.setItem("skate.theme", t);
+const ctx = await browser.newContext({ viewport: { width, height: 1000 }, reducedMotion: "reduce" });
+await ctx.addInitScript(() => {
   localStorage.setItem("skate.anvil.connected", "1");
-}, theme);
+  // Skip the first-load intro and the onboarding tour.
+  localStorage.setItem("skate9:onboarded", "1");
+  sessionStorage.setItem("skate9:intro", "1");
+});
 const page = await ctx.newPage();
 const problems = [];
 page.on("console", (m) => m.type() === "error" && problems.push(`console: ${m.text()}`));
 page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
 
-const shot = async (name) => {
-  await page.addStyleTag({ content: "header{position:relative!important} #root>div{position:relative} nav.fixed{position:absolute!important}" });
-  return page.screenshot({ path: join(OUT, `flow-${name}-${width}-${theme}.png`), fullPage: true });
-};
+const shot = (name) => page.screenshot({ path: join(OUT, `flow-${name}-${width}.png`), fullPage: true });
 const step = (s) => console.log(`\n» ${s}`);
 const T = 60_000;
 
+/** Waits until an enabled button's text matches `re`. */
+const enabled = (re) =>
+  page.waitForFunction(
+    (src) => [...document.querySelectorAll("button")].some((b) => new RegExp(src).test(b.textContent?.trim() ?? "") && !b.disabled),
+    re.source,
+    { timeout: T },
+  );
+
+/** Sets a leverage ruler (a native range input) the way a drag would. */
+const setRange = (locator, value) =>
+  locator.evaluate((el, v) => {
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    set.call(el, String(v));
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  }, value);
+
+const mint = async (symbol) => {
+  await page.goto(`${BASE}/faucet`, { waitUntil: "networkidle" });
+  const row = page.locator("li", { has: page.getByText(symbol, { exact: true }) });
+  await row.getByRole("button", { name: new RegExp(`^Get .*${symbol}$`) }).click({ timeout: T });
+  await row.getByText("Minted").waitFor({ timeout: T });
+};
+
+/** Opens a long on Trade and follows "View position" to Portfolio. */
+const open = async ({ symbol, deposit, amount, lev }) => {
+  await page.goto(`${BASE}/?m=${symbol}`, { waitUntil: "networkidle" });
+  const picker = page.getByRole("button", { name: /^Deposit token: / });
+  if (!(await picker.getAttribute("aria-label")).endsWith(deposit)) {
+    await picker.click();
+    await page.getByRole("listbox", { name: "Deposit token" }).getByRole("option").filter({ hasText: deposit }).getByRole("button").click();
+  }
+  await page.getByLabel(`Amount of ${deposit}`).fill(amount);
+  await setRange(page.getByRole("slider", { name: "Leverage" }), lev);
+  const btn = new RegExp(`^(Open ${lev}× long|Increase to ${lev.toFixed(2)}×)$`);
+  await enabled(btn);
+  await shot(`${symbol}-preview`);
+  await page.getByRole("button", { name: btn }).click();
+  await page.getByText(new RegExp(`${symbol} (long open|now at)`)).waitFor({ timeout: T });
+  await shot(`${symbol}-opened`);
+  await page.getByRole("link", { name: "View position" }).click();
+  await page.waitForURL(/portfolio/);
+  const card = page.getByRole("article", { name: `${symbol} position` });
+  await card.waitFor({ timeout: T });
+  return card;
+};
+
+const leverageOf = async (card) => parseFloat(await card.locator(":is(h2, h3) + span").innerText());
+
+/** Expands the row (if needed) and switches to a manage tab. */
+const tab = async (card, symbol, name) => {
+  const toggle = card.getByRole("button", { name: `Manage ${symbol}` });
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  await card.getByRole("radiogroup", { name: `Manage ${symbol}` }).locator("label", { hasText: name }).click();
+};
+
+const close = async (card, symbol, receive) => {
+  await tab(card, symbol, "Close");
+  if (receive) await card.getByRole("radiogroup", { name: "Receive" }).locator("label", { hasText: receive }).click();
+  await enabled(/^Close position$/);
+  await shot(`${symbol}-close-preview`);
+  await card.getByRole("button", { name: "Close position" }).click();
+  await page.getByText(`${symbol} position closed`).waitFor({ timeout: T });
+  await card.waitFor({ state: "detached", timeout: T });
+};
+
 try {
   step("Faucet: mint NVDA");
-  await page.goto(`${BASE}/faucet`, { waitUntil: "networkidle" });
-  const nvdaRow = page.locator("li", { has: page.getByText("NVIDIA (mock)") });
-  await nvdaRow.getByRole("button", { name: /^Get .*NVDA/ }).click({ timeout: T });
-  await nvdaRow.getByText(/Minted/).waitFor({ timeout: T });
-  console.log("  minted:", await nvdaRow.getByText(/Minted/).innerText());
-  await shot("1-faucet");
+  await mint("NVDA");
+  await shot("faucet");
 
-  step("Multiply: open 3x NVDA with 10 NVDA");
-  await page.getByRole("link", { name: "Multiply" }).first().click();
-  await page.waitForURL(/multiply\/NVDA/);
-  await page.getByLabel("Amount of NVDA").fill("10");
-  await page.getByRole("button", { name: "3×", exact: true }).click();
-  const openBtn = page.getByRole("button", { name: /^(Open 3\.00× long|Increase to 3\.00×)$/ });
-  await openBtn.waitFor({ timeout: T });
-  await page.waitForFunction(
-    () => [...document.querySelectorAll("button")].some((b) => /^(Open 3\.00× long|Increase to 3\.00×)$/.test(b.textContent?.trim() ?? "") && !b.disabled),
-    null,
-    { timeout: T },
-  );
-  await shot("2-multiply-preview");
-  await openBtn.click();
-  await page.getByText(/position is open/).waitFor({ timeout: T });
-  await shot("3-multiply-opened");
-  console.log("  opened");
-
-  step("Positions: see the NVDA position");
-  await page.getByRole("link", { name: "View position" }).click();
-  await page.waitForURL(/positions/);
-  const card = page.getByRole("article", { name: "NVDA position" });
-  await card.waitFor({ timeout: T });
-  const lev1 = await card.locator(".text-5xl").innerText();
+  step("Trade: open 3x NVDA with 10 NVDA");
+  const card = await open({ symbol: "NVDA", deposit: "NVDA", amount: "10", lev: 3 });
+  const lev1 = await leverageOf(card);
   console.log("  leverage:", lev1);
-  if (Math.abs(parseFloat(lev1) - 3) > 0.05) throw new Error(`Expected ~3x, got ${lev1}`);
-  await shot("4-positions");
+  if (Math.abs(lev1 - 3) > 0.05) throw new Error(`Expected ~3x, got ${lev1}`);
+  await shot("portfolio");
 
-  step("Adjust: deleverage to 2x");
-  await card.getByRole("button", { name: "Adjust leverage" }).click();
-  const levField = card.getByLabel("Target leverage multiple");
-  await levField.fill("2");
-  await levField.press("Enter");
-  const reduceBtn = card.getByRole("button", { name: "Reduce to 2.00×" });
-  await page.waitForFunction(
-    () => [...document.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Reduce to 2.00×" && !b.disabled),
-    null,
-    { timeout: T },
-  );
-  await shot("5-adjust-preview");
-  await reduceBtn.click();
+  step("Portfolio: deleverage to 2x");
+  await tab(card, "NVDA", "Leverage");
+  await setRange(card.getByRole("slider", { name: "Target leverage" }), 2);
+  await enabled(/^Reduce to 2\.00×$/);
+  await shot("adjust-preview");
+  await card.getByRole("button", { name: "Reduce to 2.00×" }).click();
   await card.getByText("Leverage set to 2.00×.").waitFor({ timeout: T });
   await page.waitForFunction(
     () => {
-      const el = document.querySelector('article[aria-label="NVDA position"] .text-5xl');
+      const el = document.querySelector('article[aria-label="NVDA position"] :is(h2, h3) + span');
       return el && Math.abs(parseFloat(el.textContent ?? "0") - 2) < 0.05;
     },
     null,
     { timeout: T },
   );
-  console.log("  leverage:", await card.locator(".text-5xl").innerText());
-  await shot("6-adjusted");
+  console.log("  leverage:", await leverageOf(card));
+  await shot("adjusted");
 
-  step("Close to NVDA");
-  await card.getByRole("button", { name: "Close", exact: true }).click();
-  const closeBtn = card.getByRole("button", { name: "Close position" });
-  await page.waitForFunction(
-    () => [...document.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Close position" && !b.disabled),
-    null,
-    { timeout: T },
-  );
-  await shot("7-close-preview");
-  await closeBtn.click();
-  await page.getByText("Your NVDA position is closed").waitFor({ timeout: T });
-  await page.getByRole("article", { name: "NVDA position" }).waitFor({ state: "detached", timeout: T });
-  await shot("8-closed");
+  step("Portfolio: close to NVDA");
+  await close(card, "NVDA");
+  await shot("closed");
   console.log("  closed");
 
   step("USDG path: mint USDG, open 2x cbBTC from 1,000 USDG, close to USDG");
-  await page.getByRole("link", { name: "Faucet" }).first().click();
-  const usdgRow = page.locator("li", { has: page.getByText("Global Dollar (mock)") });
-  await usdgRow.getByRole("button", { name: /^Get .*USDG/ }).click({ timeout: T });
-  await usdgRow.getByText(/Minted/).waitFor({ timeout: T });
-  await page.goto(`${BASE}/multiply/cbBTC`, { waitUntil: "networkidle" });
-  await page.locator("label", { hasText: /^USDG$/ }).click();
-  await page.getByLabel("Amount of USDG").fill("1000");
-  await page.getByRole("button", { name: "2×", exact: true }).click();
-  const open2 = /^(Open 2\.00× long|Increase to 2\.00×)$/;
-  await page.waitForFunction(
-    (src) => [...document.querySelectorAll("button")].some((b) => new RegExp(src).test(b.textContent?.trim() ?? "") && !b.disabled),
-    open2.source,
-    { timeout: T },
-  );
-  await shot("9-cbbtc-preview");
-  await page.getByRole("button", { name: open2 }).click();
-  await page.getByText(/position is open/).waitFor({ timeout: T });
-  await page.getByRole("link", { name: "View position" }).click();
-  const btc = page.getByRole("article", { name: "cbBTC position" });
-  await btc.waitFor({ timeout: T });
-  console.log("  cbBTC leverage:", await btc.locator(".text-5xl").innerText());
-  await btc.getByRole("button", { name: "Close", exact: true }).click();
-  await btc.locator("label", { hasText: /^USDG$/ }).click();
-  await page.waitForFunction(
-    () => [...document.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Close position" && !b.disabled),
-    null,
-    { timeout: T },
-  );
-  await shot("10-cbbtc-close-preview");
-  await btc.getByRole("button", { name: "Close position" }).click();
-  await page.getByText("Your cbBTC position is closed").waitFor({ timeout: T });
+  await mint("USDG");
+  const btc = await open({ symbol: "cbBTC", deposit: "USDG", amount: "1000", lev: 2 });
+  console.log("  cbBTC leverage:", await leverageOf(btc));
+  await close(btc, "cbBTC", "USDG");
   console.log("  closed to USDG");
   console.log("\nE2E PASSED");
 } catch (e) {

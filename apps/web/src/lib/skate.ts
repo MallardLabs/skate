@@ -1,9 +1,10 @@
 import {
   deployments,
+  FEED_STALE_AFTER_S,
   readMarketSnapshot,
   readPosition,
   readWallet,
-  swapperQuoter,
+  uniswapQuoter,
   tokenAbi,
   type MarketSnapshot,
   type SkateDeployment,
@@ -16,6 +17,7 @@ import { useCallback, useMemo } from "react";
 import type { Address, PublicClient } from "viem";
 import { useAccount, usePublicClient } from "wagmi";
 import { ENABLE_LAB } from "./env";
+import { lastUsEquityClose } from "./hours";
 import { withLab } from "./lab";
 import { chains, defaultChainId } from "./wagmi";
 
@@ -23,19 +25,88 @@ import { chains, defaultChainId } from "./wagmi";
 const appDeployments = ENABLE_LAB ? withLab(deployments) : deployments;
 
 /** Market symbol → funding feed asset. */
-export const FUNDING_ASSET: Record<string, string> = { cbBTC: "BTC", NVDA: "NVDA", MSTR: "MSTR" };
+export const FUNDING_ASSET: Record<string, string> = {
+  cbBTC: "BTC",
+  WETH: "ETH",
+  NVDA: "NVDA",
+  MSTR: "MSTR",
+  TSLA: "TSLA",
+  AAPL: "AAPL",
+  AMZN: "AMZN",
+  META: "META",
+  COIN: "COIN",
+  HOOD: "HOOD",
+};
 
-/** Display order and descriptions for the known markets. */
-export const MARKET_META: Record<string, { name: string; kind: "crypto" | "stock" }> = {
+/** Longs trade "stock" and "crypto" markets; Earn loops "yield" markets (a yield-bearing dollar against USDG). */
+export type MarketKind = "crypto" | "stock" | "yield";
+
+/**
+ * Descriptions for the known markets. `name` is the short brand name used in copy ("leverage on NVIDIA");
+ * `fullName` the token's own name; `issuer` who issues a yield-bearing token ("from Maple").
+ */
+export const MARKET_META: Record<string, { name: string; fullName?: string; kind: MarketKind; issuer?: string }> = {
   NVDA: { name: "NVIDIA", kind: "stock" },
+  TSLA: { name: "Tesla", kind: "stock" },
+  AAPL: { name: "Apple", kind: "stock" },
+  AMZN: { name: "Amazon", kind: "stock" },
+  META: { name: "Meta", fullName: "Meta Platforms", kind: "stock" },
+  COIN: { name: "Coinbase", kind: "stock" },
+  HOOD: { name: "Robinhood", fullName: "Robinhood Markets", kind: "stock" },
   MSTR: { name: "Strategy", kind: "stock" },
-  cbBTC: { name: "Coinbase Wrapped BTC", kind: "crypto" },
+  cbBTC: { name: "Bitcoin", fullName: "Coinbase Wrapped BTC", kind: "crypto" },
+  WETH: { name: "Ether", fullName: "Wrapped Ether", kind: "crypto" },
+  syrupUSDG: { name: "Syrup USDG", kind: "yield", issuer: "Maple" },
   ...(ENABLE_LAB && { LAB: { name: "Liquidation Lab", kind: "crypto" as const } }),
 };
-export const MARKET_ORDER = ["NVDA", "cbBTC", "MSTR", ...(ENABLE_LAB ? ["LAB"] : [])];
+export const MARKET_ORDER = [
+  "NVDA",
+  "cbBTC",
+  "syrupUSDG",
+  "TSLA",
+  "WETH",
+  "AAPL",
+  "MSTR",
+  "AMZN",
+  "META",
+  "COIN",
+  "HOOD",
+  ...(ENABLE_LAB ? ["LAB"] : []),
+];
 
-export const sortMarkets = <T extends { symbol: string }>(ms: T[]) =>
-  [...ms].sort((a, b) => MARKET_ORDER.indexOf(a.symbol) - MARKET_ORDER.indexOf(b.symbol));
+export const marketMeta = (symbol: string) => MARKET_META[symbol] ?? { name: symbol, kind: "crypto" as const };
+
+/** Yield markets live on Earn; Trade lists the rest. Case-insensitive, so it works on raw `?m=` values. */
+export const isYieldMarket = (symbol: string) =>
+  Object.entries(MARKET_META).some(([s, meta]) => meta.kind === "yield" && s.toLowerCase() === symbol.toLowerCase());
+
+/**
+ * Anything that adds leverage refuses a swap that could cost more than 2% of the position's equity, sandwiches
+ * included (the SDK tightens the swap's on-chain limit to fit). Exits stay uncapped: a position near liquidation has
+ * little equity, and a cap could trap it.
+ */
+export const MAX_EQUITY_LOSS_BPS = 200;
+
+/**
+ * Options for every plan that adds leverage: the equity cap, and how old a price may be. A stock's price freezes while
+ * its market is closed (the 24/5 session's weekend). Morpho keeps lending and liquidating against that last price, so
+ * skate9 lets you open on it too, accepting a price as old as the last close; the notice warns about the gap at the
+ * open. A stale price at any other time means the feed is lagging, and adding leverage waits for it.
+ */
+export function increaseOptions(symbol: string, nowMs = Date.now()): { maxEquityLossBps: number; maxStalenessSeconds?: number } {
+  const closedAt = marketMeta(symbol).kind === "stock" ? lastUsEquityClose(nowMs) : null;
+  if (closedAt === null) return { maxEquityLossBps: MAX_EQUITY_LOSS_BPS };
+  return { maxEquityLossBps: MAX_EQUITY_LOSS_BPS, maxStalenessSeconds: Math.ceil((nowMs - closedAt) / 1000) + FEED_STALE_AFTER_S };
+}
+
+/** Price digits for a market: a dollar-pegged token needs four ($1.0145), everything else the usual cents. */
+export const priceDigits = (symbol: string) => (marketMeta(symbol).kind === "yield" ? 4 : undefined);
+
+const orderOf = (s: string) => {
+  const i = MARKET_ORDER.indexOf(s);
+  return i < 0 ? MARKET_ORDER.length : i;
+};
+export const sortMarkets = <T extends { symbol: string }>(ms: T[]) => [...ms].sort((a, b) => orderOf(a.symbol) - orderOf(b.symbol));
 
 export type NetworkStatus =
   | { kind: "ok"; chainId: number; deployment: SkateDeployment }
@@ -149,7 +220,7 @@ export function useBalances() {
 export function useQuoter() {
   const { chainId, deployment } = useNetwork();
   const client = useSkateClient(chainId);
-  return useMemo(() => (client && deployment ? swapperQuoter(client, deployment) : undefined), [client, deployment]);
+  return useMemo(() => (client && deployment ? uniswapQuoter(client, deployment) : undefined), [client, deployment]);
 }
 
 /** Invalidate every Skate read on the current chain (after a transaction lands). */

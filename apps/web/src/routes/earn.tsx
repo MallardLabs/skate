@@ -1,0 +1,81 @@
+import type { SkateMarket } from "@skate/sdk";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { AnimatePresence, m } from "motion/react";
+import { useCallback, useMemo, useState } from "react";
+import { EarnHero } from "../components/earn/EarnHero";
+import { EarnPanel } from "../components/earn/EarnPanel";
+import { EarnWidget } from "../components/earn/EarnWidget";
+import { NoMarkets } from "../components/NoMarkets";
+import { useMedia } from "../components/trade/lib";
+import type { WidgetView } from "../components/trade/TradeWidget";
+import { useTrade } from "../components/trade/useTrade";
+import { earnRefLeverage, netApy } from "../lib/earn";
+import { useLastSeen } from "../lib/lastSeen";
+import { isYieldMarket, sortMarkets, useNetwork, useSnapshots } from "../lib/skate";
+import { useTitle } from "../lib/useTitle";
+import { useNativeYields } from "../lib/yields";
+
+/** Earn: loop a yield-bearing dollar. `m` is the selected yield market's symbol. */
+export const Route = createFileRoute("/earn")({
+  validateSearch: (s: Record<string, unknown>): { m?: string } => (typeof s.m === "string" && s.m ? { m: s.m } : {}),
+  component: Earn,
+});
+
+function Earn() {
+  useTitle("Earn");
+  const { m: wanted } = Route.useSearch();
+  const navigate = useNavigate({ from: "/earn" });
+  const { deployment, chainId, status } = useNetwork();
+  const markets = useMemo(() => (deployment ? sortMarkets(deployment.markets.filter((x) => isYieldMarket(x.symbol))) : []), [deployment]);
+  const market = markets.find((x) => x.symbol.toLowerCase() === wanted?.toLowerCase()) ?? markets[0];
+  const select = useCallback((symbol: string) => void navigate({ search: { m: symbol } }), [navigate]);
+
+  if (!market) return <NoMarkets status={status} chainId={chainId} product={deployment ? "Earn" : "skate9"} />;
+  return <EarnMarket market={market} markets={markets} onSelect={select} />;
+}
+
+const panelMotion = {
+  desktop: { initial: { opacity: 0, x: -36 }, animate: { opacity: 1, x: 0 }, exit: { opacity: 0, x: -36 } },
+  mobile: { initial: { opacity: 0, y: -12 }, animate: { opacity: 1, y: 0 }, exit: { opacity: 0, y: -12 } },
+};
+const spring = { type: "spring", stiffness: 380, damping: 38 } as const;
+
+function EarnMarket({ market, markets, onSelect }: { market: SkateMarket; markets: SkateMarket[]; onSelect: (s: string) => void }) {
+  const t = useTrade(market);
+  const snaps = useSnapshots();
+  const { chainId } = useNetwork();
+  const yields = useNativeYields();
+  const yieldApy = yields(market.symbol).apy;
+  const desktop = useMedia("(min-width: 1024px)");
+  const [view, setView] = useState<WidgetView>("form");
+
+  // The headline quotes the reference 5× until there's an amount, then follows the user's leverage.
+  const hasAmount = t.amountRaw > 0n;
+  const heroLev = hasAmount ? t.settled.lev : earnRefLeverage(t.limits.recommendedMax);
+  // The reference headline renders with the page from the last APY seen, then rolls to the live one.
+  const liveApy = t.snap ? netApy(yieldApy, t.snap.borrowApy, heroLev) : undefined;
+  const seenApy = useLastSeen(`earn-apy:${chainId}:${market.symbol}`, hasAmount ? undefined : liveApy);
+  const heroApy = liveApy ?? (hasAmount ? undefined : seenApy) ?? null;
+
+  const plan = t.plan;
+  const showPanel = view === "form" && !!plan && !!t.snap;
+  const motion = desktop ? panelMotion.desktop : panelMotion.mobile;
+
+  return (
+    <div className="flex flex-col items-center gap-5 pt-1 sm:gap-6">
+      <EarnHero symbol={market.symbol} apy={heroApy} lev={heroLev} reserve={heroApy === null && snaps.isPending} />
+      <div className="relative flex w-full flex-col items-center gap-4 lg:flex-row lg:items-start lg:justify-center">
+        <m.div layout="position" layoutDependency={showPanel} transition={spring} className="w-full max-w-[440px] lg:w-[440px] lg:shrink-0">
+          <EarnWidget t={t} view={view} onView={setView} markets={markets} snaps={snaps.data} yields={yields} onSelectMarket={onSelect} />
+        </m.div>
+        <AnimatePresence mode="popLayout">
+          {showPanel && (
+            <m.div key="panel" {...motion} transition={spring} className="w-full max-w-[440px] lg:w-[420px] lg:shrink-0">
+              <EarnPanel snap={t.snap!} plan={plan} current={t.planCurrent} lev={t.lev} lltv={t.lltv} yieldApy={yieldApy} />
+            </m.div>
+          )}
+        </AnimatePresence>
+      </div>
+    </div>
+  );
+}

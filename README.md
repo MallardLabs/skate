@@ -2,9 +2,9 @@
 
 Leveraged longs on Robinhood Chain by looping Morpho Blue lending markets, in **one transaction**, usually for much less than perp funding.
 
-Skate is a "Multiply" app in the mould of Euler / Kamino / Jupiter / Gearbox Multiply, built to sit on top of the USDG lending markets Mezo plans to launch on Robinhood Chain (cbBTC, NVDA, MSTR, …). It compares what your leverage costs on Skate against live funding on Hyperliquid, Lighter, Arcus, Binance and Bitget.
+Skate is a "Multiply" app in the mould of Euler / Kamino / Jupiter / Gearbox Multiply, built to sit on top of the USDG lending markets Mezo plans to launch on Robinhood Chain (cbBTC, NVDA, MSTR, …). It compares what your leverage costs on Skate against live funding on Hyperliquid, Lighter, Arcus, Binance and Bitget. It also loops syrupUSDG, Maple's yield-bearing USDG, against USDG, like the $133M syrupUSDG/USDG Morpho market on Robinhood mainnet.
 
-> **v1 prototype, testnet only.** Mezo on Robinhood isn't live yet, so Skate runs against its own deployment of the audited Morpho stack on Robinhood Chain Testnet, with mock tokens, keeper-fed mock Chainlink feeds that mirror the real mainnet feeds, and an oracle-priced swap venue.
+> **v1 prototype, testnet only.** Mezo on Robinhood isn't live yet, so Skate runs against its own deployment of the audited Morpho stack on Robinhood Chain Testnet, with mock tokens, keeper-fed mock Chainlink feeds that mirror the real mainnet feeds, and Uniswap v4 pools on the official PoolManager / UniversalRouter (the same contracts and addresses as mainnet).
 
 ## How leverage works
 
@@ -12,8 +12,8 @@ Skate is a "Multiply" app in the mould of Euler / Kamino / Jupiter / Gearbox Mul
 Bundler3.multicall([
   pull equity into GeneralAdapter1
   morphoSupplyCollateral(equity + extra, onBehalf: you, callback: [
-      morphoBorrow(USDG → swapper)              // Morpho already credited the full collateral
-      swapper.swapExactBalance(USDG → collateral → adapter)
+      morphoBorrow(USDG → UniversalRouter)      // Morpho already credited the full collateral
+      UniversalRouter.execute(V4_SWAP: settle balance → swap in the v4 pool → take to adapter, deadline)
   ])                                            // Morpho pulls the collateral after the callback
   morphoSupplyCollateral(surplus)               // skipRevert: re-supply any swap surplus
   sweep leftovers to you
@@ -21,6 +21,17 @@ Bundler3.multicall([
 ```
 
 No loop rounds and no flash loan: Morpho credits collateral before running the callback, so one supply + one borrow + one swap reaches the target leverage. Closing is the mirror image through the `onMorphoRepay` callback. First-time users sign a `setAuthorizationWithSig` message that rides in the same bundle.
+
+**MEV and sandwich protection.** The swap is the only part of a bundle a searcher can trade against. Its limits are anchored to the Morpho (Chainlink) oracle, not to the pool's quote:
+
+- **At planning** (`@skate/sdk`): refuses if the quote is more than 1.5% worse than the oracle value (`PriceDeviationError`), and refuses to add leverage on a stale price (`StalePriceError`; reducing and closing still work).
+- **In the router call:** `amountOutMinimum` is the quote less slippage (on opens, the oracle-sized target), raised to the oracle limit on what is sold; `minHopPriceX36` is the same limit per unit; the deadline is 10 minutes. Anything worse, or later, reverts the whole bundle. Pools with hooks are refused.
+- **The bound:** a sandwich after you sign can take at most your slippage (0.3% by default) below the quote. Nothing, including a pool pushed before you quote, can fill more than deviation + slippage (1.8%) below the oracle value of the swap.
+- **Leverage:** the swap is about (L−1)× equity when opening from the asset or closing to it, and L× when opening from USDG or closing to USDG, so in equity terms the worst case is 1.8% times that. `maxEquityLossBps` (e.g. 200 = 2% of equity) tightens the on-chain limit to cap it.
+
+`contracts/test/SkateMev.t.sol` sandwiches real bundles for 6/8/18-decimal collateral on both sides of the pool: an attacker can push a fill exactly to its minimum, and 1% more reverts.
+
+Robinhood Chain sequences first-come, first-served with no public mempool, so a front-run needs the sequencer or your RPC provider; the limits hold either way. They are measured against the oracle at planning time, so they are only as good as that price.
 
 **Cost model.** A loop pays interest only on the borrowed `(L−1)×equity`; a perp pays funding on the full `L×equity`. The loop is cheaper whenever `funding > borrow × (L−1)/L` — e.g. 6.5% borrow at 3x beats anything above 4.3% funding.
 
@@ -32,7 +43,8 @@ No loop rounds and no flash loan: Morpho credits collateral before running the c
 | AdaptiveCurveIrm | `morpho-org/morpho-blue-irm` v1.0.0 | audited, unmodified |
 | MorphoChainlinkOracleV2 (+Factory) | `morpho-org/morpho-blue-oracles` v2.0.0 | audited, unmodified |
 | Bundler3 + GeneralAdapter1 | `morpho-org/bundler3` (src unchanged since Spearbit/OZ audits) | audited, unmodified |
-| `SkateMockToken`, `SkateMockFeed`, `SkateOracleSwapper` | `contracts/src/mocks` | **testnet-only mocks** |
+| Uniswap v4 PoolManager, V4Quoter, UniversalRouter 2.1.1 | official Robinhood Chain deployments (built from `Uniswap/universal-router` 2.1.1 source on local chains) | audited, unmodified |
+| `SkateMockToken`, `SkateMockFeed`, `SkateMarketMaker` | `contracts/src/mocks` | **testnet-only mocks** (the market maker seeds the pools and arbitrages them back to the oracle, standing in for mainnet LPs and arbitrageurs) |
 
 Skate itself adds no on-chain logic: the bundles are built client-side by `@skate/sdk`.
 
@@ -41,9 +53,9 @@ Skate itself adds no on-chain logic: the bundles are built client-side by `@skat
 ```
 contracts/        Foundry: deploy script, mocks, end-to-end tests against the real Morpho stack
 packages/sdk/     @skate/sdk: deployments, Morpho math, leverage planning, Bundler3 encoding, perp cost comparison
-apps/worker/      Cloudflare Worker: GET /v1/funding (5 venues) + cron keeper mirroring mainnet Chainlink → testnet feeds
+apps/worker/      Cloudflare Worker: GET /v1/funding (5 venues), GET /v1/yields, cron keepers (mainnet Chainlink → testnet feeds; testnet borrow rates → mainnet-like targets), Telegram liquidation alerts
 apps/web/         Vite + React + TanStack Router/Query + wagmi
-docs/             perp-funding-apis.md, robinhood-chain.md
+docs/             perp-funding-apis.md, robinhood-chain.md, rates.md (mainnet rates the testnet aims for)
 ```
 
 ## Run it locally
@@ -77,11 +89,11 @@ Redeploy: `pnpm --filter @skate/worker exec wrangler deploy` and `pnpm --filter 
 
 | Key | Holds | Stored |
 |---|---|---|
-| Deployer `0x48b8dEC6329b6514a56BF98aC2188602D4709cF7` | Owner of Morpho, mock tokens, swapper and feeds | Foundry encrypted keystore `skate-deployer` (`~/.foundry/keystores`) |
-| Keeper `0xed2F6344889DcFeCd9E56cA536035C300c8F00eb` | Only the updater role on the four mock feeds | Cloudflare secret `KEEPER_PK` on `skate-worker`; local copy in gitignored `apps/worker/.dev.vars` |
+| Deployer `0x48b8dEC6329b6514a56BF98aC2188602D4709cF7` | Owner of Morpho, mock tokens, market maker and feeds | Foundry encrypted keystore `skate-deployer` (`~/.foundry/keystores`) |
+| Keeper `0xed2F6344889DcFeCd9E56cA536035C300c8F00eb` | The updater role on the mock feeds, and the rate keeper's own Morpho borrow position (mock collateral and a USDG float from `SetupRateKeeper`; no mint or admin rights) | Cloudflare secret `KEEPER_PK` on `skate-worker`; local copy in gitignored `apps/worker/.dev.vars` |
 
 The deployer is no longer a feed updater; it can re-grant or rotate the keeper with `setUpdater(address,bool)` on each feed.
-Top up the keeper with testnet ETH when it runs low (~0.0004 ETH/day).
+Top up the keeper with testnet ETH when it runs low (~0.0006 ETH/day for the five feeds, plus a few rate-keeper transactions).
 
 ## Deploy to Robinhood Chain Testnet
 
@@ -92,7 +104,68 @@ forge script script/SeedUtilization.s.sol --rpc-url https://rpc.testnet.chain.ro
 pnpm --filter @skate/sdk sync-deployments
 ```
 
-Then point the worker's `FEED_*` vars at the new mock feeds and redeploy it. `SeedUtilization` borrows each market to 90% utilization so AdaptiveCurveIrm sits at its ~4% target rate, matching Mezo's planned vault.
+`DeploySkate` deploys cbBTC, NVDA, MSTR and syrupUSDG. Then point the worker's `FEED_*` vars at the new mock feeds and `MARKET_MAKER` at the market maker, and redeploy it. `SeedUtilization` borrows each market to 90% utilization so AdaptiveCurveIrm has a borrower; to steer rates toward mainnet's, run `SetupRateKeeper` instead (see [Testnet rates](#testnet-rates)).
+
+### Migrating the existing deployment from the oracle swapper to Uniswap
+
+`MigrateToUniswap` keeps Morpho, the markets, the tokens and every open position. It deploys `SkateMarketMaker`, creates and seeds a USDG pool per market (and for LAB) on the official v4 PoolManager, revokes the old swapper's mint rights, and rewrites `deployments/46630.json` (and the lab file):
+
+```bash
+cd contracts
+forge script script/MigrateToUniswap.s.sol --rpc-url https://rpc.testnet.chain.robinhood.com --broadcast   --account skate-deployer --sender 0x48b8dEC6329b6514a56BF98aC2188602D4709cF7
+pnpm --filter @skate/sdk sync-deployments
+```
+
+Then set the worker's `MARKET_MAKER` var to the new `marketMaker` address and redeploy the worker and the web app. Until the migration runs, `sync-deployments` skips the testnet config, because the app can't swap without pools. `RH_TESTNET_RPC_URL=… forge test --match-contract SkateForkTest` runs the bundles against the live testnet router on a fork.
+
+### Adding markets
+
+`AddMarkets` adds the markets in `addedCollaterals` (`script/SkateSystem.sol`; today syrupUSDG) to the migrated deployment, skipping any that exist. In the same broadcast it borrows each new market to 92% utilization (`SEED_UTILIZATION_BPS`), because an idle market's rate at target decays ~12.8%/day. It makes `KEEPER` an updater on the new feeds. The deployment file still lists the deployer as keeper, so pass the worker's key address:
+
+```bash
+cd contracts
+KEEPER=0xed2F6344889DcFeCd9E56cA536035C300c8F00eb forge script script/AddMarkets.s.sol --rpc-url https://rpc.testnet.chain.robinhood.com --broadcast --slow   --account skate-deployer --sender 0x48b8dEC6329b6514a56BF98aC2188602D4709cF7
+pnpm --filter @skate/sdk sync-deployments
+```
+
+Paste the `FEED_SYRUPUSDG=0x…` line it logs into the worker's vars, then run `SetupRateKeeper` (below).
+
+**syrupUSDG** copies the mainnet market (docs/rates.md): 6 decimals, 91.5% LLTV (11.8x max), and the same oracle shape. Its feed is a mock "syrupUSDG / USDG Exchange Rate" (18 decimals) with USDG = 1 and no quote feed, so it is priced at NAV, never at a DEX discount. The keeper copies Chainlink's mainnet feed (`0x3bEd…dBa3`, published daily) onto it and keeps it fresh 24/7. If mainnet can't be read, it grows the feed at `SYRUP_APY` (5%) instead. Its Uniswap v4 pool copies mainnet's: 0.08% fee, tick spacing 5, about 0.06% price impact per $100k. `GET /v1/yields` returns its native APY: the mainnet feed's 30-day growth, or `SYRUP_APY` as a fallback.
+
+## Testnet rates
+
+Testnet borrow rates follow mainnet. The worker's rate keeper runs right after the price keeper on the every-minute cron, with the same key, in its own step. It borrows or repays USDG from its own position so each market's borrow APY sits at its `RATE_TARGETS` entry. The targets come from docs/rates.md: mainnet 30-day averages for comparable markets (cbBTC 4.9%, NVDA 6.3%, MSTR 7.5%, syrupUSDG 4.2%).
+
+- **How it steers.** AdaptiveCurveIrm charges its rate at target at 90% utilization, a quarter of it when idle and 4x when full, and moves the rate at target at 50/year × the error. Each run the keeper moves utilization to where the curve gives the target APY *now*. That is above 90% while the rate at target is below target (so it climbs), 90% once they match, and below 90% while it's above (so it decays). Users see the target rate as soon as a move lands. Utilization then glides back to 90% over weeks as the IRM catches up.
+- **Bounds.** At most 10% of a market's supply per run. Never above 95% utilization, so at least 5% stays free; when users push past that, it repays first. Its own LTV stays under half the LLTV. It holds while the APY is within 0.05 points of target. One transaction per market per run at most, and it skips a run while any keeper transaction is unconfirmed. Everything is re-read each run.
+- **Convergence**, from the testnet's state (4% rate at target): the APY is on target ~10 minutes after `SetupRateKeeper`, at a peak utilization of 90.1% (syrupUSDG) to 92.7% (MSTR). The rate at target is within 1% of the target after ~18 days (syrupUSDG), 54 (cbBTC), 71 (NVDA) and 78 (MSTR). To get there faster at the cost of a higher APY meanwhile, set `RATE_RAMP_UTILIZATION` (e.g. `0.92`: 1.6x the rate while ramping).
+- **Status.** `GET /v1/keeper/status` → `rates` lists each market's borrow APY, target, rate at target, utilization, the keeper's debt, and what it does next.
+
+One-time setup, after `RATE_TARGETS` is deployed with the worker:
+
+```bash
+cd contracts
+KEEPER=0xed2F6344889DcFeCd9E56cA536035C300c8F00eb forge script script/SetupRateKeeper.s.sol --rpc-url https://rpc.testnet.chain.robinhood.com --broadcast --slow   --account skate-deployer --sender 0x48b8dEC6329b6514a56BF98aC2188602D4709cF7
+```
+
+It supplies mock collateral on the keeper's behalf (10x each market's supply), repays the deployer's seed borrows so the keeper's borrow sets utilization, and tops the keeper's USDG up to its debt plus a 1M float. Rates sit low for the ~10 minutes the keeper takes to borrow back, so run it outside demo hours. Run it again after adding a market. It is idempotent.
+
+## Liquidation alerts (Telegram)
+
+Opt-in: the app posts `{ address, threshold }` (1.25, 1.15 or 1.05) to `POST /v1/alerts/telegram/link`, which returns a one-time `t.me/<bot>?start=<token>` link valid for 15 minutes. Pressing Start subscribes that chat. Every 5 minutes, on its own cron trigger, the worker reads each subscriber's testnet positions and messages them when a health factor drops below their threshold. It stays quiet until the position recovers (threshold + 0.02) or 4 hours pass. In the chat, `/status` shows current health and `/stop` unsubscribes.
+
+Setup, once:
+
+```bash
+cd apps/worker
+pnpm exec wrangler kv namespace create skate-alerts    # paste the id into the commented kv_namespaces line in wrangler.jsonc
+pnpm exec wrangler secret put TELEGRAM_BOT_TOKEN       # from @BotFather
+pnpm exec wrangler secret put TELEGRAM_WEBHOOK_SECRET  # any random string, e.g. `openssl rand -hex 32`
+# set "TELEGRAM_BOT_USERNAME" in wrangler.jsonc, deploy, then point Telegram at the worker:
+curl "https://api.telegram.org/bot<token>/setWebhook"   -d url=https://skate-worker.mallard.workers.dev/v1/alerts/telegram/webhook   -d secret_token=<webhook secret> -d 'allowed_updates=["message"]'
+```
+
+`GET /v1/alerts/config` returns `{ telegram: false }` until the binding, both secrets and the username are all set.
 
 ## Liquidation lab
 
@@ -118,4 +191,4 @@ pnpm --filter @skate/sdk lab:price reset                   # back to $100 (or la
 
 ## Path to mainnet
 
-When Mezo's markets go live, the swap step changes from the testnet swapper to Uniswap (UniversalRouter, paying from contract balance) on the deep USDG pools (NVDA/USDG ~$3M, MSTR/USDG ~$1–2M, cbBTC/USDG ~$0.7M), and the deployment config points at Morpho's official Robinhood addresses (see `docs/robinhood-chain.md`). Stock tokens' ERC-8056 `uiMultiplier` is already reflected in the Chainlink stock feeds.
+The swap path is already mainnet's: the same UniversalRouter 2.1.1, PoolManager and V4Quoter, at the same addresses. When Mezo's markets go live, the deployment config points at Morpho's official Robinhood addresses and the real USDG v4 pools (see `docs/robinhood-chain.md`), and the testnet market maker goes away, since real arbitrageurs keep mainnet pools at the market price. NVDA's deepest pool is still on v3 (0.05%, ~$2.1M USDG); routing there would add a V3_SWAP_EXACT_IN variant of the same router call. Stock tokens' ERC-8056 `uiMultiplier` is already reflected in the Chainlink stock feeds.

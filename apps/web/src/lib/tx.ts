@@ -18,7 +18,7 @@ import {
   waitForTransactionReceipt,
   writeContract,
 } from "wagmi/actions";
-import { friendlyError } from "./errors";
+import { friendlyError, type ErrorContext } from "./errors";
 
 export type StepStatus = "todo" | "wallet" | "pending" | "done" | "error";
 
@@ -53,6 +53,8 @@ export interface BundleJob {
    */
   build: (authorization?: SignedAuthorization) => Call[] | Promise<Call[]>;
   submitLabel: string;
+  /** The market and direction, so a refused swap is explained in the market's terms. */
+  errorContext?: ErrorContext;
 }
 
 export function planSteps(job: Pick<BundleJob, "approve" | "authorizeNonce" | "submitLabel">): TxStep[] {
@@ -61,19 +63,19 @@ export function planSteps(job: Pick<BundleJob, "approve" | "authorizeNonce" | "s
     steps.push({
       id: "approve",
       label: `Approve ${job.approve.symbol}`,
-      hint: job.approve.unlimited ? "Unlimited approval, asked once" : "Approves exactly this deposit",
+      hint: job.approve.unlimited ? "Unlimited, asked once" : "Exact amount",
       status: "todo",
     });
   }
   if (job.authorizeNonce !== undefined) {
     steps.push({
       id: "authorize",
-      label: "Sign Morpho authorization",
-      hint: "A free signature, no gas. Lets Skate's adapter manage this position for you.",
+      label: "Authorize skate9",
+      hint: "Free signature, no gas",
       status: "todo",
     });
   }
-  steps.push({ id: "submit", label: job.submitLabel, hint: "One transaction through Morpho Bundler3", status: "todo" });
+  steps.push({ id: "submit", label: job.submitLabel, hint: "One transaction", status: "todo" });
   return steps;
 }
 
@@ -115,7 +117,7 @@ export function useBundleRunner(onSuccess?: () => void) {
           });
           patch("approve", { status: "pending", hash });
           const r = await waitForTransactionReceipt(config, { hash, chainId });
-          if (r.status !== "success") throw new Error("The approval transaction reverted.");
+          if (r.status !== "success") throw new Error("Approval reverted.");
           patch("approve", { status: "done" });
         }
 
@@ -150,13 +152,13 @@ export function useBundleRunner(onSuccess?: () => void) {
         });
         patch("submit", { status: "pending", hash });
         const r = await waitForTransactionReceipt(config, { hash, chainId });
-        if (r.status !== "success") throw new Error("The transaction reverted on-chain.");
+        if (r.status !== "success") throw new Error("Transaction reverted.");
         patch("submit", { status: "done" });
         onSuccess?.();
         return hash;
       } catch (e) {
-        console.warn("[skate] transaction step failed", e);
-        patch(current, { status: "error", error: friendlyError(e) });
+        console.warn("[skate9] transaction step failed", e);
+        patch(current, { status: "error", error: friendlyError(e, job.errorContext) });
         return null;
       } finally {
         busy.current = false;
@@ -188,11 +190,11 @@ export function useFaucetTx(onSuccess?: () => void) {
         const hash = await writeContract(config, { address: token, abi: tokenAbi, functionName: "faucet", chainId });
         setState({ status: "pending", hash });
         const r = await waitForTransactionReceipt(config, { hash, chainId });
-        if (r.status !== "success") throw new Error("The faucet transaction reverted.");
+        if (r.status !== "success") throw new Error("Faucet transaction reverted.");
         setState({ status: "done", hash });
         onSuccess?.();
       } catch (e) {
-        console.warn("[skate] faucet failed", e);
+        console.warn("[skate9] faucet failed", e);
         setState({ status: "error", error: friendlyError(e) });
       }
     },

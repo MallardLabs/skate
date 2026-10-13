@@ -1,7 +1,13 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { createRootRouteWithContext, Link, Outlet } from "@tanstack/react-router";
-import { Footer, Header, TabBar } from "../components/Header";
+import { useLayoutEffect, useRef } from "react";
+import { SpaceBackground } from "../components/brand";
+import { ConnectDrawer } from "../components/ConnectDrawer";
+import { Header, MobileTabBar } from "../components/Header";
+import { introFadeShell, introFadeStage } from "../components/intro/engine";
+import { Onboarding } from "../components/onboarding/Onboarding";
 import { buttonClass } from "../components/ui";
+import { useTitle } from "../lib/useTitle";
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   component: Root,
@@ -9,33 +15,39 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 });
 
 function Root() {
+  // First load of a session: with reduced motion the whole page fades in (200 ms); otherwise the page content fades in
+  // under the header, unless the trade page takes the stage for its own choreography (components/intro/engine.ts).
+  const shell = useRef<HTMLDivElement>(null);
+  const main = useRef<HTMLElement>(null);
+  useLayoutEffect(() => introFadeShell(shell.current) ?? introFadeStage(main.current), []);
   return (
-    <div className="flex min-h-dvh flex-col">
+    <div ref={shell} className="relative isolate flex min-h-dvh flex-col">
+      <SpaceBackground />
       <a
         href="#main"
-        className="sr-only z-dialog rounded-control bg-blue px-4 py-2 text-on-blue focus:not-sr-only focus:fixed focus:top-3 focus:left-3"
+        className="sr-only z-dialog rounded-full bg-ink px-4 py-2 font-semibold text-void focus:not-sr-only focus:fixed focus:top-3 focus:left-3"
       >
         Skip to content
       </a>
       <Header />
-      <main id="main" className="mx-auto w-full max-w-[1200px] flex-1 px-4 pt-6 pb-10 sm:px-6 sm:pt-10">
+      <main ref={main} id="main" className="mx-auto w-full max-w-[1440px] flex-1 px-3 pt-4 pb-28 sm:px-8 sm:pt-6 md:pb-16">
         <Outlet />
       </main>
-      <Footer />
-      {/* room for the phone tab bar */}
-      <div className="h-16 md:hidden" aria-hidden />
-      <TabBar />
+      <MobileTabBar />
+      <ConnectDrawer />
+      <Onboarding />
     </div>
   );
 }
 
 function NotFound() {
+  useTitle("Not found");
   return (
-    <div className="py-20">
-      <h1 className="display text-5xl">Off the ice.</h1>
-      <p className="mt-4 text-ink-2">That page doesn't exist.</p>
-      <Link to="/" className={buttonClass("primary", "md", "mt-6")}>
-        Back to markets
+    <div className="flex flex-col items-center gap-5 py-28 text-center">
+      <h1 className="display text-5xl sm:text-6xl">Off the ice.</h1>
+      <p className="text-ink-2">That page doesn't exist.</p>
+      <Link to="/" className={buttonClass("primary", "md")}>
+        Back to trading
       </Link>
     </div>
   );

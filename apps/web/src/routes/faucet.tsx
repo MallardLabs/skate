@@ -1,16 +1,18 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
 import { tokenAbi } from "@skate/sdk";
+import { useQuery } from "@tanstack/react-query";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Fuel } from "lucide-react";
+import { AnimatePresence, m } from "motion/react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { formatEther, type Address } from "viem";
-import { ConnectPrompt, NetworkGate } from "../components/gates";
-import { CheckIcon } from "../components/icons";
-import { ActionButton } from "../components/Preview";
-import { AssetMark, ExternalLink, Panel, Skeleton } from "../components/ui";
-import { fmtToken, shortHash } from "../lib/format";
-import { MARKET_META, sortMarkets, useBalances, useNetwork, useRefreshSkate, useSkateClient } from "../lib/skate";
+import { AssetMark, Skeleton, Spinner } from "../components/ui";
+import { cn } from "../lib/cn";
+import { openConnect } from "../lib/connect";
+import { fmtToken } from "../lib/format";
+import { marketMeta, sortMarkets, useBalances, useNetwork, useRefreshSkate, useSkateClient } from "../lib/skate";
 import { useFaucetTx } from "../lib/tx";
-import { explorerTxUrl } from "../lib/wagmi";
 import { useTitle } from "../lib/useTitle";
+import { chainName, explorerTxUrl } from "../lib/wagmi";
 
 export const Route = createFileRoute("/faucet")({ component: Faucet });
 
@@ -21,31 +23,34 @@ const GAS_FAUCETS = [
   { name: "QuickNode faucet", url: "https://faucet.quicknode.com" },
 ];
 
-interface TokenRow {
+interface Token {
   address: Address;
   symbol: string;
   name: string;
   decimals: number;
-  kind: "crypto" | "stock" | "cash";
 }
 
 function Faucet() {
-  useTitle("Testnet faucet");
+  useTitle("Faucet");
   const { status, isConnected, deployment, chainId } = useNetwork();
   const balances = useBalances();
   const client = useSkateClient(chainId);
-  const tokens: TokenRow[] = deployment
-    ? [
-        { address: deployment.usdg, symbol: "USDG", name: "Global Dollar (mock)", decimals: 6, kind: "cash" },
-        ...sortMarkets(deployment.markets).map((m) => ({
-          address: m.collateral.address,
-          symbol: m.symbol,
-          name: `${MARKET_META[m.symbol]?.name ?? m.symbol} (mock)`,
-          decimals: m.collateral.decimals,
-          kind: MARKET_META[m.symbol]?.kind ?? ("crypto" as const),
-        })),
-      ]
-    : [];
+  const tokens = useMemo<Token[]>(
+    () =>
+      deployment
+        ? [
+            { address: deployment.usdg, symbol: "USDG", name: "Global Dollar", decimals: 6 },
+            ...sortMarkets(deployment.markets).map((mk) => ({
+              address: mk.collateral.address,
+              symbol: mk.symbol,
+              name: marketMeta(mk.symbol).name,
+              decimals: mk.collateral.decimals,
+            })),
+          ]
+        : [],
+    [deployment],
+  );
+  // What one faucet() call mints, per token (fixed in each mock token's constructor).
   const drips = useQuery({
     queryKey: ["skate", chainId, "faucet-amounts"],
     enabled: !!client && tokens.length > 0,
@@ -57,114 +62,195 @@ function Faucet() {
       return Object.fromEntries(tokens.map((t, i) => [t.address.toLowerCase(), amounts[i]!])) as Record<string, bigint>;
     },
   });
-  const isAnvil = chainId === 31337;
+  const eth = isConnected && balances.data ? Number(formatEther(balances.data.eth)) : null;
 
   return (
-    <div>
-      <h1 className="display text-4xl sm:text-5xl">Testnet faucet</h1>
-      <p className="mt-3 max-w-[60ch] text-ink-2 text-pretty">
-        Skate's testnet runs on mock tokens with oracle-priced swaps. Mint some here, then open a position. You'll also need
-        a little ETH for gas.
-      </p>
+    <div className="flex justify-center sm:pt-3">
+      <section aria-labelledby="faucet-title" className="flex w-full max-w-[440px] flex-col gap-2 rounded-card border border-line bg-panel p-4 shadow-card sm:p-5">
+        <div className="flex items-center gap-2.5 pb-2.5">
+          <Link
+            to="/"
+            aria-label="Back to trade"
+            className="flex size-9 shrink-0 items-center justify-center rounded-full bg-raised text-ink transition-colors hover:bg-chip"
+          >
+            <ArrowLeft width={18} height={18} aria-hidden />
+          </Link>
+          <h1 id="faucet-title" className="text-base font-semibold">
+            Faucet
+          </h1>
+        </div>
 
-      <div className="mt-8 grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-        <section aria-labelledby="tokens-h">
-          <h2 id="tokens-h" className="text-lg font-bold wide">
-            Test tokens
-          </h2>
-          <div className="mt-3">
-            {!isConnected ? (
-              <ConnectPrompt title="Connect a wallet to mint test tokens" body="Each faucet call mints a fixed amount of a mock token straight to your wallet." />
-            ) : status.kind !== "ok" ? (
-              <NetworkGate status={status} />
-            ) : (
-              <ul className="space-y-3">
-                {tokens.map((t) => (
-                  <TokenFaucet
-                    key={t.address}
-                    token={t}
-                    chainId={chainId}
-                    balance={balances.data?.tokens[t.address.toLowerCase()]}
-                    drip={drips.data?.[t.address.toLowerCase()]}
-                  />
-                ))}
-              </ul>
-            )}
-          </div>
-        </section>
+        {status.kind === "not-deployed" ? (
+          <p className="rounded-tile bg-raised px-4 py-5 text-sm text-ink-2">skate9 isn't on {chainName(chainId)} yet.</p>
+        ) : (
+          <ul className="rounded-tile bg-raised p-1.5">
+            {tokens.map((t) => (
+              <TokenRow
+                key={t.address}
+                token={t}
+                chainId={chainId}
+                connected={isConnected}
+                balance={isConnected ? balances.data?.tokens[t.address.toLowerCase()] : undefined}
+                drip={drips.data?.[t.address.toLowerCase()]}
+              />
+            ))}
+          </ul>
+        )}
 
-        <section aria-labelledby="gas-h">
-          <h2 id="gas-h" className="text-lg font-bold wide">
-            Gas
-          </h2>
-          <Panel className="mt-3 p-5">
-            {isConnected && balances.data && (
-              <p className="mb-4 text-sm text-ink-2">
-                Your ETH: <span className="num text-ink">{Number(formatEther(balances.data.eth)).toFixed(4)}</span>
-              </p>
-            )}
-            {isAnvil ? (
-              <p className="text-sm text-ink-2 text-pretty">
-                You're on a local anvil chain. Dev accounts start with 10,000 ETH, so there's nothing to claim.
-              </p>
-            ) : (
-              <>
-                <p className="text-sm text-ink-2 text-pretty">Robinhood Chain testnet ETH is free from any of these:</p>
-                <ul className="mt-3 space-y-2 text-sm">
-                  {GAS_FAUCETS.map((f) => (
-                    <li key={f.url}>
-                      <ExternalLink href={f.url}>{f.name}</ExternalLink>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            )}
-          </Panel>
-        </section>
-      </div>
+        <GasRow eth={eth} anvil={chainId === 31337} />
+      </section>
     </div>
   );
 }
 
-function TokenFaucet({ token, chainId, balance, drip }: { token: TokenRow; chainId: number; balance?: bigint; drip?: bigint }) {
+function TokenRow({
+  token,
+  chainId,
+  connected,
+  balance,
+  drip,
+}: {
+  token: Token;
+  chainId: number;
+  connected: boolean;
+  balance?: bigint;
+  drip?: bigint;
+}) {
   const refresh = useRefreshSkate();
   const tx = useFaucetTx(refresh);
-  const dripText = drip !== undefined ? `${fmtToken(drip, token.decimals)} ${token.symbol}` : token.symbol;
-  const url = tx.hash ? explorerTxUrl(chainId, tx.hash) : null;
+  const [minted, setMinted] = useState(false);
+  useEffect(() => {
+    if (tx.status !== "done") return;
+    setMinted(true);
+    const t = setTimeout(() => setMinted(false), 8_000);
+    return () => clearTimeout(t);
+  }, [tx.status, tx.hash]);
+
+  const amount = drip !== undefined ? fmtToken(drip, token.decimals) : null;
+  const busy = tx.status === "wallet" || tx.status === "pending";
+  const href = minted && tx.hash ? explorerTxUrl(chainId, tx.hash) : null;
+  const pill = "flex h-[33px] shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-semibold whitespace-nowrap";
+  // A status, so plain text with a check (no capsule).
+  const mintedText = "flex h-[33px] shrink-0 items-center gap-1.5 px-1 text-[13px] font-semibold whitespace-nowrap text-ink-2";
+
   return (
-    <li>
-      <Panel as="div" className="flex flex-wrap items-center gap-4 p-4 sm:flex-nowrap">
-        <AssetMark symbol={token.symbol} kind={token.kind === "stock" ? "stock" : "crypto"} />
-        <div className="min-w-0 flex-1">
-          <p className="font-semibold wide">{token.symbol}</p>
-          <p className="truncate text-xs text-ink-3">{token.name}</p>
-        </div>
-        <div className="text-right">
-          <p className="text-xs text-ink-3">Balance</p>
-          <p className="num text-sm">{balance !== undefined ? fmtToken(balance, token.decimals) : <Skeleton className="ml-auto h-4 w-16" />}</p>
-        </div>
-        <div className="w-full sm:w-44">
-          <ActionButton
-            chainId={chainId}
-            variant="secondary"
-            label={`Get ${dripText}`}
-            running={tx.status === "wallet" || tx.status === "pending"}
-            onClick={() => void tx.send(token.address, chainId)}
-          />
-        </div>
-        {(tx.status === "done" || tx.status === "error") && (
-          <p className="w-full text-xs" role="status">
-            {tx.status === "done" ? (
-              <span className="inline-flex items-center gap-1 text-blue">
-                <CheckIcon width={14} height={14} /> Minted {dripText}.{" "}
-                {url ? <ExternalLink href={url}>View transaction</ExternalLink> : tx.hash ? <span className="num text-ink-3">Tx {shortHash(tx.hash)}</span> : null}
-              </span>
-            ) : (
-              <span className="text-red">{tx.error}</span>
-            )}
+    <li className="flex items-center gap-3 p-2.5">
+      <AssetMark symbol={token.symbol} size={36} />
+      <div className="min-w-0 flex-1">
+        <p className="flex min-w-0 items-baseline gap-2">
+          <span className="text-[15px] font-semibold">{token.symbol}</span>
+          <span className="truncate text-xs text-ink-3">{token.name}</span>
+        </p>
+        {tx.status === "error" ? (
+          <p role="alert" className="mt-0.5 truncate text-[13px] font-medium text-down" title={tx.error}>
+            {tx.error}
           </p>
+        ) : connected ? (
+          <p className="num mt-0.5 text-[13px] font-medium text-ink-3">
+            {balance !== undefined ? fmtToken(balance, token.decimals) : <Skeleton className="mt-1 h-3 w-14" />}
+          </p>
+        ) : null}
+      </div>
+      <span aria-live="polite" className="flex shrink-0">
+        {minted ? (
+          href ? (
+            <a href={href} target="_blank" rel="noreferrer noopener" className={cn(mintedText, "transition-colors hover:text-ink")}>
+              <Check width={14} height={14} aria-hidden className="text-up" />
+              Minted
+              <span className="sr-only">{amount ? ` ${amount} ${token.symbol}` : ""}, view transaction (opens in a new tab)</span>
+            </a>
+          ) : (
+            <span className={mintedText}>
+              <Check width={14} height={14} aria-hidden className="text-up" />
+              Minted
+            </span>
+          )
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            aria-label={busy ? `Minting ${token.symbol}` : `Get ${amount ? `${amount} ` : ""}${token.symbol}`}
+            onClick={() => (connected ? void tx.send(token.address, chainId) : openConnect())}
+            className={cn(
+              pill,
+              "bg-ink text-void transition-[background-color,transform] duration-150 hover:bg-ink/90 active:scale-[0.97]",
+              "disabled:bg-chip disabled:text-ink-2",
+            )}
+          >
+            {busy ? (
+              <>
+                <Spinner className="size-3.5" />
+                {tx.status === "wallet" ? "Confirm" : "Minting"}
+              </>
+            ) : (
+              <span className="num">{amount ? `+${amount}` : "Mint"}</span>
+            )}
+          </button>
         )}
-      </Panel>
+      </span>
     </li>
+  );
+}
+
+function GasRow({ eth, anvil }: { eth: number | null; anvil: boolean }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const balance = eth !== null && <span className="num ml-2 text-ink-3">{eth < 0.0001 && eth > 0 ? "<0.0001" : eth.toFixed(4)} ETH</span>;
+  if (anvil)
+    return (
+      <div className="flex items-center gap-3 rounded-tile border border-line px-4 py-3.5 text-sm font-medium text-ink-2">
+        <Fuel width={18} height={18} aria-hidden className="shrink-0" />
+        <span>Local chain: dev accounts are prefunded{balance}</span>
+      </div>
+    );
+  return (
+    <div className="rounded-tile border border-line">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen(!open)}
+        className="flex w-full items-center gap-3 rounded-tile px-4 py-3.5 text-left text-sm"
+      >
+        <Fuel width={18} height={18} aria-hidden className="shrink-0 text-ink-2" />
+        <span className="min-w-0 flex-1 truncate font-medium text-ink-2">
+          Need gas?
+          {balance}
+        </span>
+        <span className="flex shrink-0 items-center gap-1 font-semibold text-ink">
+          Get ETH
+          <ChevronDown width={15} height={15} aria-hidden className={cn("transition-transform duration-200", open && "rotate-180")} />
+        </span>
+      </button>
+      <AnimatePresence initial={false}>
+        {open && (
+          <m.div
+            id={id}
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            className="overflow-hidden"
+          >
+            <ul className="px-1.5 pb-1.5">
+              {GAS_FAUCETS.map((f) => (
+                <li key={f.url}>
+                  <a
+                    href={f.url}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    className="flex items-center justify-between gap-3 rounded-xl px-2.5 py-2.5 text-sm font-medium text-ink-2 transition-colors hover:bg-raised hover:text-ink"
+                  >
+                    {f.name}
+                    <ArrowUpRight width={15} height={15} aria-hidden className="shrink-0" />
+                    <span className="sr-only"> (opens in a new tab)</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </m.div>
+        )}
+      </AnimatePresence>
+    </div>
   );
 }

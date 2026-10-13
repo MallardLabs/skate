@@ -1,211 +1,207 @@
-import type { ActivityItem, ActivityKind } from "@skate/sdk";
+import type { ActivityItem } from "@skate/sdk";
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { CloudOff, History, Wallet } from "lucide-react";
+import { m } from "motion/react";
 import { useMemo, useState } from "react";
-import { ConnectPrompt, NetworkGate } from "../components/gates";
-import { ExternalIcon, PositionsIcon } from "../components/icons";
-import { AssetMark, buttonClass, Notice, Panel, Segmented, Skeleton } from "../components/ui";
+import { ActivityRow, matchesFilter, type ActivityFilter } from "../components/activity/ActivityRow";
+import { NetworkStateCard, stateAction, StateCard } from "../components/StateCard";
+import { Skeleton } from "../components/ui";
 import { useActivity } from "../lib/activity";
 import { cn } from "../lib/cn";
-import { fmtToken, shortAddr } from "../lib/format";
-import { MARKET_META, sortMarkets, useNetwork } from "../lib/skate";
+import { openConnect } from "../lib/connect";
+import { useNetwork } from "../lib/skate";
 import { useTitle } from "../lib/useTitle";
-import { explorerTxUrl } from "../lib/wagmi";
 
 export const Route = createFileRoute("/activity")({ component: Activity });
 
-const LABELS: Record<ActivityKind, string> = {
-  open: "Opened position",
-  increase: "Increased leverage",
-  decrease: "Reduced leverage",
-  close: "Closed position",
-  deposit: "Added collateral",
-  withdraw: "Withdrew collateral",
-  borrow: "Borrowed",
-  repay: "Repaid debt",
-  liquidation: "Liquidated",
-  authorize: "Enabled Skate on Morpho",
-};
+/** Where the page's empty and gated states sit: the same height as on Portfolio. */
+const PLACE = "mt-8 sm:mt-14";
+
+const FILTERS: { value: ActivityFilter; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "open", label: "Open" },
+  { value: "adjust", label: "Adjust" },
+  { value: "close", label: "Close" },
+];
 
 const dayFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const yearDayFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
-const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 
-const signed = (x: bigint, decimals: number, digits: number) =>
-  `${x > 0n ? "+" : x < 0n ? "−" : ""}${fmtToken(x < 0n ? -x : x, decimals, digits)}`;
+function dayLabel(ts: number | undefined, today: Date) {
+  if (!ts) return "Earlier";
+  const d = new Date(ts * 1000);
+  const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((start(today) - start(d)) / 86_400_000);
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Yesterday";
+  return (d.getFullYear() === today.getFullYear() ? dayFmt : yearDayFmt).format(d);
+}
 
 function Activity() {
   useTitle("Activity");
-  const { status, isConnected, deployment } = useNetwork();
+  const { status, isConnected } = useNetwork();
   const activity = useActivity();
-  const [filter, setFilter] = useState("all");
+  const [filter, setFilter] = useState<ActivityFilter>("all");
 
-  const markets = deployment ? sortMarkets(deployment.markets) : [];
-  const items = useMemo(
-    () => activity.data?.filter((i) => filter === "all" || i.market?.symbol === filter) ?? null,
-    [activity.data, filter],
-  );
   const days = useMemo(() => {
+    if (!activity.data) return null;
+    const today = new Date();
     const out: { label: string; items: ActivityItem[] }[] = [];
-    const thisYear = new Date().getFullYear();
-    for (const i of items ?? []) {
-      const d = new Date((i.timestamp ?? 0) * 1000);
-      const label = (d.getFullYear() === thisYear ? dayFmt : yearDayFmt).format(d);
+    for (const i of activity.data) {
+      if (!matchesFilter(i, filter)) continue;
+      const label = dayLabel(i.timestamp, today);
       const last = out.at(-1);
       if (last?.label === label) last.items.push(i);
       else out.push({ label, items: [i] });
     }
     return out;
-  }, [items]);
+  }, [activity.data, filter]);
+
+  const hasAny = (activity.data?.length ?? 0) > 0;
+  // Pills while loading (no layout jump) and once there's something to filter.
+  const showPills = isConnected && status.kind === "ok" && !(activity.isError && !activity.data) && (!activity.data || hasAny);
 
   return (
-    <div>
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="display text-4xl sm:text-5xl">Activity</h1>
-          <p className="mt-2 text-ink-2">Every open, adjustment, close and liquidation on your positions.</p>
-        </div>
-        {isConnected && status.kind === "ok" && markets.length > 1 && (
-          <Segmented
-            label="Filter by market"
-            size="sm"
-            value={filter}
-            onChange={setFilter}
-            options={[{ value: "all", label: "All" }, ...markets.map((m) => ({ value: m.symbol, label: m.symbol }))]}
-          />
-        )}
-      </div>
+    <div className="mx-auto w-full max-w-[640px] pt-2 sm:pt-4">
+      <h1 className="sr-only">Activity</h1>
+      {showPills && <FilterPills value={filter} onChange={setFilter} />}
 
-      <div className="mt-8">
+      <div className={cn(showPills && "mt-5")}>
         {!isConnected ? (
-          <ConnectPrompt
-            title="Connect a wallet to see your activity"
-            body="Skate rebuilds your history from Morpho Blue events on-chain. Nothing is stored anywhere else."
+          <StateCard
+            icon={Wallet}
+            title="Connect to see your activity"
+            body="Opens, adjustments, closes and liquidations."
+            action={
+              <button type="button" onClick={openConnect} className={stateAction()}>
+                Connect wallet
+              </button>
+            }
+            className={PLACE}
           />
         ) : status.kind !== "ok" ? (
-          <NetworkGate status={status} />
-        ) : activity.isError ? (
-          <Notice tone="danger" title="Couldn't read your activity">
-            The RPC didn't answer. It retries automatically.
-          </Notice>
-        ) : !items ? (
-          <Panel className="divide-y divide-line px-5 sm:px-6">
-            {[0, 1, 2].map((i) => (
-              <div key={i} className="flex items-center gap-3 py-4">
-                <Skeleton className="size-10 rounded-full" />
-                <div className="flex-1 space-y-2">
-                  <Skeleton className="h-3.5 w-40" />
-                  <Skeleton className="h-4 w-20" />
-                </div>
-                <Skeleton className="h-4 w-24" />
-              </div>
-            ))}
-          </Panel>
-        ) : items.length === 0 ? (
-          <Panel className="flex flex-col items-start gap-4 p-6 sm:p-8">
-            <span className="flex size-11 items-center justify-center rounded-full bg-blue-wash text-blue">
-              <PositionsIcon />
-            </span>
-            <div>
-              <h2 className="text-lg font-semibold wide">{filter === "all" ? "No activity yet" : `No ${filter} activity yet`}</h2>
-              <p className="mt-1.5 max-w-[56ch] text-sm text-ink-2 text-pretty">
-                Opens, adjustments, closes and liquidations show up here as soon as they land on-chain.
-              </p>
-            </div>
-            <Link to="/multiply/$symbol" params={{ symbol: filter === "all" ? "NVDA" : filter }} className={buttonClass("primary")}>
-              Open a leveraged long
-            </Link>
-          </Panel>
+          <NetworkStateCard status={status} className={PLACE} />
+        ) : activity.isError && !activity.data ? (
+          <StateCard
+            icon={CloudOff}
+            title="Couldn't load your activity"
+            body="The RPC didn't answer."
+            action={
+              <button type="button" onClick={() => void activity.refetch()} className={stateAction("secondary")}>
+                Try again
+              </button>
+            }
+            className={PLACE}
+          />
+        ) : !days ? (
+          <LoadingList />
+        ) : !hasAny ? (
+          <StateCard
+            icon={History}
+            title="No activity yet"
+            body="Your opens and closes will show here."
+            action={
+              <Link to="/" className={stateAction()}>
+                Open a long
+              </Link>
+            }
+            className={PLACE}
+          />
+        ) : days.length === 0 ? (
+          <StateCard
+            icon={History}
+            title={`No ${filter === "open" ? "opens" : filter === "adjust" ? "adjustments" : "closes"} yet`}
+            body="Nothing matches this filter."
+            action={
+              <button type="button" onClick={() => setFilter("all")} className={stateAction("secondary")}>
+                Show all
+              </button>
+            }
+          />
         ) : (
-          <Panel className="px-5 sm:px-6">
-            {days.map((day) => (
-              <section key={day.label} aria-label={day.label} className="flex flex-col gap-x-6 border-b border-line py-2 last:border-b-0 sm:flex-row">
-                <h2 className="num shrink-0 pt-3 text-[13px] text-ink-3 sm:w-24 sm:pt-6">{day.label}</h2>
-                <ul className="min-w-0 flex-1 divide-y divide-line">
-                  {day.items.map((i) => (
-                    <li key={`${i.txHash}:${i.market?.id ?? "auth"}`}>
-                      <ActivityRow item={i} chainId={status.chainId} />
-                    </li>
+          // Keyed by filter so the rows stagger in again when it changes.
+          <div key={filter} className="flex flex-col gap-5">
+            {days.map((day, d) => (
+              <section key={day.label} aria-labelledby={`day-${d}`}>
+                <h2 id={`day-${d}`} className="px-1 text-[13px] font-medium text-ink-3">
+                  {day.label}
+                </h2>
+                <ul className="mt-1.5 rounded-[22px] border border-line bg-panel p-1.5">
+                  {day.items.map((i, k) => (
+                    <ActivityRow key={`${i.txHash}:${i.market?.id ?? "auth"}`} item={i} chainId={status.chainId} index={k} />
                   ))}
                 </ul>
               </section>
             ))}
-          </Panel>
+          </div>
         )}
       </div>
     </div>
   );
 }
 
-function ActivityRow({ item: i, chainId }: { item: ActivityItem; chainId: number }) {
-  const m = i.market;
-  const sym = m?.symbol;
-  const dec = m?.collateral.decimals ?? 18;
-  const liquidated = i.kind === "liquidation";
-  const href = explorerTxUrl(chainId, i.txHash);
-  const time = i.timestamp ? timeFmt.format(new Date(i.timestamp * 1000)) : null;
-
-  let primary: string | null = null;
-  let secondary: string | null = null;
-  if (liquidated && i.liquidation) {
-    primary = `−${fmtToken(i.liquidation.seized, dec, 4)} ${sym}`;
-    secondary = `${fmtToken(i.liquidation.repaid, 6, 2)} USDG debt repaid`;
-  } else if (m) {
-    if (i.collateralDelta !== 0n) primary = `${signed(i.collateralDelta, dec, 4)} ${sym}`;
-    if (i.debtDelta !== 0n) {
-      const debt = `${signed(i.debtDelta, 6, 2)} USDG debt`;
-      if (primary) secondary = debt;
-      else primary = debt;
-    }
-  }
-  const after =
-    m && i.after && i.kind !== "close" && (i.after.collateral > 0n || i.after.borrowShares > 0n)
-      ? `Position: ${fmtToken(i.after.collateral, dec, 4)} ${sym}${i.after.borrowShares === 0n ? ", no debt" : ""}`
-      : null;
-
-  const body = (
-    <div className="flex items-center gap-3 py-4">
-      {m ? (
-        <AssetMark symbol={m.symbol} kind={MARKET_META[m.symbol]?.kind ?? "crypto"} />
-      ) : (
-        <span aria-hidden className="flex size-10 shrink-0 items-center justify-center rounded-full bg-blue-wash text-blue">
-          <PositionsIcon />
-        </span>
-      )}
-      <div className="min-w-0 flex-1">
-        <p className={cn("text-[13px]", liquidated ? "font-medium text-red" : "text-ink-3")}>
-          {i.kind === "authorize" && i.authorized === false ? "Revoked Skate on Morpho" : LABELS[i.kind]}
-          {sym && (
-            <>
-              {" "}
-              <span className="hidden sm:inline">
-                on <span className={liquidated ? undefined : "text-ink-2"}>{sym}</span>
-              </span>
-            </>
-          )}
-        </p>
-        <p className="mt-0.5 truncate text-sm font-semibold text-ink">
-          {liquidated && i.liquidation ? `by ${shortAddr(i.liquidation.liquidator)}` : (MARKET_META[sym ?? ""]?.name ?? sym ?? "Bundler3 adapter")}
-          {time && <span className="num ml-2 font-normal text-ink-3">{time}</span>}
-        </p>
-      </div>
-      <div className="shrink-0 text-right">
-        {primary ? <p className={cn("num text-sm font-semibold", liquidated ? "text-red" : "text-ink")}>{primary}</p> : <p className="text-ink-3">–</p>}
-        {secondary && <p className="num mt-0.5 text-[13px] text-ink-3">{secondary}</p>}
-        {after && <p className="num mt-0.5 hidden text-[13px] text-ink-3 sm:block">{after}</p>}
-        {liquidated && i.liquidation && i.liquidation.badDebt > 0n && (
-          <p className="num mt-0.5 text-[13px] text-red">{fmtToken(i.liquidation.badDebt, 6, 2)} USDG bad debt</p>
-        )}
-      </div>
-      {href && <ExternalIcon width={14} height={14} className="hidden shrink-0 text-ink-3 sm:block" />}
+function FilterPills({ value, onChange }: { value: ActivityFilter; onChange: (f: ActivityFilter) => void }) {
+  return (
+    <div role="radiogroup" aria-label="Filter activity" className="flex items-center gap-1">
+      {FILTERS.map((f) => {
+        const active = f.value === value;
+        return (
+          <button
+            key={f.value}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            onClick={() => onChange(f.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+              e.preventDefault();
+              const i = FILTERS.findIndex((x) => x.value === value);
+              const next = FILTERS[(i + (e.key === "ArrowRight" ? 1 : FILTERS.length - 1)) % FILTERS.length]!;
+              onChange(next.value);
+              (e.currentTarget.parentElement?.children[FILTERS.indexOf(next)] as HTMLElement | undefined)?.focus();
+            }}
+            tabIndex={active ? 0 : -1}
+            className={cn(
+              "relative h-[31px] rounded-full px-3.5 text-[13px] font-semibold transition-colors",
+              active ? "text-ink" : "text-ink-2 hover:text-ink",
+            )}
+          >
+            {active && (
+              <m.span
+                layoutId="activity-filter"
+                className="absolute inset-0 rounded-full border border-line-strong bg-chip"
+                transition={{ type: "spring", stiffness: 500, damping: 40 }}
+              />
+            )}
+            <span className="relative">{f.label}</span>
+          </button>
+        );
+      })}
     </div>
   );
+}
 
-  return href ? (
-    <a href={href} target="_blank" rel="noreferrer noopener" className="block rounded-md hover:bg-sunk/60 -mx-2 px-2">
-      {body}
-      <span className="sr-only"> (view transaction, opens in a new tab)</span>
-    </a>
-  ) : (
-    body
+function LoadingList() {
+  return (
+    <div role="status" className="flex flex-col gap-5">
+      <span className="sr-only">Loading activity</span>
+      {[3, 2].map((n, d) => (
+        <div key={d}>
+          <Skeleton className="ml-1 h-3.5 w-12" />
+          <div className="mt-2 rounded-[22px] border border-line bg-panel p-1.5">
+            {Array.from({ length: n }, (_, i) => (
+              <div key={i} className="flex items-center gap-3.5 px-3.5 py-3">
+                <Skeleton className="size-10 rounded-full" />
+                <div className="flex-1 space-y-2">
+                  <Skeleton className="h-4 w-36" />
+                  <Skeleton className="h-3 w-24" />
+                </div>
+                <Skeleton className="h-3.5 w-12" />
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
   );
 }

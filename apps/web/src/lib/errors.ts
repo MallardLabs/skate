@@ -1,8 +1,9 @@
-import { morphoErrors, swapperAbi } from "@skate/sdk";
+import { morphoErrors, PriceDeviationError, StalePriceError, universalRouterAbi } from "@skate/sdk";
 import { BaseError, decodeErrorResult, type Hex, UserRejectedRequestError } from "viem";
+import { isYieldMarket } from "./skate";
 
 const errorAbi = [
-  ...swapperAbi,
+  ...universalRouterAbi,
   { type: "error", name: "Error", inputs: [{ name: "message", type: "string" }] },
 ] as const;
 
@@ -23,13 +24,31 @@ function fromRevertString(msg: string): string {
   const m = msg.toLowerCase();
   const hit = Object.entries(morphoErrors).find(([k]) => m.includes(k));
   if (hit) return hit[1];
-  if (m.includes("transfer amount exceeds balance")) return "Your wallet balance is too low for this amount.";
-  if (m.includes("allowance")) return "The token approval is too low. Approve again and retry.";
-  return `The transaction would revert: ${msg}`;
+  if (m.includes("transfer amount exceeds balance")) return "Balance too low.";
+  if (m.includes("allowance")) return "Approval too low. Try again.";
+  return `Would revert: ${msg}`;
+}
+
+/**
+ * A refused swap, in words. A yield token's oracle is its issuer's exchange rate, so for it the pool is off the rate,
+ * not the market; on the way out that means the pool trades below the rate.
+ */
+function deviationMessage(ctx: ErrorContext): string {
+  if (ctx.symbol && isYieldMarket(ctx.symbol))
+    return ctx.exit
+      ? `Pool is below ${ctx.symbol}'s rate. Close with your USDG instead, or wait.`
+      : `Pool price is too far from ${ctx.symbol}'s rate. Try a smaller amount or wait.`;
+  return "Pool price is too far from the oracle. Try a smaller amount or wait.";
+}
+
+/** Which market an action is on, and whether it reduces the position. */
+export interface ErrorContext {
+  symbol?: string;
+  exit?: boolean;
 }
 
 /** Turn wallet / RPC / revert errors into one plain sentence that says what happened and what to do. */
-export function friendlyError(e: unknown): string {
+export function friendlyError(e: unknown, ctx: ErrorContext = {}): string {
   const text = [
     e instanceof BaseError ? e.details : "",
     e instanceof BaseError ? e.shortMessage : "",
@@ -43,19 +62,29 @@ export function friendlyError(e: unknown): string {
     text.includes("user rejected") ||
     text.includes("user denied")
   ) {
-    return "You declined the request in your wallet. Nothing was sent.";
+    return "Declined in wallet. Nothing was sent.";
   }
+
+  // Raised while planning, before anything is signed: the pool is too far from the oracle to trade safely, or the
+  // price is too old to add leverage on. The SDK's other planning errors are already plain and pass through.
+  if (e instanceof PriceDeviationError) return deviationMessage(ctx);
+  if (e instanceof StalePriceError) return e.message;
 
   const data = findRevertData(e);
   if (data) {
     try {
       const decoded = decodeErrorResult({ abi: errorAbi, data });
-      if (decoded.errorName === "Slippage") {
-        const [out, min] = decoded.args as readonly [bigint, bigint];
+      if (decoded.errorName === "V4TooLittleReceived") {
+        const [min, out] = decoded.args as readonly [bigint, bigint];
         const short = min > 0n ? Number(((min - out) * 10_000n) / min) / 100 : 0;
-        return `The price moved ${short.toFixed(2)}% past your slippage limit before the transaction landed. Try again, or raise slippage.`;
+        return `Price moved ${short.toFixed(2)}% past your limit. Nothing was traded.`;
       }
-      if (decoded.errorName === "UnknownAsset") return "The swap venue doesn't support this token.";
+      if (decoded.errorName === "V4TooLittleReceivedPerHopSingle") {
+        return "Swap would fill too far below the oracle. Nothing was traded.";
+      }
+      if (decoded.errorName === "TransactionDeadlinePassed") {
+        return "Transaction expired. Nothing was traded.";
+      }
       if (decoded.errorName === "Error") return fromRevertString(String(decoded.args[0]));
     } catch {
       /* not an error we know how to decode */
@@ -64,16 +93,18 @@ export function friendlyError(e: unknown): string {
 
   const hit = Object.entries(morphoErrors).find(([k]) => text.includes(k));
   if (hit) return hit[1];
-  if (text.includes("slippage")) return "The price moved past your slippage limit. Try again, or raise slippage.";
-  if (text.includes("insufficient funds")) return "Not enough ETH to pay gas on this network. Grab some from a faucet.";
-  if (text.includes("exceeds balance")) return "Your wallet balance is too low for this amount.";
-  if (text.includes("allowance")) return "The token approval is too low. Approve again and retry.";
-  if (text.includes("chain mismatch") || text.includes("does not match the target chain")) {
-    return "Your wallet is on a different network. Switch networks and try again.";
+  if (text.includes("slippage") || text.includes("v4toolittlereceived")) {
+    return "Price moved past your limit. Nothing was traded.";
   }
+  if (text.includes("transactiondeadlinepassed")) return "Transaction expired. Nothing was traded.";
+  if (text.includes("insufficient funds")) return "Not enough ETH for gas.";
+  if (text.includes("exceeds balance")) return "Balance too low.";
+  if (text.includes("allowance")) return "Approval too low. Try again.";
+  if (text.includes("chain mismatch") || text.includes("does not match the target chain")) return "Wrong network. Switch and try again.";
   if (text.includes("failed to fetch") || text.includes("timed out") || text.includes("http request failed")) {
-    return "The network RPC didn't respond. Check your connection and try again.";
+    return "Network didn't respond. Try again.";
   }
-  if (e instanceof BaseError) return e.shortMessage;
-  return e instanceof Error ? e.message : "Something went wrong.";
+  // Some reverts carry no reason at all; never return an empty message.
+  const raw = (e instanceof BaseError ? e.shortMessage : e instanceof Error ? e.message : "").trim();
+  return raw || "Something went wrong. Try again.";
 }

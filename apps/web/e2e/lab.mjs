@@ -1,9 +1,9 @@
 // Liquidation lab in the browser, on Robinhood Chain testnet with the dev-only "Dev key" wallet:
-// faucet LAB -> open 3x on /multiply/LAB -> /positions -> crash LAB just below the liquidation price (lab:price) ->
-// health meter goes red ("Liquidatable") -> optionally liquidate (lab:liquidate) -> reset LAB to $100.
+// faucet LAB -> open 3x on Trade -> Portfolio -> crash LAB just below the liquidation price (lab:price) ->
+// the row turns red ("Can be liquidated now") -> optionally liquidate (lab:liquidate) -> reset LAB to $100.
 // Prereqs: SKATE_DEV_WALLET_PK (a funded throwaway) in apps/web/.env.lab.local, `pnpm dev:lab` on :5173, and the
 // deployer's env loaded for the price/liquidate helpers: set -a; . contracts/.env; set +a
-// Usage: node e2e/lab.mjs [--base http://localhost:5173] [--liquidate] [--equity 10] [--theme light] [--width 1440]
+// Usage: node e2e/lab.mjs [--base http://localhost:5173] [--liquidate] [--equity 10] [--width 1440]
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,7 +17,6 @@ const opt = (k, d) => {
   return i >= 0 ? args[i + 1] : d;
 };
 const BASE = opt("--base", "http://localhost:5173");
-const theme = opt("--theme", "light");
 const width = Number(opt("--width", "1440"));
 const equity = opt("--equity", "10");
 const doLiquidate = args.includes("--liquidate");
@@ -38,25 +37,41 @@ const lab = (script, ...rest) => {
 };
 
 const browser = await chromium.launch();
-const ctx = await browser.newContext({ viewport: { width, height: 1000 } });
-await ctx.addInitScript((t) => {
-  localStorage.setItem("skate.theme", t);
+const ctx = await browser.newContext({ viewport: { width, height: 1000 }, reducedMotion: "reduce" });
+await ctx.addInitScript(() => {
   localStorage.setItem("skate.devkey.connected", "1");
-}, theme);
+  // Skip the first-load intro and the onboarding tour.
+  localStorage.setItem("skate9:onboarded", "1");
+  sessionStorage.setItem("skate9:intro", "1");
+});
 const page = await ctx.newPage();
 const problems = [];
 page.on("console", (m) => m.type() === "error" && problems.push(`console: ${m.text()}`));
 page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
 
 const shot = async (name) => {
-  await page.addStyleTag({ content: "header{position:relative!important} #root>div{position:relative} nav.fixed{position:absolute!important}" });
-  const path = join(OUT, `lab-${name}-${width}-${theme}.png`);
+  const path = join(OUT, `lab-${name}-${width}.png`);
   await page.screenshot({ path, fullPage: true });
   console.log(`  screenshot ${path}`);
 };
 const step = (s) => console.log(`\n» ${s}`);
 const T = 90_000;
-const meterText = (card) => card.getByRole("meter", { name: "Distance to liquidation" }).getAttribute("aria-valuetext");
+
+/** Waits until an enabled button's text matches `re`. */
+const enabled = (re) =>
+  page.waitForFunction(
+    (src) => [...document.querySelectorAll("button")].some((b) => new RegExp(src).test(b.textContent?.trim() ?? "") && !b.disabled),
+    re.source,
+    { timeout: T },
+  );
+/** Sets the leverage ruler (a native range input) the way a drag would. */
+const setRange = (locator, value) =>
+  locator.evaluate((el, v) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, String(v));
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  }, value);
+/** The row's equity / P&L / liquidation columns, on one line. */
+const summary = async (card) => (await card.locator("dl").first().innerText()).replace(/\s+/g, " ");
 
 let crashed = false;
 try {
@@ -64,59 +79,51 @@ try {
 
   step("Faucet: mint LAB");
   await page.goto(`${BASE}/faucet`, { waitUntil: "networkidle" });
-  const labRow = page.locator("li", { has: page.getByText("Liquidation Lab (mock)") });
-  await labRow.getByRole("button", { name: /^Get .*LAB/ }).click({ timeout: T });
-  await labRow.getByText(/Minted/).waitFor({ timeout: T });
-  console.log("  minted:", await labRow.getByText(/Minted/).innerText());
+  const labRow = page.locator("li", { has: page.getByText("LAB", { exact: true }) });
+  await labRow.getByRole("button", { name: /^Get .*LAB$/ }).click({ timeout: T });
+  await labRow.getByText("Minted").waitFor({ timeout: T });
   await shot("1-faucet");
 
-  step(`Multiply: open 3x LAB with ${equity} LAB`);
-  await page.goto(`${BASE}/multiply/LAB`, { waitUntil: "networkidle" });
+  step(`Trade: open 3x LAB with ${equity} LAB`);
+  await page.goto(`${BASE}/?m=LAB`, { waitUntil: "networkidle" });
+  const picker = page.getByRole("button", { name: /^Deposit token: / });
+  if (!(await picker.getAttribute("aria-label")).endsWith("LAB")) {
+    await picker.click();
+    await page.getByRole("listbox", { name: "Deposit token" }).getByRole("option").filter({ hasText: "LAB" }).getByRole("button").click();
+  }
   await page.getByLabel("Amount of LAB").fill(equity);
-  await page.getByRole("button", { name: "3×", exact: true }).click();
-  const open3 = /^(Open 3\.00× long|Increase to 3\.00×)$/;
-  await page.waitForFunction(
-    (src) => [...document.querySelectorAll("button")].some((b) => new RegExp(src).test(b.textContent?.trim() ?? "") && !b.disabled),
-    open3.source,
-    { timeout: T },
-  );
-  await shot("2-multiply-preview");
+  await setRange(page.getByRole("slider", { name: "Leverage" }), 3);
+  const open3 = /^(Open 3× long|Increase to 3\.00×)$/;
+  await enabled(open3);
+  await shot("2-trade-preview");
   await page.getByRole("button", { name: open3 }).click();
-  await page.getByText(/position is open/).waitFor({ timeout: T });
-  await shot("3-multiply-opened");
+  await page.getByText(/LAB (long open|now at)/).waitFor({ timeout: T });
+  await shot("3-trade-opened");
 
-  step("Positions: healthy LAB position");
+  step("Portfolio: healthy LAB position");
   await page.getByRole("link", { name: "View position" }).click();
-  await page.waitForURL(/positions/);
+  await page.waitForURL(/portfolio/);
   const card = page.getByRole("article", { name: "LAB position" });
   await card.waitFor({ timeout: T });
-  console.log("  leverage:", await card.locator(".text-5xl").innerText(), "| meter:", await meterText(card));
-  await shot("4-positions-healthy");
+  console.log("  leverage:", await card.locator(":is(h2, h3) + span").innerText(), "|", await summary(card));
+  await shot("4-portfolio-healthy");
 
   step("Crash LAB 0.5% below the liquidation price");
   crashed = true;
   lab("lab:price", "liq", user, "50");
   // The app polls snapshots every 15s; reload to see it immediately.
   await page.reload({ waitUntil: "networkidle" });
-  await page.waitForFunction(
-    () => /^Liquidatable/.test(document.querySelector('article[aria-label="LAB position"] [role="meter"]')?.getAttribute("aria-valuetext") ?? ""),
-    null,
-    { timeout: T },
-  );
-  console.log("  meter:", await meterText(card));
-  await shot("5-positions-liquidatable");
+  await card.getByText("Can be liquidated now").waitFor({ timeout: T });
+  console.log("  ", await summary(card));
+  await shot("5-portfolio-liquidatable");
 
   if (doLiquidate) {
     step("Liquidate the whole debt");
     lab("lab:liquidate", user);
     await page.reload({ waitUntil: "networkidle" });
-    await page.waitForFunction(
-      () => document.querySelector('article[aria-label="LAB position"] [role="meter"]')?.getAttribute("aria-valuetext") === "No debt",
-      null,
-      { timeout: T },
-    );
-    console.log("  meter:", await meterText(card));
-    await shot("6-positions-liquidated");
+    await card.getByText("Can be liquidated now").waitFor({ state: "detached", timeout: T });
+    console.log("  after:", await summary(card));
+    await shot("6-portfolio-liquidated");
   }
   console.log("\nLAB E2E PASSED");
 } catch (e) {

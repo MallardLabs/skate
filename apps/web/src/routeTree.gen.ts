@@ -12,8 +12,14 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ActivityRouteImport } from './routes/activity'
 import { Route as CompareRouteImport } from './routes/compare'
+import { Route as DocsRouteImport } from './routes/docs'
+import { Route as EarnRouteImport } from './routes/earn'
 import { Route as FaucetRouteImport } from './routes/faucet'
+import { Route as PortfolioRouteImport } from './routes/portfolio'
 import { Route as PositionsRouteImport } from './routes/positions'
+import { Route as PrivacyRouteImport } from './routes/privacy'
+import { Route as TermsRouteImport } from './routes/terms'
+import { Route as DocsAdvancedRouteImport } from './routes/docs_.advanced'
 import { Route as MultiplySymbolRouteImport } from './routes/multiply.$symbol'
 
 const IndexRoute = IndexRouteImport.update({
@@ -31,14 +37,44 @@ const CompareRoute = CompareRouteImport.update({
   path: '/compare',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DocsRoute = DocsRouteImport.update({
+  id: '/docs',
+  path: '/docs',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const EarnRoute = EarnRouteImport.update({
+  id: '/earn',
+  path: '/earn',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const FaucetRoute = FaucetRouteImport.update({
   id: '/faucet',
   path: '/faucet',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PortfolioRoute = PortfolioRouteImport.update({
+  id: '/portfolio',
+  path: '/portfolio',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PositionsRoute = PositionsRouteImport.update({
   id: '/positions',
   path: '/positions',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PrivacyRoute = PrivacyRouteImport.update({
+  id: '/privacy',
+  path: '/privacy',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TermsRoute = TermsRouteImport.update({
+  id: '/terms',
+  path: '/terms',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsAdvancedRoute = DocsAdvancedRouteImport.update({
+  id: '/docs_/advanced',
+  path: '/docs/advanced',
   getParentRoute: () => rootRouteImport,
 } as any)
 const MultiplySymbolRoute = MultiplySymbolRouteImport.update({
@@ -51,16 +87,28 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/activity': typeof ActivityRoute
   '/compare': typeof CompareRoute
+  '/docs': typeof DocsRoute
+  '/earn': typeof EarnRoute
   '/faucet': typeof FaucetRoute
+  '/portfolio': typeof PortfolioRoute
   '/positions': typeof PositionsRoute
+  '/privacy': typeof PrivacyRoute
+  '/terms': typeof TermsRoute
+  '/docs/advanced': typeof DocsAdvancedRoute
   '/multiply/$symbol': typeof MultiplySymbolRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/activity': typeof ActivityRoute
   '/compare': typeof CompareRoute
+  '/docs': typeof DocsRoute
+  '/earn': typeof EarnRoute
   '/faucet': typeof FaucetRoute
+  '/portfolio': typeof PortfolioRoute
   '/positions': typeof PositionsRoute
+  '/privacy': typeof PrivacyRoute
+  '/terms': typeof TermsRoute
+  '/docs/advanced': typeof DocsAdvancedRoute
   '/multiply/$symbol': typeof MultiplySymbolRoute
 }
 export interface FileRoutesById {
@@ -68,8 +116,14 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/activity': typeof ActivityRoute
   '/compare': typeof CompareRoute
+  '/docs': typeof DocsRoute
+  '/earn': typeof EarnRoute
   '/faucet': typeof FaucetRoute
+  '/portfolio': typeof PortfolioRoute
   '/positions': typeof PositionsRoute
+  '/privacy': typeof PrivacyRoute
+  '/terms': typeof TermsRoute
+  '/docs_/advanced': typeof DocsAdvancedRoute
   '/multiply/$symbol': typeof MultiplySymbolRoute
 }
 export interface FileRouteTypes {
@@ -78,24 +132,42 @@ export interface FileRouteTypes {
     | '/'
     | '/activity'
     | '/compare'
+    | '/docs'
+    | '/earn'
     | '/faucet'
+    | '/portfolio'
     | '/positions'
+    | '/privacy'
+    | '/terms'
+    | '/docs/advanced'
     | '/multiply/$symbol'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/activity'
     | '/compare'
+    | '/docs'
+    | '/earn'
     | '/faucet'
+    | '/portfolio'
     | '/positions'
+    | '/privacy'
+    | '/terms'
+    | '/docs/advanced'
     | '/multiply/$symbol'
   id:
     | '__root__'
     | '/'
     | '/activity'
     | '/compare'
+    | '/docs'
+    | '/earn'
     | '/faucet'
+    | '/portfolio'
     | '/positions'
+    | '/privacy'
+    | '/terms'
+    | '/docs_/advanced'
     | '/multiply/$symbol'
   fileRoutesById: FileRoutesById
 }
@@ -103,8 +175,14 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ActivityRoute: typeof ActivityRoute
   CompareRoute: typeof CompareRoute
+  DocsRoute: typeof DocsRoute
+  EarnRoute: typeof EarnRoute
   FaucetRoute: typeof FaucetRoute
+  PortfolioRoute: typeof PortfolioRoute
   PositionsRoute: typeof PositionsRoute
+  PrivacyRoute: typeof PrivacyRoute
+  TermsRoute: typeof TermsRoute
+  DocsAdvancedRoute: typeof DocsAdvancedRoute
   MultiplySymbolRoute: typeof MultiplySymbolRoute
 }
 
@@ -131,6 +209,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CompareRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/docs': {
+      id: '/docs'
+      path: '/docs'
+      fullPath: '/docs'
+      preLoaderRoute: typeof DocsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/earn': {
+      id: '/earn'
+      path: '/earn'
+      fullPath: '/earn'
+      preLoaderRoute: typeof EarnRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/faucet': {
       id: '/faucet'
       path: '/faucet'
@@ -138,11 +230,39 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof FaucetRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/portfolio': {
+      id: '/portfolio'
+      path: '/portfolio'
+      fullPath: '/portfolio'
+      preLoaderRoute: typeof PortfolioRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/positions': {
       id: '/positions'
       path: '/positions'
       fullPath: '/positions'
       preLoaderRoute: typeof PositionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/privacy': {
+      id: '/privacy'
+      path: '/privacy'
+      fullPath: '/privacy'
+      preLoaderRoute: typeof PrivacyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/terms': {
+      id: '/terms'
+      path: '/terms'
+      fullPath: '/terms'
+      preLoaderRoute: typeof TermsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs_/advanced': {
+      id: '/docs_/advanced'
+      path: '/docs/advanced'
+      fullPath: '/docs/advanced'
+      preLoaderRoute: typeof DocsAdvancedRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/multiply/$symbol': {
@@ -159,8 +279,14 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ActivityRoute: ActivityRoute,
   CompareRoute: CompareRoute,
+  DocsRoute: DocsRoute,
+  EarnRoute: EarnRoute,
   FaucetRoute: FaucetRoute,
+  PortfolioRoute: PortfolioRoute,
   PositionsRoute: PositionsRoute,
+  PrivacyRoute: PrivacyRoute,
+  TermsRoute: TermsRoute,
+  DocsAdvancedRoute: DocsAdvancedRoute,
   MultiplySymbolRoute: MultiplySymbolRoute,
 }
 export const routeTree = rootRouteImport

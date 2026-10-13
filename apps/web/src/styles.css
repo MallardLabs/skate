@@ -1,110 +1,187 @@
 @import "tailwindcss";
-@import "@fontsource-variable/archivo/wdth.css";
-@import "@fontsource-variable/archivo/wdth-italic.css";
-
-@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/unbounded";
 
 /*
- * Skate tokens. The palette comes from an ice rink: the sheet of ice, the navy boards,
- * the blue lines (brand) and the red centre line (danger only).
+ * skate9 tokens: black and white in space. Green and red are reserved for money: green for savings and gains,
+ * red for risk and losses.
+ *
+ * Two themes: dark (space, the default) and light (daylight sky, data-theme="light" on <html>, set before the first
+ * paint by index.html; lib/theme.ts switches it). Components use these tokens and never a raw white or black, so
+ * `ink/…` is white-alpha in dark and near-black-alpha in light. Glows are dark-only; light gets soft shadows instead.
  */
 :root {
-  --ice: #edf3f7;
-  --sheet: #fbfdfe;
-  --sunk: #e1eaf0;
-  --line: #cbd8e1;
-  --line-strong: #9fb3c3;
-  --ink: #0c2236;
-  --ink-2: #405a6f;
-  --ink-3: #4f6578;
-  --blue: #1e40d8;
-  --blue-strong: #1733b0;
-  --on-blue: #ffffff;
-  --blue-wash: #dfe6ff;
-  --red: #c8202f;
-  --red-wash: #fbe2e5;
-  --amber: #8f5300;
-  --amber-wash: #fdeccd;
-  --scrim: rgb(12 34 54 / 0.45);
-  color-scheme: light;
-}
-
-:root[data-theme="dark"] {
-  --ice: #08141f;
-  --sheet: #0e1e2d;
-  --sunk: #13283a;
-  --line: #1f3649;
-  --line-strong: #35526b;
-  --ink: #e4eef5;
-  --ink-2: #a5bac9;
-  --ink-3: #8399ab;
-  --blue: #7d95ff;
-  --blue-strong: #9bafff;
-  --on-blue: #07122a;
-  --blue-wash: #17265a;
-  --red: #ff6b78;
-  --red-wash: #3b1621;
-  --amber: #f2b35b;
-  --amber-wash: #392a10;
-  --scrim: rgb(0 0 0 / 0.6);
+  --void: #000000;
+  --panel: #0b0b0d;
+  --raised: #151518;
+  --chip: #232327;
+  --chip-hover: #2b2b30;
+  --line: rgb(255 255 255 / 0.08);
+  --line-strong: rgb(255 255 255 / 0.18);
+  --ink: #ffffff;
+  --ink-2: #a1a1a8;
+  /* A step lighter than the mockups' #62626a so small labels stay above 4.5:1 on black. */
+  --ink-3: #7c7c85;
+  --up: #5be49b;
+  --down: #ff6b6b;
+  /* Translucent fills: the nav capsule and segmented tracks, the headline's reel boxes, the floating tab bar. */
+  --glass: rgb(255 255 255 / 0.04);
+  --glass-reel: rgb(255 255 255 / 0.025);
+  --tabbar: color-mix(in oklab, var(--raised) 90%, transparent);
+  --scrim: rgb(0 0 0 / 0.7);
+  /* Glows (text-shadow, filter, box-shadow) and elevation. */
+  --glow-text: 0 0 18px rgb(255 255 255 / 0.35);
+  --glow-text-up: 0 0 20px rgb(91 228 155 / 0.4);
+  --glow-line: drop-shadow(0 0 5px rgb(255 255 255 / 0.4));
+  --glow-ring: drop-shadow(0 0 6px rgb(255 255 255 / 0.7));
+  --sh-needle: 0 0 10px rgb(255 255 255 / 0.75);
+  --sh-dot: 0 0 10px rgb(255 255 255 / 0.7);
+  --sh-pop: 0 16px 48px rgb(0 0 0 / 0.9);
+  --sh-dialog: 0 24px 60px rgb(0 0 0 / 0.9);
+  --sh-tour: 0 40px 120px rgb(0 0 0 / 0.9), inset 0 1px 0 rgb(255 255 255 / 0.05);
+  --sh-drawer: -20px 0 60px rgb(0 0 0 / 0.9);
+  --sh-tabbar: 0 10px 30px rgb(0 0 0 / 0.8);
+  --sh-card: 0 0 #0000;
+  /* Chart fills: gain and loss areas fade from this opacity. */
+  --area-up: 0.25;
+  --area-down: 0.25;
+  /* The sky (components/brand.tsx): stars, the haze overhead, then the planet, its atmosphere and lit rim. */
+  --sky: #000000;
+  --star: #ffffff;
+  --haze: rgb(255 255 255 / 0.05);
+  --planet: #000000;
+  --planet-glow: inset 0 10px 60px rgb(255 255 255 / 0.12);
+  --planet-rim: 0 -1px 0 0 rgb(255 255 255 / 0.55);
+  --atmo: radial-gradient(closest-side, transparent 86%, rgb(255 255 255 / 0.14) 94%, transparent 100%);
+  --flare: radial-gradient(closest-side, rgb(255 255 255 / 0.2), rgb(255 255 255 / 0.06) 50%, transparent);
+  --tour-panel: radial-gradient(80% 60% at 50% 0%, rgb(255 255 255 / 0.08), transparent), #151518;
   color-scheme: dark;
 }
 
+/*
+ * Daylight: the same sky with the sun up. Values from docs/skate.pen (light mode), except green and red: a step darker
+ * than the mockups' #0a7f45 and #d12f2f, so small figures pass AA on chips and on their own tints too.
+ */
+[data-theme="light"] {
+  --void: #f5f4f1;
+  --panel: #ffffff;
+  --raised: #f3f2ef;
+  --chip: #e8e7e3;
+  --chip-hover: #dddcd7;
+  --line: rgb(0 0 0 / 0.08);
+  --line-strong: rgb(0 0 0 / 0.16);
+  --ink: #0a0a0b;
+  --ink-2: #4d4d54;
+  --ink-3: #66666d;
+  --up: #08743d;
+  --down: #ba2626;
+  --glass: rgb(255 255 255 / 0.6);
+  --glass-reel: rgb(255 255 255 / 0.55);
+  --tabbar: rgb(255 255 255 / 0.85);
+  --scrim: rgb(245 244 241 / 0.55);
+  --glow-text: none;
+  --glow-text-up: none;
+  --glow-line: none;
+  --glow-ring: none;
+  --sh-needle: 0 2px 6px rgb(10 10 11 / 0.2);
+  --sh-dot: 0 2px 6px rgb(10 10 11 / 0.2);
+  --sh-pop: 0 16px 48px rgb(10 10 11 / 0.12);
+  --sh-dialog: 0 24px 60px rgb(10 10 11 / 0.12);
+  --sh-tour: 0 40px 120px rgb(10 10 11 / 0.14);
+  --sh-drawer: -12px 0 60px rgb(10 10 11 / 0.12);
+  --sh-tabbar: 0 10px 30px rgb(10 10 11 / 0.12);
+  --sh-card: 0 12px 40px rgb(10 10 11 / 0.06);
+  --area-up: 0.14;
+  --area-down: 0.12;
+  --sky: linear-gradient(#ecece9, #f4f3f0 55%, #faf8f3);
+  --star: #0a0a0b;
+  --haze: rgb(255 255 255 / 0.35);
+  --planet: radial-gradient(closest-side, #ffffff 93%, #fffdf8 98.5%, #fff6e3);
+  --planet-glow: inset 0 12px 50px rgb(255 227 168 / 0.2);
+  --planet-rim: 0 -1.5px 0 0 rgb(227 181 106 / 0.55);
+  --atmo: radial-gradient(
+    closest-side,
+    rgb(255 240 210 / 0.85) 80%,
+    rgb(255 244 222 / 0.52) 84%,
+    rgb(255 248 236 / 0.2) 90%,
+    transparent 100%
+  );
+  --flare: radial-gradient(closest-side, rgb(255 206 128 / 0.32), rgb(255 222 160 / 0.1) 50%, transparent);
+  --tour-panel: radial-gradient(80% 60% at 50% 0%, rgb(255 255 255 / 0.5), transparent), linear-gradient(#ecece9, #f4f3f0 55%, #faf8f3);
+  color-scheme: light;
+}
+
+/* Rare one-offs only; prefer a token above. */
+@custom-variant light (&:where([data-theme="light"], [data-theme="light"] *));
+
 @theme inline {
-  --color-ice: var(--ice);
-  --color-sheet: var(--sheet);
-  --color-sunk: var(--sunk);
+  --color-void: var(--void);
+  --color-panel: var(--panel);
+  --color-raised: var(--raised);
+  --color-chip: var(--chip);
+  --color-chip-hover: var(--chip-hover);
   --color-line: var(--line);
   --color-line-strong: var(--line-strong);
   --color-ink: var(--ink);
   --color-ink-2: var(--ink-2);
   --color-ink-3: var(--ink-3);
-  --color-blue: var(--blue);
-  --color-blue-strong: var(--blue-strong);
-  --color-on-blue: var(--on-blue);
-  --color-blue-wash: var(--blue-wash);
-  --color-red: var(--red);
-  --color-red-wash: var(--red-wash);
-  --color-amber: var(--amber);
-  --color-amber-wash: var(--amber-wash);
+  --color-up: var(--up);
+  --color-down: var(--down);
+  --color-glass: var(--glass);
+  --color-glass-reel: var(--glass-reel);
+  --color-tabbar: var(--tabbar);
   --color-scrim: var(--scrim);
+  --color-star: var(--star);
 
-  --font-sans: "Archivo Variable", ui-sans-serif, system-ui, sans-serif;
+  --shadow-needle: var(--sh-needle);
+  --shadow-dot: var(--sh-dot);
+  --shadow-pop: var(--sh-pop);
+  --shadow-dialog: var(--sh-dialog);
+  --shadow-tour: var(--sh-tour);
+  --shadow-drawer: var(--sh-drawer);
+  --shadow-tabbar: var(--sh-tabbar);
+  --shadow-card: var(--sh-card);
+
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Unbounded Variable", "Geist Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Menlo, Consolas, monospace;
 }
 
 @theme {
-  --radius-panel: 1.125rem;
-  --radius-control: 0.625rem;
+  --radius-card: 1.75rem;
+  --radius-tile: 1.125rem;
   --z-index-header: 30;
   --z-index-tabbar: 30;
+  --z-index-popover: 40;
   --z-index-dialog: 50;
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @layer base {
   html {
-    background: var(--ice);
+    background: var(--void);
     color: var(--ink);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
+    -webkit-tap-highlight-color: transparent;
   }
   body {
     min-height: 100dvh;
-    background: var(--ice);
+    background: var(--void);
   }
   ::selection {
-    background: var(--blue-wash);
-    color: var(--ink);
+    background: color-mix(in srgb, var(--ink) 85%, transparent);
+    color: var(--void);
   }
   :focus-visible {
-    outline: 2px solid var(--blue);
+    outline: 2px solid var(--ink);
     outline-offset: 2px;
-    border-radius: 6px;
   }
   button,
-  [role="button"] {
+  [role="button"],
+  summary {
     cursor: pointer;
   }
   button:disabled {
@@ -117,92 +194,374 @@
   }
 }
 
-/* Figures: Archivo's tabular numerals, slightly wider so columns of numbers read as data. */
+/* Figures: tabular so numbers don't jitter while they roll. */
 @utility num {
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum" 1;
-  font-stretch: 106%;
 }
 
-/* Expanded italic display cut of Archivo: the "glide" voice used for headlines and the wordmark. */
+/* Unbounded: the wordmark, the leverage readout and the big numbers. */
 @utility display {
-  font-stretch: 125%;
-  font-style: italic;
-  font-weight: 800;
-  line-height: 0.98;
+  font-family: var(--font-display);
+  font-weight: 500;
+  letter-spacing: -0.035em;
+  line-height: 1;
 }
 
-@utility wide {
-  font-stretch: 112%;
+@utility glow {
+  text-shadow: var(--glow-text);
 }
 
-/* Diagonal hatching = "thin ice": used for the liquidation zone on sliders and gauges. */
-@utility hatch {
-  background-image: repeating-linear-gradient(
-    -45deg,
-    color-mix(in oklab, var(--red) 55%, transparent) 0 2px,
-    transparent 2px 7px
-  );
+@utility glow-up {
+  text-shadow: var(--glow-text-up);
 }
 
-/* ---------- Leverage slider (native range, puck thumb) ---------- */
-.lev-range {
+/* ---------- Theme switch ---------- */
+
+/* lib/theme.ts crossfades the whole page (View Transitions) and holds every other transition still meanwhile. */
+html.theming,
+html.theming *,
+html.theming *::before,
+html.theming *::after {
+  transition: none !important;
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 280ms;
+  animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* ---------- Space background ---------- */
+
+@keyframes twinkle {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.star-twinkle {
+  animation: twinkle var(--tw-dur, 4s) ease-in-out var(--tw-delay, 0s) infinite;
+}
+
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 0.75;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.horizon-breathe {
+  animation: breathe 9s ease-in-out infinite;
+}
+
+/*
+ * Sky geometry (components/brand.tsx). The atmosphere shares the planet's centre (planet: max(2400px, 170vw) wide, its
+ * top 130px above the bottom). In daylight it widens into the sun's bloom, 1.25× the sun, whose inner edge is the sun's
+ * edge, and a warm corona (2600 × 1500, centred on the horizon) fades the specks near it. Stars turn dark and the bright
+ * ones grow a little, without the intro's bloom.
+ */
+.sky-atmo {
+  top: calc(100% - 210px);
+  width: max(2560px, 180vw);
+  background: var(--atmo);
+}
+.sky-corona {
+  display: none;
+}
+[data-theme="light"] {
+  .sky-atmo {
+    top: calc(100% - 130px - max(300px, 21.25vw));
+    width: max(3000px, 212.5vw);
+  }
+  .sky-corona {
+    display: block;
+    top: calc(100% - 130px - 750px);
+    width: max(2600px, 184vw);
+    height: 1500px;
+    background: radial-gradient(
+      closest-side,
+      rgb(255 244 214 / 0.7),
+      rgb(255 247 228 / 0.4) 30%,
+      rgb(255 250 240 / 0.15) 60%,
+      transparent
+    );
+  }
+  .intro-star-big > circle {
+    r: 1.5px;
+  }
+  .intro-bloom {
+    display: none;
+  }
+  .intro-meteor {
+    opacity: 0.6;
+  }
+}
+
+/* The onboarding tour's art panel (components/onboarding/visuals.tsx): the same sky, closer to the horizon. */
+.tour-atmo {
+  top: calc(100% - 120px);
+  width: 2560px;
+  background: var(--atmo);
+}
+.tour-planet {
+  top: calc(100% - 40px);
+  background: var(--planet);
+  box-shadow:
+    inset 0 10px 60px rgb(255 255 255 / 0.12),
+    0 -1px 0 0 rgb(255 255 255 / 0.6);
+}
+.tour-corona {
+  display: none;
+}
+@media (width >= 40rem) {
+  .tour-atmo {
+    top: calc(100% - 144px);
+  }
+  .tour-planet {
+    top: calc(100% - 64px);
+  }
+}
+[data-theme="light"] {
+  .tour-atmo {
+    top: calc(100% - 340px);
+    width: 3000px;
+  }
+  .tour-planet {
+    box-shadow: var(--planet-glow), var(--planet-rim);
+  }
+  .tour-corona {
+    display: block;
+    top: calc(100% - 40px - 375px);
+    width: 1300px;
+    height: 750px;
+    background: radial-gradient(
+      closest-side,
+      rgb(255 244 214 / 0.7),
+      rgb(255 247 228 / 0.4) 30%,
+      rgb(255 250 240 / 0.15) 60%,
+      transparent
+    );
+  }
+  @media (width >= 40rem) {
+    .tour-atmo {
+      top: calc(100% - 364px);
+    }
+    .tour-corona {
+      top: calc(100% - 64px - 375px);
+    }
+  }
+}
+
+/* ---------- Small motions ---------- */
+
+@keyframes nudge {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-4px);
+  }
+  75% {
+    transform: translateX(4px);
+  }
+}
+.nudge {
+  animation: nudge 280ms ease-in-out 1;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* The leverage ruler's native range sits invisibly over the ticks: keyboard and drag for free. */
+.ruler-range {
   -webkit-appearance: none;
   appearance: none;
   background: transparent;
-  width: 100%;
-  height: 44px;
   margin: 0;
-  position: relative;
+  cursor: grab;
 }
-.lev-range:focus-visible {
+.ruler-range:active {
+  cursor: grabbing;
+}
+.ruler-range::-webkit-slider-runnable-track {
+  height: 100%;
+  background: transparent;
+}
+.ruler-range::-moz-range-track {
+  height: 100%;
+  background: transparent;
+}
+.ruler-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 24px;
+  height: 48px;
+  background: transparent;
+}
+.ruler-range::-moz-range-thumb {
+  width: 24px;
+  height: 48px;
+  border: 0;
+  background: transparent;
+}
+.ruler-range:focus-visible {
   outline: none;
 }
-.lev-range::-webkit-slider-runnable-track {
-  height: 44px;
-  background: transparent;
+/* The range itself is invisible, so keyboard focus rings the ruler's track instead (ticks and needle, above the labels). */
+.ruler:has(> .ruler-range:focus-visible)::after {
+  content: "";
+  position: absolute;
+  inset: -7px -10px 15px;
+  border: 2px solid var(--ink);
+  border-radius: 12px;
+  pointer-events: none;
 }
-.lev-range::-moz-range-track {
-  height: 44px;
-  background: transparent;
+
+/* ---------- First-load intro ---------- */
+
+/*
+ * The background's half of the intro (lib/intro.ts, components/intro/engine.ts). Shapes here; timings come from
+ * components/intro/timeline.ts, which SpaceBackground passes in as --intro-* variables (each star has its own delay,
+ * --d). Only under html.intro: on before the first paint of a session's first load, off once the intro is over.
+ * Transform and opacity only. A keyframe list without `to` ends on the element's own resting style.
+ */
+@keyframes intro-fade {
+  from {
+    opacity: 0;
+  }
 }
-.lev-range::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 30px;
-  height: 30px;
-  margin-top: 7px;
-  border-radius: 999px;
-  background: radial-gradient(circle at 50% 42%, #3a5269 0 38%, #0c2236 40%);
-  border: 3px solid var(--sheet);
-  box-shadow: 0 0 0 1.5px var(--ink), 0 3px 8px rgb(12 34 54 / 0.35);
-  transition: transform 120ms ease-out;
+@keyframes intro-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.25);
+  }
 }
-.lev-range::-moz-range-thumb {
-  width: 24px;
-  height: 24px;
-  border-radius: 999px;
-  background: radial-gradient(circle at 50% 42%, #3a5269 0 38%, #0c2236 40%);
-  border: 3px solid var(--sheet);
-  box-shadow: 0 0 0 1.5px var(--ink), 0 3px 8px rgb(12 34 54 / 0.35);
+@keyframes intro-bloom {
+  0% {
+    opacity: 0;
+    transform: scale(0.35);
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  28% {
+    opacity: 0.9;
+    transform: scale(1);
+    animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.6);
+  }
 }
-:root[data-theme="dark"] .lev-range::-webkit-slider-thumb {
-  background: radial-gradient(circle at 50% 42%, #ffffff 0 36%, #c9d8e4 38%);
-  border-color: var(--ice);
-  box-shadow: 0 0 0 1.5px var(--ink), 0 3px 10px rgb(0 0 0 / 0.5);
+/* Parallax settle: nearer layers start bigger and lower. */
+@keyframes intro-field-far {
+  from {
+    transform: translateY(8px) scale(1.02);
+  }
 }
-:root[data-theme="dark"] .lev-range::-moz-range-thumb {
-  background: radial-gradient(circle at 50% 42%, #ffffff 0 36%, #c9d8e4 38%);
-  border-color: var(--ice);
+@keyframes intro-field-mid {
+  from {
+    transform: translateY(14px) scale(1.035);
+  }
 }
-.lev-range:active::-webkit-slider-thumb {
-  transform: scale(1.08);
+@keyframes intro-field-near {
+  from {
+    transform: translateY(22px) scale(1.055);
+  }
 }
-.lev-range:focus-visible::-webkit-slider-thumb {
-  box-shadow: 0 0 0 1.5px var(--ink), 0 0 0 5px var(--blue);
+@keyframes intro-planet {
+  from {
+    transform: translateY(200px);
+  }
 }
-.lev-range:focus-visible::-moz-range-thumb {
-  box-shadow: 0 0 0 1.5px var(--ink), 0 0 0 5px var(--blue);
+@keyframes intro-atmo {
+  from {
+    transform: translateY(280px);
+  }
+}
+@keyframes intro-rim {
+  from {
+    opacity: 0.3;
+  }
+}
+@keyframes intro-flare {
+  0% {
+    opacity: 0;
+    transform: scaleX(0.55);
+    animation-timing-function: cubic-bezier(0.45, 0, 0.55, 1);
+  }
+  42% {
+    opacity: 1;
+    transform: scaleX(1);
+    animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  100% {
+    opacity: 0;
+    transform: scaleX(1.25);
+  }
+}
+
+.intro-field {
+  transform-origin: 50% 35%;
+}
+.intro-star-big,
+.intro-bloom {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.intro-bloom {
+  opacity: 0;
+}
+
+html.intro .intro-overhead {
+  animation: intro-fade var(--intro-overhead) backwards;
+}
+html.intro .intro-field-far {
+  animation: intro-field-far var(--intro-field) backwards;
+}
+html.intro .intro-field-mid {
+  animation: intro-field-mid var(--intro-field) backwards;
+}
+html.intro .intro-field-near {
+  animation: intro-field-near var(--intro-field) backwards;
+}
+html.intro .intro-star {
+  animation: intro-fade var(--intro-star) var(--d, 0ms) backwards;
+}
+html.intro .intro-star-big {
+  animation-name: intro-pop;
+}
+html.intro .intro-bloom {
+  animation: intro-bloom var(--intro-bloom) linear calc(var(--d, 0ms) + 30ms) backwards;
+}
+html.intro .intro-atmo {
+  animation:
+    intro-atmo var(--intro-atmo) backwards,
+    intro-fade var(--intro-atmo-fade) backwards;
+}
+html.intro .intro-planet {
+  animation: intro-planet var(--intro-planet) backwards;
+}
+html.intro .intro-rim {
+  animation: intro-rim var(--intro-rim) backwards;
+}
+html.intro .intro-glow {
+  animation: intro-fade var(--intro-glow) backwards;
+}
+html.intro .intro-flare {
+  animation: intro-flare var(--intro-flare) backwards;
+}
+/* Fast-forward skips the shooting star. */
+html.intro-ff .intro-meteor {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -214,18 +573,4 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
-}
-
-/* One orchestrated moment: the hero lanes "glide" in on first paint. */
-@keyframes glide {
-  from {
-    transform: scaleX(0);
-  }
-  to {
-    transform: scaleX(1);
-  }
-}
-.lane-bar {
-  transform-origin: left center;
-  animation: glide 700ms ease-out both;
 }

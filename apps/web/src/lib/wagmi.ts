@@ -3,14 +3,16 @@ import {
   coinbaseWallet,
   injectedWallet,
   metaMaskWallet,
+  phantomWallet,
   rabbyWallet,
   rainbowWallet,
+  trustWallet,
   walletConnectWallet,
 } from "@rainbow-me/rainbowkit/wallets";
 import { localAnvil, robinhoodTestnet } from "@skate/sdk";
 import { createWalletClient, type Chain } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { createConfig, createConnector, http } from "wagmi";
+import { createConfig, createConnector, http, type CreateConnectorFn } from "wagmi";
 import { mock } from "wagmi/connectors";
 import { ANVIL_ACCOUNT, DEV_WALLET_PK, ENABLE_ANVIL, ROBINHOOD_RPC_URL, WALLETCONNECT_PROJECT_ID } from "./env";
 
@@ -141,16 +143,41 @@ const wallets: WalletList = [
       metaMaskWallet,
       rabbyWallet,
       coinbaseWallet,
-      ...(WALLETCONNECT_PROJECT_ID ? [rainbowWallet, walletConnectWallet] : []),
+      ...(WALLETCONNECT_PROJECT_ID ? [walletConnectWallet, rainbowWallet, trustWallet, phantomWallet] : []),
     ],
   },
 ];
 
+/*
+ * WalletConnect and the Coinbase Wallet SDK are about 200 KB (gzip) that wagmi's reconnect would download on every
+ * page load, just to ask each connector for its provider. They wait until the connect drawer first opens
+ * (armSdkWallets), except the one used last, which still loads straight away so it reconnects after a reload.
+ */
+let sdkWalletsArmed = false;
+export const armSdkWallets = () => {
+  sdkWalletsArmed = true;
+};
+const SDK_CONNECTORS = new Set(["walletConnect", "coinbaseWallet"]);
+const deferSdk =
+  (fn: CreateConnectorFn): CreateConnectorFn =>
+  (config) => {
+    const c = fn(config);
+    if (!SDK_CONNECTORS.has(c.type)) return c;
+    return {
+      ...c,
+      async getProvider(params) {
+        // No provider reads as "not connected" to reconnect, which then skips the connector.
+        if (!sdkWalletsArmed && (await config.storage?.getItem("recentConnectorId")) !== c.id) return undefined as never;
+        return c.getProvider.call(this, params);
+      },
+    };
+  };
+
 const connectors = connectorsForWallets(wallets, {
-  appName: "Skate",
+  appName: "skate9",
   // Only WalletConnect-based wallets use this; they're hidden unless a real project id is configured.
   projectId: WALLETCONNECT_PROJECT_ID || "00000000000000000000000000000000",
-});
+}).map(deferSdk);
 
 const transports = Object.fromEntries(
   chains.map((c) => [

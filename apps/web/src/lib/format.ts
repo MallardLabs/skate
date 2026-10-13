@@ -11,9 +11,16 @@ export function fmtUsd(n: number | null | undefined, opts: { cents?: boolean; co
   return usd0.format(n);
 }
 
-/** Price with sensible precision for anything from $0.01 to $100k+. */
-export function fmtPrice(n: number | null | undefined): string {
+const usdFixed = new Map<number, Intl.NumberFormat>();
+
+/** Price with sensible precision for anything from $0.01 to $100k+, or exactly `digits` decimals ($1.0145). */
+export function fmtPrice(n: number | null | undefined, digits?: number): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return "—";
+  if (digits !== undefined) {
+    let f = usdFixed.get(digits);
+    if (!f) usdFixed.set(digits, (f = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: digits, maximumFractionDigits: digits })));
+    return f.format(n);
+  }
   return Math.abs(n) >= 10_000 ? usd0.format(n) : usd2.format(n);
 }
 

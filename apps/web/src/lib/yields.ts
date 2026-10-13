@@ -1,0 +1,57 @@
+import { useQuery } from "@tanstack/react-query";
+import { useCallback } from "react";
+import { FUNDING_API_URL, FUNDING_FIXTURE } from "./env";
+
+/** The worker's GET /v1/yields (apps/worker/src/types.ts): native yields of yield-bearing collateral, by market symbol. */
+interface YieldsResponse {
+  updatedAt: number;
+  assets: Record<string, { apy: number; source: "mainnet-feed-30d" | "fallback"; asOf: number }>;
+}
+
+/** syrupUSDG's 30-day native yield when the worker can't be reached (docs/rates.md). */
+export const FALLBACK_YIELD = 0.05;
+
+async function fetchYields(signal: AbortSignal): Promise<YieldsResponse> {
+  const res = await fetch(`${FUNDING_API_URL}/v1/yields`, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+    headers: { accept: "application/json" },
+  });
+  if (!res.ok) throw new Error(`Yields feed returned HTTP ${res.status}`);
+  const body = (await res.json()) as YieldsResponse;
+  if (!body || typeof body !== "object" || !body.assets) throw new Error("Yields feed returned an unexpected shape");
+  return body;
+}
+
+export interface NativeYield {
+  /** Yearly decimal. */
+  apy: number;
+  /** True when this is the stand-in rate rather than the live feed. */
+  fallback: boolean;
+}
+
+/**
+ * Native yields of the yield-bearing markets' tokens, as a lookup by market symbol. A market falls back to
+ * FALLBACK_YIELD while loading, without the worker, or when the worker has no rate for it, so Earn always has a number.
+ */
+export function useNativeYields(): (symbol: string) => NativeYield {
+  const q = useQuery({
+    queryKey: ["yields", FUNDING_API_URL],
+    enabled: !FUNDING_FIXTURE,
+    queryFn: ({ signal }) => fetchYields(signal),
+    staleTime: 10 * 60_000,
+    refetchInterval: 30 * 60_000,
+    retry: 1,
+  });
+  const assets = q.data?.assets;
+  return useCallback(
+    (symbol: string) => {
+      const row = assets?.[symbol];
+      return row && Number.isFinite(row.apy) && row.apy >= 0 && row.apy < 1
+        ? { apy: row.apy, fallback: row.source === "fallback" }
+        : { apy: FALLBACK_YIELD, fallback: true };
+    },
+    [assets],
+  );
+}
+
+export const useNativeYield = (symbol: string): NativeYield => useNativeYields()(symbol);

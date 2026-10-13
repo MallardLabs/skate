@@ -33,9 +33,9 @@ await page.goto(`${BASE}/activity`);
 await page.waitForTimeout(2500);
 if (await page.getByRole("button", { name: "Connect", exact: true }).isVisible()) {
   await page.getByRole("button", { name: "Connect", exact: true }).click();
-  await page.getByText("Browser Wallet").click();
+  await page.getByRole("dialog", { name: "Connect wallet" }).getByText(/browser wallet/i).click();
 }
-await page.getByText(/Opened position|No activity yet/).first().waitFor({ timeout: 30000 });
+await page.getByText(/^Opened |No activity yet/).first().waitFor({ timeout: 30000 });
 await page.waitForTimeout(800);
 await page.screenshot({ path: out, fullPage: true });
 console.log("saved", out, problems.length ? problems : "no page errors");

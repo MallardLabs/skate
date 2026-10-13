@@ -1,0 +1,250 @@
+import { Link } from "@tanstack/react-router";
+import { ArrowRight, ChevronDown, ChevronRight, CircleAlert, Layers, Loader2, Settings as Gear, TriangleAlert } from "lucide-react";
+import { useRef, useState, type ReactNode, type Ref, type SVGProps } from "react";
+import { cn } from "../../lib/cn";
+import { fmtLev, fmtPct, fmtPrice, fmtToken, fmtUsd } from "../../lib/format";
+import { introAnimate } from "../intro/engine";
+import { useIntroEffect, useIntroStage } from "../intro/hooks";
+import { rise, T } from "../intro/timeline";
+import { LeverageReadout, LeverageRuler } from "../LeverageRuler";
+import { FrozenPriceNotice, MarketHoursChip } from "../MarketNotices";
+import { ActionButton, AssetMark, IconButton, Notice, Popover, Segmented, Skeleton, Toggle } from "../ui";
+import { DepositTile } from "./DepositTile";
+import { fmtLevShort, fmtPct0, type CostCompare } from "./lib";
+import { SLIPPAGE, type Trade } from "./useTrade";
+
+const SpinIcon = ({ width, height, className }: SVGProps<SVGSVGElement>) => (
+  <Loader2 width={width} height={height} className={cn(className, "animate-spin")} />
+);
+
+/** The widget's main view: market, deposit, leverage, what you'd get, and the button. */
+export function TradeForm({
+  t,
+  cmp,
+  pillRef,
+  onPick,
+  onSubmit,
+  onShowTx,
+  onCompare,
+}: {
+  t: Trade;
+  cmp: CostCompare | null;
+  pillRef: Ref<HTMLButtonElement>;
+  onPick: () => void;
+  onSubmit: () => void;
+  onShowTx: () => void;
+  onCompare: () => void;
+}) {
+  const sym = t.market.symbol;
+  const existingLev = t.existingMetrics && Number.isFinite(t.existingMetrics.leverage) ? t.existingMetrics.leverage : undefined;
+  const liquidityUsd = t.snap ? Number(t.snap.liquidity) / 1e6 : 0;
+
+  // First load: market, deposit, readout, ruler and button rise in turn behind the card.
+  const intro = useIntroStage();
+  const rows = [useRef<HTMLDivElement>(null), useRef<HTMLDivElement>(null), useRef<HTMLSpanElement>(null), useRef<HTMLDivElement>(null), useRef<HTMLDivElement>(null)] as const;
+  useIntroEffect(intro, () =>
+    rows.map((r, i) => introAnimate(r.current, rise(10), { at: T.rows.start + i * T.rows.stagger, dur: T.rows.dur })),
+  );
+
+  return (
+    <div className="flex flex-col gap-2">
+      <h2 className="sr-only">Open a leveraged long</h2>
+      <div ref={rows[0]} className="flex items-center justify-between gap-3 pb-2">
+        <button
+          ref={pillRef}
+          type="button"
+          onClick={onPick}
+          className="flex h-10 min-w-0 items-center gap-2.5 rounded-full border border-line bg-raised py-[5px] pr-3.5 pl-[5px] transition-colors hover:bg-chip"
+        >
+          <AssetMark symbol={sym} size={30} />
+          <span className="text-base font-semibold">{sym}</span>
+          {t.snap ? (
+            <span className="num text-sm font-medium text-ink-2">{fmtPrice(t.snap.priceUsd)}</span>
+          ) : (
+            <Skeleton className="h-4 w-14" />
+          )}
+          <MarketHoursChip symbol={sym} className="max-[379px]:hidden" />
+          <ChevronDown width={16} height={16} aria-hidden className="shrink-0 text-ink-2" />
+          <span className="sr-only">, change market</span>
+        </button>
+        <TradeSettings t={t} />
+      </div>
+
+      {t.snapsError && <Notice tone="danger" icon={CircleAlert} lead="Couldn't reach the network. Retrying." />}
+      {t.snap && <FrozenPriceNotice snap={t.snap} mode="open" />}
+      {existingLev !== undefined && (
+        <Notice
+          icon={Layers}
+          lead={`Adds to your ${Number(existingLev.toFixed(1))}× ${sym} position`}
+          trail={
+            <Link to="/portfolio" search={{ m: sym }} className="flex items-center gap-1 text-[13px] leading-snug font-semibold text-ink hover:underline">
+              Manage
+              <ArrowRight width={14} height={14} aria-hidden className="text-ink-2" />
+            </Link>
+          }
+        />
+      )}
+      {t.runner.running && (
+        <Notice
+          icon={SpinIcon}
+          lead="Transaction in progress"
+          trail={
+            <button type="button" onClick={onShowTx} className="flex items-center gap-1 text-[13px] leading-snug font-semibold text-ink hover:underline">
+              View
+              <ArrowRight width={14} height={14} aria-hidden className="text-ink-2" />
+            </button>
+          }
+        />
+      )}
+
+      <div ref={rows[1]}>
+        <DepositTile t={t} />
+      </div>
+
+      <div className="flex flex-col items-center gap-5 px-2 pt-[22px] pb-3.5">
+        <LeverageReadout ref={rows[2]} value={t.lev} intro={intro} />
+        <LeverageRuler
+          ref={rows[3]}
+          intro={intro}
+          className="w-full"
+          value={t.lev}
+          onChange={t.setLev}
+          min={1.1}
+          max={t.limits.recommendedMax}
+          now={existingLev}
+          valueText={`${t.lev.toFixed(2)} times${t.liqDistance !== null ? `. Liquidates after a ${fmtPct(t.liqDistance, 1)} drop` : ""}`}
+        />
+      </div>
+
+      {/* A stale price is already the frozen-price notice above: one notice, not two. */}
+      {t.problem && !(t.problem.stale && t.snap?.priceStale) ? (
+        <Notice tone="danger" icon={CircleAlert} lead={t.problem.lead} body={t.problem.body} defaultOpen />
+      ) : (
+        t.plan && t.snap && <Summary t={t} cmp={cmp} onCompare={onCompare} />
+      )}
+      {t.liquidityShort && !t.problem && (
+        <Notice
+          tone="danger"
+          icon={TriangleAlert}
+          lead={`Only ${fmtUsd(liquidityUsd, { cents: liquidityUsd < 100 })} left to borrow`}
+        />
+      )}
+
+      <div ref={rows[4]} className="pt-2">
+        <ActionButton
+          chainId={t.chainId}
+          label={t.existingMetrics ? `Increase to ${fmtLev(t.lev)}` : `Open ${fmtLevShort(t.lev)} long`}
+          disabledReason={t.disabledReason}
+          running={t.runner.running}
+          onClick={onSubmit}
+        />
+      </div>
+    </div>
+  );
+}
+
+function Row({ k, children, sub, className }: { k: ReactNode; children: ReactNode; sub?: ReactNode; className?: string }) {
+  return (
+    <div className={cn("flex min-w-0 items-center justify-between gap-3 text-sm", className)}>
+      <dt className="shrink-0 font-medium text-ink-2">{k}</dt>
+      <dd className="flex min-w-0 items-center gap-1.5">
+        <span className="num truncate font-semibold">{children}</span>
+        {sub && <span className="num shrink-0 font-medium text-ink-3">{sub}</span>}
+      </dd>
+    </div>
+  );
+}
+
+function Summary({ t, cmp, onCompare }: { t: Trade; cmp: CostCompare | null; onCompare: () => void }) {
+  const p = t.plan!;
+  const snap = t.snap!;
+  const met = p.preview.metrics;
+  const dec = t.market.collateral.decimals;
+  const sym = t.market.symbol;
+  const before = t.existingMetrics && t.existing ? t.existing.collateral : null;
+  return (
+    <dl
+      aria-busy={!t.planCurrent}
+      className={cn(
+        "flex flex-col gap-3 rounded-tile border border-line px-4 py-3.5 transition-opacity duration-150",
+        !t.planCurrent && "opacity-55",
+      )}
+    >
+      <Row k="Long" sub={fmtUsd(Number(met.collateralValue) / 1e6, { cents: false })}>
+        {before !== null && (
+          <>
+            {fmtToken(before, dec, 2)}
+            <span aria-hidden> → </span>
+            <span className="sr-only"> to </span>
+          </>
+        )}
+        {fmtToken(p.preview.collateral, dec, 2)} {sym}
+      </Row>
+      <Row
+        k="Liquidation"
+        sub={met.distanceToLiquidation !== null ? `−${Math.round(met.distanceToLiquidation * 100)}%` : undefined}
+      >
+        {met.liquidationPrice !== null ? fmtPrice(met.liquidationPrice) : "None"}
+      </Row>
+      <Row k="Borrow APY" className="lg:hidden">
+        {fmtPct(snap.borrowApy)}
+      </Row>
+      {cmp && (
+        <div className="flex items-center justify-between gap-3 text-sm lg:hidden">
+          <dt className="font-medium text-ink-2">vs. perps</dt>
+          <dd>
+            <button
+              type="button"
+              onClick={onCompare}
+              className={cn("inline-flex items-center gap-0.5 font-semibold hover:underline", cmp.save > 0 ? "text-up" : "text-ink-2")}
+            >
+              {cmp.save > 0 ? `${fmtPct0(cmp.save)} cheaper` : `${fmtPct0(-cmp.save)} pricier`}
+              <ChevronRight width={15} height={15} aria-hidden />
+            </button>
+          </dd>
+        </div>
+      )}
+    </dl>
+  );
+}
+
+/** Gear → max slippage and unlimited approval. */
+export function TradeSettings({ t }: { t: Trade }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative">
+      <IconButton
+        icon={Gear}
+        label="Trade settings"
+        active={open}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        onClick={() => setOpen(!open)}
+        className="size-9"
+      />
+      <Popover open={open} onClose={() => setOpen(false)} className="w-[300px] max-w-[calc(100vw-56px)] p-4">
+        <div role="dialog" aria-label="Trade settings">
+          <div className="flex items-center justify-between text-sm font-semibold">
+            <span>Max slippage</span>
+            <span className="num text-ink-2">{(t.slip / 100).toFixed(1)}%</span>
+          </div>
+          <Segmented
+            label="Max slippage"
+            size="sm"
+            stretch
+            value={t.slip}
+            onChange={t.setSlip}
+            className="mt-3.5"
+            options={SLIPPAGE.map((b) => ({ value: b, label: `${(b / 100).toFixed(1)}%` }))}
+          />
+          <p className="mt-2.5 text-xs text-ink-3">Capped at 2% of your equity at any leverage.</p>
+          <div className="my-3.5 h-px bg-line" />
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[13px] font-medium text-ink-2">Unlimited approval</span>
+            <Toggle checked={t.unlimited} onChange={t.setUnlimited} label="Unlimited approval" />
+          </div>
+        </div>
+      </Popover>
+    </div>
+  );
+}

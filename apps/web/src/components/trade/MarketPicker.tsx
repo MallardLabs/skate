@@ -1,0 +1,254 @@
+import { leverageLimits, type MarketSnapshot, type SkateMarket, type VenueFunding } from "@skate/sdk";
+import { ArrowDownWideNarrow, ArrowLeft, Search } from "lucide-react";
+import { m } from "motion/react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { cn } from "../../lib/cn";
+import { fmtLev, fmtPrice } from "../../lib/format";
+import { FUNDING_ASSET, marketMeta, type MarketKind } from "../../lib/skate";
+import { AssetMark, Segmented } from "../ui";
+import { fmtPct0, marketSavings } from "./lib";
+
+type Kind = "all" | "stock" | "crypto";
+type Sort = "savings" | "max";
+
+interface Row {
+  symbol: string;
+  name: string;
+  kind: MarketKind;
+  price: number | null;
+  max: number;
+  save: number | null;
+}
+
+/**
+ * The widget's market list: search, stock/crypto filter, sorted by what skate9 saves at 3× (against the cheapest
+ * perp). Works as a combobox: type to filter, arrows to move, Enter to pick, Escape to go back.
+ */
+export function MarketPicker({
+  markets,
+  snaps,
+  funding,
+  current,
+  onSelect,
+  onBack,
+}: {
+  markets: SkateMarket[];
+  snaps: Record<string, MarketSnapshot> | undefined;
+  funding: Record<string, VenueFunding[]> | undefined;
+  current: string;
+  onSelect: (symbol: string) => void;
+  onBack: () => void;
+}) {
+  const id = useId();
+  const listId = `${id}-list`;
+  const input = useRef<HTMLInputElement>(null);
+  const [q, setQ] = useState("");
+  const [kind, setKind] = useState<Kind>("all");
+  const [sort, setSort] = useState<Sort>("savings");
+
+  const rows = useMemo<Row[]>(
+    () =>
+      markets.map((mk) => {
+        const snap = snaps?.[mk.symbol];
+        const meta = marketMeta(mk.symbol);
+        const s = snap ? marketSavings(snap, funding?.[FUNDING_ASSET[mk.symbol] ?? ""]) : null;
+        return {
+          symbol: mk.symbol,
+          name: meta.name,
+          kind: meta.kind,
+          price: snap?.priceUsd ?? null,
+          max: leverageLimits(mk.params.lltv).recommendedMax,
+          save: s?.save ?? null,
+        };
+      }),
+    [markets, snaps, funding],
+  );
+
+  const shown = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    return rows
+      .filter((r) => kind === "all" || r.kind === kind)
+      .filter((r) => !needle || r.symbol.toLowerCase().includes(needle) || r.name.toLowerCase().includes(needle))
+      .sort((a, b) => (sort === "max" ? b.max - a.max : (b.save ?? -Infinity) - (a.save ?? -Infinity)));
+  }, [rows, q, kind, sort]);
+
+  const [activeSym, setActiveSym] = useState(current);
+  const activeIdx = Math.max(
+    0,
+    shown.findIndex((r) => r.symbol === activeSym),
+  );
+  const active = shown[activeIdx];
+  const optId = (s: string) => `${id}-opt-${s}`;
+  const activeOpt = active ? optId(active.symbol) : undefined;
+
+  useEffect(() => {
+    input.current?.focus({ preventScroll: true });
+  }, []);
+  // Keep the active row visible inside the list (scrolling only the list, never the page).
+  const list = useRef<HTMLUListElement>(null);
+  // The bottom fade only when there's more to scroll to.
+  const [scrolls, setScrolls] = useState(false);
+  useEffect(() => {
+    const ul = list.current;
+    if (!ul) return;
+    // From layout, not scrollHeight: the rows rise in with a transform, which scrollHeight counts as overflow and
+    // which left a padded, empty gap under a short list.
+    const ro = new ResizeObserver(() => {
+      const last = ul.lastElementChild as HTMLElement | null;
+      const bottom = last ? last.offsetTop - ul.offsetTop + last.offsetHeight : 0;
+      setScrolls(bottom > ul.clientHeight - parseFloat(getComputedStyle(ul).paddingBottom) + 1);
+    });
+    ro.observe(ul);
+    return () => ro.disconnect();
+  }, []);
+  useEffect(() => {
+    const ul = list.current;
+    const el = activeOpt ? document.getElementById(activeOpt) : null;
+    if (!ul || !el) return;
+    const top = el.offsetTop - ul.offsetTop;
+    const fade = 32;
+    if (top < ul.scrollTop) ul.scrollTop = top;
+    else if (top + el.offsetHeight > ul.scrollTop + ul.clientHeight - fade) ul.scrollTop = top + el.offsetHeight - ul.clientHeight + fade;
+  }, [activeOpt]);
+
+  const move = (d: number) => {
+    if (!shown.length) return;
+    const next = shown[(activeIdx + d + shown.length) % shown.length];
+    if (next) setActiveSym(next.symbol);
+  };
+
+  return (
+    <div
+      className="flex flex-col gap-3"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          onBack();
+        }
+      }}
+    >
+      <div className="flex items-center gap-2.5">
+        <button
+          type="button"
+          aria-label="Back"
+          onClick={onBack}
+          className="flex size-9 shrink-0 items-center justify-center rounded-full bg-raised transition-colors hover:bg-chip"
+        >
+          <ArrowLeft width={18} height={18} aria-hidden />
+        </button>
+        <h2 className="text-base font-semibold">Select market</h2>
+      </div>
+
+      {/* Filled with no border, as in the design: it's focused whenever the list is open, and the caret shows it. */}
+      <label className="flex h-11 items-center gap-2.5 rounded-[14px] bg-raised px-3.5">
+        <Search width={16} height={16} aria-hidden className="shrink-0 text-ink-3" />
+        <input
+          ref={input}
+          type="search"
+          role="combobox"
+          aria-label="Search markets"
+          aria-expanded
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={activeOpt}
+          placeholder="Search"
+          autoComplete="off"
+          spellCheck={false}
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              move(e.key === "ArrowDown" ? 1 : -1);
+            } else if (e.key === "Enter" && active) {
+              e.preventDefault();
+              onSelect(active.symbol);
+            }
+          }}
+          className="min-w-0 flex-1 bg-transparent text-[15px] font-medium text-ink outline-none placeholder:text-ink-3 [&::-webkit-search-cancel-button]:hidden"
+        />
+      </label>
+
+      <div className="flex items-center justify-between gap-3">
+        <Segmented
+          label="Market type"
+          size="sm"
+          tone="soft"
+          value={kind}
+          onChange={setKind}
+          className="bg-transparent p-0"
+          options={[
+            { value: "all", label: "All" },
+            { value: "stock", label: "Stocks" },
+            { value: "crypto", label: "Crypto" },
+          ]}
+        />
+        <button
+          type="button"
+          onClick={() => setSort(sort === "savings" ? "max" : "savings")}
+          aria-label={`Sorted by ${sort === "savings" ? "savings" : "max leverage"}. Change sort`}
+          className="inline-flex items-center gap-1 rounded-full px-1 text-[13px] font-semibold text-ink-2 hover:text-ink"
+        >
+          {sort === "savings" ? "Savings" : "Max"}
+          <ArrowDownWideNarrow width={14} height={14} aria-hidden />
+        </button>
+      </div>
+
+      <div aria-hidden className="flex gap-3 px-3 pt-1 text-xs font-medium text-ink-3">
+        <span className="flex-1">Market</span>
+        <span className="w-12 text-right">Max</span>
+        <span className="w-16 text-right">Saves</span>
+      </div>
+
+      <div className="relative">
+        <ul
+          ref={list}
+          id={listId}
+          role="listbox"
+          aria-label="Markets"
+          className={cn(
+            "-mx-1 flex max-h-[min(400px,52dvh)] flex-col gap-0.5 overflow-y-auto overscroll-contain px-1 [scrollbar-width:thin]",
+            scrolls && "pb-8",
+          )}
+        >
+          {shown.map((r, i) => {
+            const selected = r.symbol === current;
+            return (
+              <m.li
+                key={r.symbol}
+                id={optId(r.symbol)}
+                role="option"
+                aria-selected={r.symbol === active?.symbol}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: Math.min(i, 10) * 0.03, duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                onClick={() => onSelect(r.symbol)}
+                onPointerMove={() => r.symbol !== activeSym && setActiveSym(r.symbol)}
+                className={cn(
+                  "flex cursor-pointer items-center gap-3 rounded-[14px] border px-3 py-2.5 transition-colors",
+                  selected ? "border-line-strong bg-raised" : "border-transparent",
+                  !selected && r.symbol === active?.symbol && "bg-ink/[0.04]",
+                )}
+              >
+                <AssetMark symbol={r.symbol} size={36} />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-semibold">{r.symbol}</span>
+                  <span className="num flex gap-2 text-xs font-medium text-ink-3">
+                    <span className="truncate">{r.name}</span>
+                    <span className="shrink-0">{r.price === null ? "—" : fmtPrice(r.price)}</span>
+                  </span>
+                </span>
+                <span className="num w-12 text-right text-sm font-semibold">{fmtLev(Math.floor(r.max * 10) / 10, 1)}</span>
+                <span className={cn("num w-16 text-right text-sm font-semibold", r.save !== null && r.save > 0 ? "text-up" : "text-ink-3")}>
+                  {r.save !== null && r.save > 0 ? fmtPct0(r.save) : "—"}
+                </span>
+              </m.li>
+            );
+          })}
+          {!shown.length && <li className="px-3 py-6 text-center text-sm text-ink-2">No markets match.</li>}
+        </ul>
+        {scrolls && <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-panel to-transparent" />}
+      </div>
+    </div>
+  );
+}
