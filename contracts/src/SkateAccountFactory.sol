@@ -3,6 +3,7 @@ pragma solidity 0.8.28;
 
 import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
+import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 
 import {IMorpho, MarketParams, Id} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IMorpho.sol";
 import {MarketParamsLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/MarketParamsLib.sol";
@@ -17,6 +18,7 @@ import {SkateAccount, ISkateAccountFactory} from "./SkateAccount.sol";
 /// the router allowlist. It can't move funds, upgrade accounts, or stop an owner from repaying and withdrawing.
 contract SkateAccountFactory is ISkateAccountFactory {
     using MarketParamsLib for MarketParams;
+    using EnumerableSet for EnumerableSet.AddressSet;
 
     /// @notice skate9's share of a position's interest can never exceed 25%.
     uint16 public constant MAX_FEE_BPS = 2_500;
@@ -36,11 +38,16 @@ contract SkateAccountFactory is ISkateAccountFactory {
     mapping(Id => MarketConfig) public marketConfig;
     mapping(address => bool) public isRouter;
     mapping(address => bool) public isSpender;
+    /// @notice The only address that may fill chunk orders (skate9's keeper).
+    address public keeper;
+    mapping(address => bool) public isAccount;
+    EnumerableSet.AddressSet private _withOrders;
 
     event AccountCreated(address indexed owner, address indexed account);
     event MarketSet(Id indexed id, bool listed, uint16 feeBps);
     event RouterSet(address indexed target, bool allowed);
     event SpenderSet(address indexed spender, bool allowed);
+    event KeeperSet(address indexed keeper);
     event FeeRecipientSet(address indexed recipient);
     event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
@@ -76,6 +83,7 @@ contract SkateAccountFactory is ISkateAccountFactory {
         account = accountOf(user);
         if (account.code.length > 0) return account;
         Clones.cloneDeterministic(IMPLEMENTATION, _salt(user));
+        isAccount[account] = true;
         SkateAccount(account).initialize(user);
         emit AccountCreated(user, account);
     }
@@ -96,6 +104,25 @@ contract SkateAccountFactory is ISkateAccountFactory {
 
     function feeBps(Id id) external view returns (uint16) {
         return marketConfig[id].feeBps;
+    }
+
+    /* CHUNK ORDERS */
+
+    /// @notice Accounts report when they gain their first live order or lose their last, so the keeper can list them.
+    function setHasOrders(bool hasOrders) external {
+        if (!isAccount[msg.sender]) revert NotOwner();
+        if (hasOrders) _withOrders.add(msg.sender);
+        else _withOrders.remove(msg.sender);
+    }
+
+    /// @notice Accounts with at least one live chunk order.
+    function accountsWithOrders() external view returns (address[] memory) {
+        return _withOrders.values();
+    }
+
+    function setKeeper(address keeper_) external onlyOwner {
+        keeper = keeper_;
+        emit KeeperSet(keeper_);
     }
 
     /* ADMIN */

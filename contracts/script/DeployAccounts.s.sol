@@ -24,7 +24,7 @@ contract DeployAccounts is Script, SkateSystem {
         address feeRecipient = vm.envOr("FEE_RECIPIENT", msg.sender);
 
         vm.startBroadcast();
-        deployAccountFactory(d, msg.sender, feeRecipient);
+        deployAccountFactory(d, msg.sender, feeRecipient, vm.parseJsonAddress(json, ".keeper"));
         vm.stopBroadcast();
 
         console2.log("SkateAccountFactory", address(d.accountFactory));

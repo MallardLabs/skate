@@ -5,6 +5,7 @@ import { parseAssets, SUPPORTED_ASSETS } from './assets';
 import type { Env } from './env';
 import { getFunding } from './funding';
 import { CORS_HEADERS, errorMessage, json } from './http';
+import { runChunks } from './chunks/run';
 import { runKeeper } from './keeper/run';
 import { keeperStatus } from './keeper/status';
 import { runRates } from './rates/run';
@@ -74,6 +75,10 @@ export default {
       (async () => {
         await runKeeper(env).catch((err) => {
           console.error('[keeper] run crashed:', err);
+        });
+        // Chunk orders fill right after the pools are pulled back to the oracle.
+        await runChunks(env).catch((err) => {
+          console.error('[chunks] run crashed:', err);
         });
         await runRates(env).catch((err) => {
           console.error('[rates] run crashed:', err);

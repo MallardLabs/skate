@@ -1,0 +1,85 @@
+/**
+ * Live smoke test of chunk orders on Robinhood Chain Testnet: plan a USDG open big enough to chunk, send it (first
+ * chunk now, the rest left to the keeper), then watch the deployed worker fill the rest. Uses SMOKE_PK (falls back to
+ * DEPLOYER_PK); never logs it. SMOKE_USDG sets the deposit (default 20,000), SMOKE_LEV the leverage (default 3).
+ *
+ *   set -a; . contracts/.env; set +a; pnpm --filter @skate/sdk exec tsx scripts/chunk-smoke.ts
+ */
+import { createPublicClient, createWalletClient, encodeFunctionData, http, type Hex, type PublicClient } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import {
+  accountOpenChunkedTx,
+  getDeployment,
+  getMarket,
+  planChunks,
+  positionMetrics,
+  readHolder,
+  readMarketSnapshot,
+  readOrders,
+  readPosition,
+  readWallet,
+  robinhoodTestnet,
+  tokenAbi,
+  uniswapQuoter,
+  type TxRequest,
+} from "../src";
+
+const pk = (process.env.SMOKE_PK ?? process.env.DEPLOYER_PK) as Hex | undefined;
+if (!pk) throw new Error("Set SMOKE_PK or DEPLOYER_PK");
+const signer = privateKeyToAccount(pk);
+const transport = http(process.env.RH_TESTNET_RPC_URL ?? robinhoodTestnet.rpcUrls.default.http[0]);
+const client = createPublicClient({ chain: robinhoodTestnet, transport, pollingInterval: 500 }) as PublicClient;
+const wallet = createWalletClient({ chain: robinhoodTestnet, transport, account: signer });
+const d = getDeployment(robinhoodTestnet.id);
+const market = getMarket(d, process.env.SMOKE_MARKET ?? "NVDA");
+const quoter = uniswapQuoter(client, d);
+const explorer = robinhoodTestnet.blockExplorers.default.url;
+const fmt = (x: bigint, dec: number) => (Number(x) / 10 ** dec).toLocaleString(undefined, { maximumFractionDigits: 4 });
+
+async function send(label: string, tx: TxRequest) {
+  const gas = ((await client.estimateGas({ account: signer.address, to: tx.to, data: tx.data })) * 13n) / 10n;
+  const hash = await wallet.sendTransaction({ to: tx.to, data: tx.data, gas });
+  const r = await client.waitForTransactionReceipt({ hash });
+  console.log(`${r.status === "success" ? "✓" : "✗"} ${label}  gas ${r.gasUsed}  ${explorer}/tx/${hash}`);
+  if (r.status !== "success") throw new Error(`${label} reverted`);
+}
+
+const deposit = BigInt(process.env.SMOKE_USDG ?? "20000") * 10n ** 6n;
+const lev = Number(process.env.SMOKE_LEV ?? "3");
+const holder = await readHolder(client, d, signer.address);
+if (holder.kind !== "account") throw new Error("No skate9 accounts on this deployment");
+const w = await readWallet(client, d, market, signer.address, holder.address);
+if (w.loanBalance < deposit) throw new Error(`Need ${fmt(deposit, 6)} USDG, have ${fmt(w.loanBalance, 6)}`);
+if (w.loanAllowance < deposit) {
+  await send("approve USDG → account", {
+    to: d.usdg,
+    data: encodeFunctionData({ abi: tokenAbi, functionName: "approve", args: [holder.address, deposit] }),
+  });
+}
+
+const snap = await readMarketSnapshot(client, d, market);
+const position = await readPosition(client, d, snap, holder.address);
+const plan = await planChunks({ snap, position, addLoan: deposit, targetLeverage: lev, quoter });
+if (!plan) throw new Error("Nothing to buy");
+console.log(
+  `${fmt(deposit, 6)} USDG at ${lev}x: ${plan.chunks} chunks, one trade ${plan.singleDeviationBps} bps under the oracle, a chunk ${plan.chunkDeviationBps} bps; saves ~${fmt(plan.saving, 6)} USDG${plan.singleRefused ? " (one trade refused)" : ""}`,
+);
+await send(`open in ${plan.chunks} chunks (first chunk now)`, accountOpenChunkedTx({ deployment: d, market, account: holder }, plan));
+
+// Watch the keeper fill the rest.
+const started = Date.now();
+for (;;) {
+  const orders = await readOrders(client, d, holder.address);
+  const o = orders.find((x) => x.market.symbol === market.symbol);
+  const s = await readMarketSnapshot(client, d, market);
+  const p = await readPosition(client, d, s, holder.address);
+  const lv = positionMetrics(market, p, s.oraclePrice).leverage;
+  const t = Math.round((Date.now() - started) / 1000);
+  if (!o) {
+    console.log(`done after ${t}s: ${fmt(p.collateral, market.collateral.decimals)} ${market.symbol}, owes ${fmt(p.debt, 6)} USDG, ${lv.toFixed(2)}x`);
+    break;
+  }
+  console.log(`${t}s: ${o.chunksTotal - o.chunksLeft}/${o.chunksTotal} filled, ${lv.toFixed(2)}x, pool ${s.poolDeviationBps} bps off`);
+  if (t > 15 * 60) throw new Error("Order still open after 15 minutes");
+  await new Promise((r) => setTimeout(r, 20_000));
+}

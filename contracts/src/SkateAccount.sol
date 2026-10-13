@@ -15,6 +15,8 @@ interface ISkateAccountFactory {
     function isListed(Id id) external view returns (bool);
     function feeBps(Id id) external view returns (uint16);
     function feeRecipient() external view returns (address);
+    function keeper() external view returns (address);
+    function setHasOrders(bool hasOrders) external;
 }
 
 /// @notice One swap through an allowlisted router. The route is built off-chain (Uniswap, an aggregator, an RFQ
@@ -42,7 +44,12 @@ struct Swap {
 ///   - skate9 takes `feeBps` of the interest the position pays. It accrues against Morpho's borrow share price, and is
 ///     collected by borrowing it (when the position has headroom) or from USDG proceeds. It never blocks an exit: a
 ///     full close pays what it can from proceeds and waives the rest.
-///   - The account holds nothing between actions. Leftovers go back to the owner at the end of each action.
+///   - The account holds nothing between actions except the deposit reserved for a live chunk order. Leftovers go
+///     back to the owner at the end of each action.
+///   - Chunk orders: a large open can be split into chunks. The owner's transaction fills the first chunk and reserves
+///     the rest of the deposit; the keeper fills the others, one per call, no sooner than `minInterval` apart and no
+///     later than the deadline, each checked against the oracle with the order's own tolerance. The owner can cancel
+///     at any time, and anyone can end an expired order; the unused deposit goes back to the owner.
 contract SkateAccount {
     using SafeERC20 for IERC20;
     using MarketParamsLib for MarketParams;
@@ -92,6 +99,35 @@ contract SkateAccount {
         uint256 withdrawCollateral;
     }
 
+    /// @notice The chunks after the first: what the owner signs once, and the keeper fills within.
+    struct ChunkParams {
+        /// Loan token pulled from the owner now and reserved for the later chunks.
+        uint256 depositLoan;
+        /// Loan token the later chunks borrow, in total.
+        uint256 borrowAssets;
+        /// How many chunks after the first.
+        uint16 chunks;
+        /// Oracle tolerance for the keeper's fills, in bps. Usually tighter than the owner's own.
+        uint16 maxOracleDeviationBps;
+        /// Least seconds between fills.
+        uint32 minInterval;
+        /// Unix seconds after which the order can only be ended.
+        uint40 deadline;
+    }
+
+    /// @notice A live chunk order: one per market.
+    struct ChunkOrder {
+        MarketParams market;
+        uint128 loanLeft;
+        uint128 borrowLeft;
+        uint16 chunksLeft;
+        uint16 chunksTotal;
+        uint16 maxOracleDeviationBps;
+        uint32 minInterval;
+        uint40 lastFill;
+        uint40 deadline;
+    }
+
     /// @dev Context handed to Morpho and back to this account's callbacks.
     struct Callback {
         MarketParams market;
@@ -133,6 +169,11 @@ contract SkateAccount {
     mapping(Id => uint256) public feeCheckpoint;
     /// @notice Fee accrued and not yet collected, in loan token units.
     mapping(Id => uint256) public pendingFee;
+    /// @notice Tokens held for live chunk orders: never refunded or swept while an order needs them.
+    mapping(address => uint256) public reserved;
+    mapping(Id => ChunkOrder) internal _orders;
+    /// @dev Markets with a live order.
+    Id[] internal _orderIds;
 
     /* EVENTS */
 
@@ -148,6 +189,10 @@ contract SkateAccount {
     /// @param borrowed true when collected by borrowing it, false when paid from proceeds.
     event FeeCharged(Id indexed id, uint256 amount, bool borrowed);
     event FeeWaived(Id indexed id, uint256 amount);
+    event OrderPlaced(Id indexed id, uint256 chunks, uint256 depositLoan, uint256 borrowAssets, uint256 deadline);
+    event ChunkFilled(Id indexed id, uint256 chunk, uint256 amountIn, uint256 collateralBought);
+    /// @param chunksLeft 0 when every chunk filled; otherwise it was cancelled or expired.
+    event OrderEnded(Id indexed id, uint256 chunksLeft, uint256 refunded);
 
     /* ERRORS */
 
@@ -162,6 +207,11 @@ contract SkateAccount {
     error TooLittleReceived(uint256 received, uint256 minimum);
     error BadDeviation();
     error Expired();
+    error NotKeeper();
+    error OrderExists();
+    error NoOrder();
+    error TooSoon();
+    error NotExpired();
 
     constructor(IMorpho morpho, ISkateAccountFactory factory) {
         MORPHO = morpho;
@@ -197,6 +247,127 @@ contract SkateAccount {
     ///   pull deposits -> supplyCollateral(deposit + minOut) { borrow -> swap to collateral } -> supply surplus
     ///   -> collect fee -> refund leftovers.
     function open(OpenParams calldata p) external onlyOwner lock returns (uint256 collateralBought) {
+        collateralBought = _open(p);
+    }
+
+    /// @notice Open in chunks: fill the first chunk now (`first`, exactly like `open`) and leave the rest (`rest`) to
+    /// the keeper. One order per market at a time.
+    function openChunked(OpenParams calldata first, ChunkParams calldata rest)
+        external
+        onlyOwner
+        lock
+        returns (uint256 collateralBought)
+    {
+        MarketParams memory mp = first.market;
+        Id id = mp.id();
+        if (_orders[id].chunksLeft != 0) revert OrderExists();
+        if (rest.chunks == 0 || rest.borrowAssets + rest.depositLoan == 0) revert NothingToDo();
+        if (rest.maxOracleDeviationBps > BPS) revert BadDeviation();
+        if (rest.deadline <= block.timestamp) revert Expired();
+
+        // Reserve the later chunks' deposit first, so the first chunk's refund leaves it alone.
+        if (rest.depositLoan > 0) {
+            IERC20(mp.loanToken).safeTransferFrom(owner, address(this), rest.depositLoan);
+            reserved[mp.loanToken] += rest.depositLoan;
+        }
+        _orders[id] = ChunkOrder({
+            market: mp,
+            loanLeft: uint128(rest.depositLoan),
+            borrowLeft: uint128(rest.borrowAssets),
+            chunksLeft: rest.chunks,
+            chunksTotal: rest.chunks + 1,
+            maxOracleDeviationBps: rest.maxOracleDeviationBps,
+            minInterval: rest.minInterval,
+            lastFill: uint40(block.timestamp),
+            deadline: rest.deadline
+        });
+        _orderIds.push(id);
+        if (_orderIds.length == 1) FACTORY.setHasOrders(true);
+        emit OrderPlaced(id, rest.chunks + 1, rest.depositLoan, rest.borrowAssets, rest.deadline);
+
+        collateralBought = _open(first);
+        emit ChunkFilled(id, 1, first.borrowAssets + first.depositLoan, collateralBought);
+    }
+
+    /// @notice The keeper fills the next chunk of `id`'s order, through a route it picked. The order's tolerance and
+    /// the keeper's own minimum both apply; the last chunk takes whatever is left.
+    function fillChunk(Id id, uint256 minCollateralOut, Swap calldata swap)
+        external
+        lock
+        returns (uint256 collateralBought)
+    {
+        if (msg.sender != FACTORY.keeper()) revert NotKeeper();
+        ChunkOrder storage o = _orders[id];
+        if (o.chunksLeft == 0) revert NoOrder();
+        if (block.timestamp > o.deadline) revert Expired();
+        if (block.timestamp < uint256(o.lastFill) + o.minInterval) revert TooSoon();
+
+        uint256 loanIn = o.chunksLeft == 1 ? o.loanLeft : o.loanLeft / o.chunksLeft;
+        uint256 borrow = o.chunksLeft == 1 ? o.borrowLeft : o.borrowLeft / o.chunksLeft;
+        o.loanLeft -= uint128(loanIn);
+        o.borrowLeft -= uint128(borrow);
+        o.chunksLeft -= 1;
+        o.lastFill = uint40(block.timestamp);
+        uint256 chunk = o.chunksTotal - o.chunksLeft;
+        MarketParams memory mp = o.market;
+        uint16 tolerance = o.maxOracleDeviationBps;
+        reserved[mp.loanToken] -= loanIn;
+
+        _accrueFee(mp, id);
+        collateralBought = _buy(mp, 0, loanIn, borrow, minCollateralOut, tolerance, swap);
+        _collectFeeByBorrowing(mp, id);
+        emit ChunkFilled(id, chunk, loanIn + borrow, collateralBought);
+        if (o.chunksLeft == 0) _endOrder(id, 0);
+        _refund(IERC20(mp.loanToken));
+        _refund(IERC20(mp.collateralToken));
+    }
+
+    /// @notice Stop `id`'s order. What's filled stays; the unused deposit goes back to the owner.
+    function cancelOrder(Id id) external onlyOwner lock {
+        if (_orders[id].chunksLeft == 0) revert NoOrder();
+        _endOrder(id, _orders[id].chunksLeft);
+    }
+
+    /// @notice End an order past its deadline. Anyone may call it; the unused deposit goes back to the owner.
+    function expireOrder(Id id) external lock {
+        if (_orders[id].chunksLeft == 0) revert NoOrder();
+        if (block.timestamp <= _orders[id].deadline) revert NotExpired();
+        _endOrder(id, _orders[id].chunksLeft);
+    }
+
+    function orderOf(Id id) external view returns (ChunkOrder memory) {
+        return _orders[id];
+    }
+
+    /// @notice Every live order, for the keeper and the app.
+    function liveOrders() external view returns (Id[] memory ids, ChunkOrder[] memory orders) {
+        ids = _orderIds;
+        orders = new ChunkOrder[](ids.length);
+        for (uint256 i; i < ids.length; ++i) {
+            orders[i] = _orders[ids[i]];
+        }
+    }
+
+    function _endOrder(Id id, uint256 chunksLeft) internal {
+        ChunkOrder memory o = _orders[id];
+        uint256 refund = o.loanLeft;
+        delete _orders[id];
+        for (uint256 i; i < _orderIds.length; ++i) {
+            if (Id.unwrap(_orderIds[i]) == Id.unwrap(id)) {
+                _orderIds[i] = _orderIds[_orderIds.length - 1];
+                _orderIds.pop();
+                break;
+            }
+        }
+        if (_orderIds.length == 0) FACTORY.setHasOrders(false);
+        if (refund > 0) {
+            reserved[o.market.loanToken] -= refund;
+            IERC20(o.market.loanToken).safeTransfer(owner, refund);
+        }
+        emit OrderEnded(id, chunksLeft, refund);
+    }
+
+    function _open(OpenParams calldata p) internal returns (uint256 collateralBought) {
         if (block.timestamp > p.deadline) revert Expired();
         MarketParams memory mp = p.market;
         Id id = mp.id();
@@ -208,34 +379,51 @@ contract SkateAccount {
         if (p.depositCollateral > 0) collateral.safeTransferFrom(owner, address(this), p.depositCollateral);
         if (p.depositLoan > 0) loan.safeTransferFrom(owner, address(this), p.depositLoan);
 
-        uint256 amountIn = p.borrowAssets + p.depositLoan;
-        if (amountIn == 0) {
-            if (p.depositCollateral == 0) revert NothingToDo();
-            _supply(mp, p.depositCollateral, "");
-        } else {
-            uint256 before = collateral.balanceOf(address(this)) - p.depositCollateral;
-            bytes memory data = abi.encode(
-                Callback({
-                    market: mp,
-                    borrowAssets: p.borrowAssets,
-                    amountIn: amountIn,
-                    minOut: p.minCollateralOut,
-                    maxOracleDeviationBps: p.maxOracleDeviationBps,
-                    swap: p.swap
-                })
-            );
-            _setLock(AWAITING_CALLBACK);
-            _supply(mp, p.depositCollateral + p.minCollateralOut, data);
-            // The swap's surplus over the minimum.
-            uint256 surplus = collateral.balanceOf(address(this)) - before;
-            if (surplus > 0) _supply(mp, surplus, "");
-            collateralBought = p.minCollateralOut + surplus;
-        }
+        collateralBought = _buy(
+            mp, p.depositCollateral, p.depositLoan, p.borrowAssets, p.minCollateralOut, p.maxOracleDeviationBps, p.swap
+        );
 
         _collectFeeByBorrowing(mp, id);
         emit Opened(id, p.depositCollateral, p.depositLoan, p.borrowAssets, collateralBought);
         _refund(loan);
         _refund(collateral);
+    }
+
+    /// @dev With `depositCollateral` and `loanIn` already in the account: supplyCollateral(deposit + minOut)
+    /// { borrow -> swap to collateral } -> supply the surplus. Returns the collateral bought.
+    function _buy(
+        MarketParams memory mp,
+        uint256 depositCollateral,
+        uint256 loanIn,
+        uint256 borrow,
+        uint256 minOut,
+        uint16 tolerance,
+        Swap memory swap
+    ) internal returns (uint256 collateralBought) {
+        uint256 amountIn = borrow + loanIn;
+        if (amountIn == 0) {
+            if (depositCollateral == 0) revert NothingToDo();
+            _supply(mp, depositCollateral, "");
+            return 0;
+        }
+        IERC20 collateral = IERC20(mp.collateralToken);
+        uint256 before = collateral.balanceOf(address(this)) - depositCollateral;
+        bytes memory data = abi.encode(
+            Callback({
+                market: mp,
+                borrowAssets: borrow,
+                amountIn: amountIn,
+                minOut: minOut,
+                maxOracleDeviationBps: tolerance,
+                swap: swap
+            })
+        );
+        _setLock(AWAITING_CALLBACK);
+        _supply(mp, depositCollateral + minOut, data);
+        // The swap's surplus over the minimum.
+        uint256 surplus = collateral.balanceOf(address(this)) - before;
+        if (surplus > 0) _supply(mp, surplus, "");
+        collateralBought = minOut + surplus;
     }
 
     /// @notice Reduce or close a position in one call:
@@ -269,6 +457,9 @@ contract SkateAccount {
 
         uint256 received = loan.balanceOf(address(this)) + assetsRepaid - loanBefore;
         uint256 sold = pos.collateral - MORPHO.position(id, address(this)).collateral;
+        // Closing stops any chunk order on this market.
+        bool closing = p.withdrawRest || p.collateralToSell == type(uint256).max;
+        if (closing && _orders[id].chunksLeft != 0) _endOrder(id, _orders[id].chunksLeft);
         _settleFee(mp, id, loan, p.withdrawRest);
         if (p.withdrawRest) _withdrawAll(mp, id);
 
@@ -401,7 +592,7 @@ contract SkateAccount {
     function _settleFee(MarketParams memory mp, Id id, IERC20 loan, bool closing) internal {
         uint256 fee = pendingFee[id];
         if (fee == 0) return;
-        uint256 pay = loan.balanceOf(address(this));
+        uint256 pay = _free(loan);
         if (pay > fee) pay = fee;
         if (pay > 0) {
             pendingFee[id] = fee - pay;
@@ -470,8 +661,15 @@ contract SkateAccount {
             || a == tokenOut;
     }
 
-    function _refund(IERC20 token) internal {
+    /// @dev This account's balance of `token` that no live order has reserved.
+    function _free(IERC20 token) internal view returns (uint256) {
         uint256 bal = token.balanceOf(address(this));
+        uint256 held = reserved[address(token)];
+        return bal > held ? bal - held : 0;
+    }
+
+    function _refund(IERC20 token) internal {
+        uint256 bal = _free(token);
         if (bal > 0) token.safeTransfer(owner, bal);
     }
 

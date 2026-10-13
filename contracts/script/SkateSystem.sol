@@ -120,10 +120,11 @@ abstract contract SkateSystem {
         return keccak256(bytes(symbol)) == keccak256("syrupUSDG") ? EARN_FEE_BPS : LONG_FEE_BPS;
     }
 
-    /// @notice Deploys the account factory with `owner` as admin and fee recipient, lists every market in `d` at its
-    /// fee, and allows UniversalRouter. Aggregator routers are added on mainnet, where they exist.
-    function deployAccountFactory(Deployment memory d, address owner, address feeRecipient) internal {
+    /// @notice Deploys the account factory with `owner` as admin, `keeper` as the chunk filler, lists every market in
+    /// `d` at its fee, and allows UniversalRouter. Aggregator routers are added on mainnet, where they exist.
+    function deployAccountFactory(Deployment memory d, address owner, address feeRecipient, address keeper) internal {
         d.accountFactory = new SkateAccountFactory(d.morpho, owner, feeRecipient);
+        d.accountFactory.setKeeper(keeper);
         for (uint256 i; i < d.markets.length; ++i) {
             d.accountFactory.setMarket(d.markets[i].params, true, accountFeeBps(d.markets[i].token.symbol()));
         }
@@ -278,7 +279,7 @@ abstract contract SkateSystem {
         for (uint256 i; i < collaterals.length; ++i) {
             d.markets[i] = _deployMarket(d, owner, collaterals[i]);
         }
-        deployAccountFactory(d, owner, owner);
+        deployAccountFactory(d, owner, owner, owner);
     }
 
     function _deployMarket(Deployment memory d, address owner, CollateralConfig memory c)

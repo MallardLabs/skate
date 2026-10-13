@@ -1,5 +1,5 @@
 import type { Address, Hex, PublicClient } from "viem";
-import { accountFactoryAbi, morphoAbi } from "./abis";
+import { accountAbi, accountFactoryAbi, morphoAbi } from "./abis";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 
 /**
@@ -20,6 +20,14 @@ export type ActivityKind =
   | "fee" // skate9's share of interest, borrowed by the account and sent to skate9
   | "authorize"; // Morpho authorization of Skate's adapter granted or revoked
 
+/** One filled chunk: the USDG it swapped and the collateral it bought. */
+export interface ChunkPart {
+  chunk: number;
+  txHash: Hex;
+  amountIn: bigint;
+  collateral: bigint;
+}
+
 export interface PositionState {
   collateral: bigint;
   borrowShares: bigint;
@@ -39,6 +47,8 @@ export interface ActivityItem {
   debtDelta: bigint;
   /** skate9's fee borrowed in this transaction (raw USDG units), part of `debtDelta`. */
   fee?: bigint;
+  /** A chunk order: every chunk's transaction folded into this one entry. */
+  chunks?: { total: number; parts: ChunkPart[] };
   before?: PositionState;
   after?: PositionState;
   liquidation?: { liquidator: Address; repaid: bigint; seized: bigint; badDebt: bigint };
@@ -250,11 +260,89 @@ export async function readActivity(
     }
   });
 
-  const items = buildActivity(logs, d.markets);
+  let items = buildActivity(logs, d.markets);
+  if (opts.account) items = foldChunks(items, await readChunkEvents(client, opts.account, ranges));
   const blocks = [...new Set(items.map((i) => i.blockNumber))];
   const times = new Map(
     await Promise.all(blocks.map(async (n) => [n, Number((await client.getBlock({ blockNumber: n })).timestamp)] as const)),
   );
   for (const i of items) i.timestamp = times.get(i.blockNumber);
   return items.reverse();
+}
+
+interface ChunkEvent {
+  kind: "placed" | "filled";
+  id: Hex;
+  txHash: Hex;
+  blockNumber: bigint;
+  logIndex: number;
+  chunks?: number;
+  chunk?: number;
+  amountIn?: bigint;
+  collateral?: bigint;
+}
+
+async function readChunkEvents(client: PublicClient, account: Address, ranges: [bigint, bigint][]): Promise<ChunkEvent[]> {
+  const ev = (name: string) => accountAbi.find((x) => x.type === "event" && x.name === name)!;
+  const raw = (
+    await Promise.all(
+      ranges.flatMap(([from, to]) =>
+        ["OrderPlaced", "ChunkFilled"].map((name) =>
+          client.getLogs({ address: account, event: ev(name), fromBlock: from, toBlock: to } as never),
+        ),
+      ),
+    )
+  ).flat() as unknown as { eventName: string; args: Record<string, bigint> & { id: Hex }; transactionHash: Hex; blockNumber: bigint; logIndex: number }[];
+  return raw
+    .map((l): ChunkEvent =>
+      l.eventName === "OrderPlaced"
+        ? { kind: "placed", id: l.args.id, txHash: l.transactionHash, blockNumber: l.blockNumber, logIndex: l.logIndex, chunks: Number(l.args.chunks) }
+        : {
+            kind: "filled",
+            id: l.args.id,
+            txHash: l.transactionHash,
+            blockNumber: l.blockNumber,
+            logIndex: l.logIndex,
+            chunk: Number(l.args.chunk),
+            amountIn: l.args.amountIn,
+            collateral: l.args.collateralBought,
+          },
+    )
+    .sort((a, b) => (a.blockNumber === b.blockNumber ? a.logIndex - b.logIndex : a.blockNumber < b.blockNumber ? -1 : 1));
+}
+
+/**
+ * Pure: fold each chunk order's transactions into the entry of the transaction that placed it (oldest-first items in,
+ * oldest-first out). The entry keeps the first kind (open or increase), sums the deltas and lists the chunks.
+ */
+export function foldChunks(items: ActivityItem[], events: ChunkEvent[]): ActivityItem[] {
+  const out = [...items];
+  const drop = new Set<ActivityItem>();
+  for (const [k, placed] of events.entries()) {
+    if (placed.kind !== "placed") continue;
+    const id = placed.id.toLowerCase();
+    // Fills of this order: from its own transaction up to the next order on the same market.
+    const fills: ChunkEvent[] = [];
+    for (const e of events.slice(k)) {
+      if (e.id.toLowerCase() !== id) continue;
+      if (e.kind === "placed" && e !== placed) break;
+      if (e.kind === "filled") fills.push(e);
+    }
+    const sameMarket = (i: ActivityItem) => i.market?.id.toLowerCase() === id;
+    const head = out.find((i) => i.txHash === placed.txHash && sameMarket(i));
+    if (!head) continue;
+    const parts: ChunkPart[] = fills.map((f) => ({ chunk: f.chunk!, txHash: f.txHash, amountIn: f.amountIn!, collateral: f.collateral! }));
+    for (const f of fills) {
+      if (f.txHash === placed.txHash) continue;
+      const item = out.find((i) => i.txHash === f.txHash && sameMarket(i));
+      if (!item) continue;
+      head.collateralDelta += item.collateralDelta;
+      head.debtDelta += item.debtDelta;
+      if (item.fee) head.fee = (head.fee ?? 0n) + item.fee;
+      head.after = item.after;
+      drop.add(item);
+    }
+    head.chunks = { total: placed.chunks!, parts };
+  }
+  return out.filter((i) => !drop.has(i));
 }

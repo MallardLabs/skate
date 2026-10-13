@@ -1,0 +1,276 @@
+import { encodeFunctionData, type Address, type Hex, type PublicClient } from "viem";
+import { accountAbi, accountFactoryAbi } from "./abis";
+import { uniswapLeg, type AccountContext, type SwapLeg, type TxRequest } from "./account";
+import type { OpenArgs } from "./bundles";
+import type { SkateDeployment, SkateMarket } from "./deployments";
+import { BPS, collateralValue, leverageToBps, mulDivDown, ORACLE_PRICE_SCALE } from "./math";
+import { positionMetrics, type PositionMetrics } from "./position";
+import type { MarketSnapshot, UserPosition } from "./reads";
+import {
+  DEFAULT_DEADLINE_SECONDS,
+  DEFAULT_MAX_ORACLE_DEVIATION_BPS,
+  DEFAULT_SLIPPAGE_BPS,
+  oracleAmountOut,
+  oracleFloorX36,
+  oracleMinOut,
+  PriceDeviationError,
+  shortfallBps,
+  type Quoter,
+} from "./swap";
+
+/**
+ * Chunks: a large open split into equal swaps a minute or more apart, so the pool can be pulled back to the oracle
+ * between them (by arbitrage; on testnet, by skate9's market maker). The owner signs once: their transaction fills the
+ * first chunk and leaves an order in their skate9 account, and skate9's keeper fills the rest within the order's
+ * on-chain limits (contracts/src/SkateAccount.sol openChunked / fillChunk).
+ *
+ * Chunks only save money if the pool recovers between them. The saving here assumes it fully does, which is what the
+ * keeper waits for before each fill.
+ */
+
+/** Offer chunks when they save at least this share of what's swapped (Pen: "Offered when chunks save at least 0.2%"). */
+export const CHUNK_MIN_SAVING_BPS = 20;
+/** Most chunks in one order. */
+export const MAX_CHUNKS = 10;
+/** Aim for chunks this far below the oracle beyond the pool fee, in bps. */
+export const CHUNK_TARGET_IMPACT_BPS = 10;
+/** Least seconds between fills; the keeper runs every minute. */
+export const CHUNK_MIN_INTERVAL_S = 50;
+/** An order left unfilled this long can only be ended (covers a weekend of frozen stock prices). */
+export const CHUNK_ORDER_LIFETIME_S = 3 * 24 * 60 * 60;
+
+/** The later chunks: what the account reserves and the keeper fills (SkateAccount.ChunkParams). */
+export interface ChunkParams {
+  depositLoan: bigint;
+  borrowAssets: bigint;
+  chunks: number;
+  maxOracleDeviationBps: number;
+  minInterval: number;
+  deadline: bigint;
+}
+
+export interface ChunkPlan {
+  /** Total chunks, the first included. */
+  chunks: number;
+  /** The first chunk, sent by the owner: same shape as an open. */
+  first: OpenArgs;
+  /** The first chunk's on-chain oracle tolerance. */
+  firstMaxLossBps: number;
+  rest: ChunkParams;
+  /** Loan token swapped in total, across every chunk. */
+  totalIn: bigint;
+  /** Collateral expected from one trade of `totalIn` now, and from the chunks if the pool recovers in between. */
+  singleOut: bigint;
+  chunkedOut: bigint;
+  /** What chunks save over one trade, in loan token at the oracle price (0 if they don't). */
+  saving: bigint;
+  /** One trade's and one chunk's fill below the oracle, in bps (pool fee included). */
+  singleDeviationBps: number;
+  chunkDeviationBps: number;
+  /** One trade would fill too far below the oracle to be allowed: only chunks are offered. */
+  singleRefused: boolean;
+  /** Whether to offer chunks at all: they save enough, or one trade is refused. */
+  offer: boolean;
+  /** Rough minutes until the last chunk fills. */
+  minutes: number;
+  /** The position once every chunk has filled (expected fills). */
+  preview: { collateral: bigint; debt: bigint; metrics: PositionMetrics };
+}
+
+/**
+ * Plan an open or increase to `targetLeverage` in chunks, alongside what one trade would do. Returns null when there
+ * is nothing to buy. The chunk count is the fewest that bring each chunk's price impact near CHUNK_TARGET_IMPACT_BPS,
+ * capped at MAX_CHUNKS. Refuses (PriceDeviationError) only if even a chunk would fill too far below the oracle.
+ */
+export async function planChunks(p: {
+  snap: MarketSnapshot;
+  position: UserPosition;
+  addCollateral?: bigint;
+  addLoan?: bigint;
+  targetLeverage: number;
+  quoter: Quoter;
+  slippageBps?: number;
+  maxOracleDeviationBps?: number;
+  deadlineSeconds?: number;
+}): Promise<ChunkPlan | null> {
+  const { snap, position, quoter } = p;
+  const m = snap.market;
+  const addC = p.addCollateral ?? 0n;
+  const addU = p.addLoan ?? 0n;
+  const slip = BigInt(p.slippageBps ?? DEFAULT_SLIPPAGE_BPS);
+  const maxDev = p.maxOracleDeviationBps ?? DEFAULT_MAX_ORACLE_DEVIATION_BPS;
+  const fee = BigInt(snap.swapFeeBps);
+  const L = leverageToBps(p.targetLeverage);
+  if (L <= BPS) return null;
+
+  // Same sizing as planIncrease: the USDG to swap so the whole position lands on L after pool fees.
+  const baseCollateral = position.collateral + addC;
+  const V0 = collateralValue(baseCollateral, snap.oraclePrice);
+  const eq = V0 - position.debt + addU;
+  if (eq <= 0n) return null;
+  const num = (L * eq) / BPS - V0;
+  if (num <= 0n) return null;
+  const totalIn = (num * (BPS - fee) * BPS) / ((BPS - fee) * BPS + L * fee);
+  if (totalIn <= addU) return null;
+  const totalBorrow = totalIn - addU;
+
+  const fair = (x: bigint) => oracleAmountOut(x, snap.oraclePrice, "buyCollateral");
+  const singleOut = await quoter.quote(m.pool, m.loan.address, totalIn);
+  const singleDeviationBps = shortfallBps(fair(totalIn), singleOut, "received");
+
+  // Price impact shrinks roughly with size, so this many chunks brings each near the target.
+  const impact = Math.max(0, singleDeviationBps - snap.swapFeeBps);
+  const chunks = Math.min(MAX_CHUNKS, Math.max(2, Math.ceil(impact / CHUNK_TARGET_IMPACT_BPS)));
+  const n = BigInt(chunks);
+
+  const perIn = totalIn / n;
+  const perOut = await quoter.quote(m.pool, m.loan.address, perIn);
+  const chunkDeviationBps = shortfallBps(fair(perIn), perOut, "received");
+  if (chunkDeviationBps > maxDev) throw new PriceDeviationError(chunkDeviationBps, maxDev);
+  const chunkedOut = perOut * n;
+  const saving = chunkedOut > singleOut ? collateralValue(chunkedOut - singleOut, snap.oraclePrice) : 0n;
+  const singleRefused = singleDeviationBps > maxDev;
+
+  // First chunk: the collateral deposit, 1/n of the USDG deposit and 1/n of the borrow.
+  const firstLoan = addU / n;
+  const firstBorrow = totalBorrow / n;
+  const firstIn = firstLoan + firstBorrow;
+  const firstOut = firstIn === perIn ? perOut : await quoter.quote(m.pool, m.loan.address, firstIn);
+  const firstMaxLossBps = maxDev + Number(slip);
+  const planned = (firstOut * (BPS - slip)) / BPS;
+  const oracleMin = oracleMinOut(firstIn, snap.oraclePrice, "buyCollateral", firstMaxLossBps);
+  const deadline = snap.timestamp + BigInt(p.deadlineSeconds ?? DEFAULT_DEADLINE_SECONDS);
+
+  const collateral = baseCollateral + chunkedOut;
+  const debt = position.debt + totalBorrow;
+  return {
+    chunks,
+    first: {
+      equityCollateral: addC,
+      equityLoan: firstLoan,
+      borrowAssets: firstBorrow,
+      minCollateralOut: planned > oracleMin ? planned : oracleMin,
+      minPriceX36: oracleFloorX36(snap.oraclePrice, "buyCollateral", firstMaxLossBps),
+      deadline,
+    },
+    firstMaxLossBps,
+    rest: {
+      depositLoan: addU - firstLoan,
+      borrowAssets: totalBorrow - firstBorrow,
+      chunks: chunks - 1,
+      // The keeper picks the timing, so its fills get a tighter limit: this chunk's expected fill plus slippage.
+      maxOracleDeviationBps: Math.min(maxDev, chunkDeviationBps + Number(slip) + 20),
+      minInterval: CHUNK_MIN_INTERVAL_S,
+      deadline: snap.timestamp + BigInt(CHUNK_ORDER_LIFETIME_S),
+    },
+    totalIn,
+    singleOut,
+    chunkedOut,
+    saving,
+    singleDeviationBps,
+    chunkDeviationBps,
+    singleRefused,
+    offer: singleRefused || saving * BPS >= totalIn * BigInt(CHUNK_MIN_SAVING_BPS),
+    minutes: chunks - 1,
+    preview: { collateral, debt, metrics: positionMetrics(m, { collateral, debt }, snap.oraclePrice) },
+  };
+}
+
+/** The owner's transaction: fill the first chunk and place the order (deploying the account if needed). */
+export function accountOpenChunkedTx(ctx: AccountContext, plan: ChunkPlan, leg?: SwapLeg): TxRequest {
+  const { deployment: d, market: m, account } = ctx;
+  const a = plan.first;
+  const swap =
+    leg ??
+    uniswapLeg(d, m, m.loan.address, account.address, { minAmountOut: a.minCollateralOut, minPriceX36: a.minPriceX36, deadline: a.deadline });
+  const data = encodeFunctionData({
+    abi: accountAbi,
+    functionName: "openChunked",
+    args: [
+      {
+        market: m.params,
+        depositCollateral: a.equityCollateral,
+        depositLoan: a.equityLoan,
+        borrowAssets: a.borrowAssets,
+        minCollateralOut: a.minCollateralOut,
+        maxOracleDeviationBps: Math.ceil(plan.firstMaxLossBps),
+        deadline: a.deadline,
+        swap,
+      },
+      {
+        depositLoan: plan.rest.depositLoan,
+        borrowAssets: plan.rest.borrowAssets,
+        chunks: plan.rest.chunks,
+        maxOracleDeviationBps: plan.rest.maxOracleDeviationBps,
+        minInterval: plan.rest.minInterval,
+        deadline: Number(plan.rest.deadline),
+      },
+    ],
+  });
+  if (account.deployed) return { to: account.address, data };
+  if (!d.accounts) throw new Error("This deployment has no skate9 accounts");
+  return { to: d.accounts.factory, data: encodeFunctionData({ abi: accountFactoryAbi, functionName: "createAndCall", args: [data] }) };
+}
+
+/** Stop an order: what's filled stays, the unused deposit comes back. */
+export function cancelOrderTx(account: Address, market: SkateMarket): TxRequest {
+  return { to: account, data: encodeFunctionData({ abi: accountAbi, functionName: "cancelOrder", args: [market.id] }) };
+}
+
+/** A live chunk order, as the account stores it. */
+export interface ChunkOrder {
+  market: SkateMarket;
+  loanLeft: bigint;
+  borrowLeft: bigint;
+  chunksLeft: number;
+  chunksTotal: number;
+  maxOracleDeviationBps: number;
+  minInterval: number;
+  /** Unix seconds of the last fill (the first chunk's, at placement). */
+  lastFill: number;
+  deadline: number;
+}
+
+/** The account's live orders, for markets this deployment knows. Empty for an undeployed account. */
+export async function readOrders(client: PublicClient, d: SkateDeployment, account: Address): Promise<ChunkOrder[]> {
+  const code = await client.getCode({ address: account });
+  if (!code || code === "0x") return [];
+  const [ids, orders] = await client.readContract({ address: account, abi: accountAbi, functionName: "liveOrders" });
+  const out: ChunkOrder[] = [];
+  ids.forEach((id: Hex, i: number) => {
+    const market = d.markets.find((m) => m.id.toLowerCase() === id.toLowerCase());
+    const o = orders[i]!;
+    if (!market) return;
+    out.push({
+      market,
+      loanLeft: o.loanLeft,
+      borrowLeft: o.borrowLeft,
+      chunksLeft: Number(o.chunksLeft),
+      chunksTotal: Number(o.chunksTotal),
+      maxOracleDeviationBps: Number(o.maxOracleDeviationBps),
+      minInterval: Number(o.minInterval),
+      lastFill: Number(o.lastFill),
+      deadline: Number(o.deadline),
+    });
+  });
+  return out;
+}
+
+/** The next chunk's amounts, exactly as SkateAccount.fillChunk splits what's left. */
+export function nextChunk(o: Pick<ChunkOrder, "loanLeft" | "borrowLeft" | "chunksLeft">): { loanIn: bigint; borrow: bigint } {
+  const n = BigInt(o.chunksLeft);
+  if (n === 0n) return { loanIn: 0n, borrow: 0n };
+  return n === 1n ? { loanIn: o.loanLeft, borrow: o.borrowLeft } : { loanIn: o.loanLeft / n, borrow: o.borrowLeft / n };
+}
+
+/** The keeper's fill: the next chunk through `leg`, with `minCollateralOut` from its own quote. */
+export function fillChunkTx(account: Address, market: SkateMarket, minCollateralOut: bigint, leg: SwapLeg): TxRequest {
+  return {
+    to: account,
+    data: encodeFunctionData({ abi: accountAbi, functionName: "fillChunk", args: [market.id, minCollateralOut, leg] }),
+  };
+}
+
+/** Collateral worth `loan` USDG at the oracle, for sizing a minimum against a quote. */
+export const collateralFor = (loan: bigint, oraclePrice: bigint) => mulDivDown(loan, ORACLE_PRICE_SCALE, oraclePrice);
+

@@ -1,6 +1,6 @@
 {
-  "accountFactory": "0x1F692Bdced1Bb13FC2229396beB0038d05f93C40",
-  "accountImplementation": "0x64677D97c102e02366A07ea599d6F21dA36a0F7c",
+  "accountFactory": "0x35B185994F5Eb7892E8dd8f30C863bA21691f2f5",
+  "accountImplementation": "0xfCd293B135D41DC1aEC3144b580F4d597f2Fd8f3",
   "adaptiveCurveIrm": "0xfe4d487C871A725C94f9684979c34cf026456d30",
   "bundler3": "0xFCB51706b2eac6d801E756FeE3578fB56A1de71A",
   "chainId": 46630,
