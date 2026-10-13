@@ -59,7 +59,7 @@ Use cbBTC on stage: it trades 24/7, so there's no market-hours caveat.
 ### 7. Under the hood (1 min)
 
 - **No new contracts for mainnet.** Morpho Blue, AdaptiveCurveIrm, the Chainlink oracle adapter and Bundler3 are Morpho's audited code, deployed unmodified. Skate is a frontend plus an SDK that builds bundles.
-- On testnet we also run the mocks: tokens, feeds that a keeper copies from mainnet Chainlink (they go stale when the US market closes, like production), and an oracle-priced swapper because testnet has no deep pools.
+- On testnet we also run the mocks: tokens, feeds that a keeper copies from mainnet Chainlink (they go stale when the US market closes, like production), and Uniswap v4 pools of the mock tokens on the official testnet PoolManager, kept at the oracle price by a market-maker contract that plays mainnet's arbitrageurs. Swaps go through the same UniversalRouter as mainnet, with oracle-anchored slippage limits and a deadline.
 - Funding API and keeper are a Cloudflare Worker; the site is static. Total infra cost so far: ~0.0005 testnet ETH a day.
 
 ### 8. Reality check and asks (1–2 min)
@@ -78,8 +78,8 @@ Use the brief in `docs/viability-and-compliance.md`. Three points:
 |---|---|
 | Why not just use Morpho's app? | Morpho's app does a straight borrow. Looping by hand is borrow → swap → deposit, repeated, with N approvals. Skate is one signature + one transaction, and shows what it costs versus perps. |
 | What if borrow rates spike? | They can: AdaptiveCurveIrm ratchets up when a market sits above 90% utilization (the live NVDA market is at 17.8%). The UI shows borrow APY in $/yr; next step is rate alerts and one-click deleverage. |
-| Weekends? | Robinhood's stock feeds run 24/5. Outside that the price freezes: we warn, add a swap surcharge on testnet, and closing always works. Gap risk at the reopen is real; it's why stock LLTVs stay conservative (62.5–77%). |
-| Max leverage? | Set by the market's LLTV: 62.5% → 2.7x, 77% → 4.3x, 86% (cbBTC) → 7.1x. Skate is for cheap multi-week exposure, not 20x degen trades. |
+| Weekends? | Robinhood's stock feeds run 24/5. Outside that the price freezes: we warn, refuse swaps that fill too far from the frozen oracle price, and closing always works. Gap risk at the reopen is real; it's why stock LLTVs stay conservative (62.5–77%). |
+| Max leverage? | Set by the market's LLTV: 62.5% → 2.7x, 77% → 4.3x, 86% (cbBTC) → 7.1x, 91.5% (syrupUSDG, a stablecoin loop) → 11.8x. Skate is for cheap multi-week exposure, not 20x degen trades. |
 | Is it safe? | Funds only ever sit in Morpho. Skate's adapter can only act for the wallet that started the bundle (we test that an attacker can't borrow against someone else). No Skate-owned contracts hold money. |
 | Can US people use it? | Not the stock markets: Robinhood doesn't offer Stock Tokens to US persons. cbBTC is open. Geofencing before mainnet. |
 | Revenue? | See the brief: fee per loop plus the vault spread. Small alone; strategic for Mezo's utilization. |

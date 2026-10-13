@@ -18,7 +18,7 @@ Present on testnet [CHAIN]: Permit2 (canonical), Multicall3, Arachnid CREATE2 de
 
 ## Testnet: why Skate deploys its own Morpho
 
-Official Morpho (Blue, AdaptiveCurveIrm, Bundler3, GeneralAdapter1) is **not** deployed on testnet; Morpho's docs list no Robinhood testnet. Community copies exist but are unofficial. Uniswap v4 code exists on testnet but the pools are thin (a few hundred units of each faucet stock token), and there is no official NVDA, MSTR or cbBTC on testnet. Skate therefore deploys the audited Morpho stack itself, with mock tokens, keeper-fed mock Chainlink feeds and an oracle-priced swapper.
+Official Morpho (Blue, AdaptiveCurveIrm, Bundler3, GeneralAdapter1) is **not** deployed on testnet; Morpho's docs list no Robinhood testnet. Community copies exist but are unofficial. Uniswap v4 code exists on testnet but the pools are thin (a few hundred units of each faucet stock token), and there is no official NVDA, MSTR or cbBTC on testnet. Skate therefore deploys the audited Morpho stack itself, with mock tokens and keeper-fed mock Chainlink feeds. Swaps use the official v4 PoolManager (`0x8366…0951`), V4Quoter (`0x8Dc1…8F94`) and UniversalRouter 2.1.1 (`0x8876…0904`), the same addresses as mainnet, through Skate-created USDG pools of the mock tokens that `SkateMarketMaker` seeds and keeps at the oracle price.
 
 ## Mainnet addresses (the production target)
 
@@ -32,7 +32,7 @@ Morpho [DOC + CHAIN]:
 | Bundler3 | `0x6478e9393d4C5bB4d53ee881d1DE78786A0344a6` |
 | GeneralAdapter1 | `0xc5E188541D107e8B79e43478bDE365F1406665D6` |
 
-No swap adapter (Paraswap etc.) is deployed for Robinhood, so bundles call a router directly, as Skate's testnet bundles call the swapper.
+No swap adapter (Paraswap etc.) is deployed for Robinhood, so bundles pay UniversalRouter directly and call `execute` with a V4_SWAP that settles the router's balance (the same call on testnet and mainnet).
 
 Uniswap [DOC + CHAIN]: v3 Factory `0x1f7d7550b1b028f7571e69a784071f0205fd2efa`, QuoterV2 `0x33e885ed0ec9bf04ecfb19341582aadcb4c8a9e7`, SwapRouter02 `0xcaf681a66d020601342297493863e78c959e5cb2`; v4 PoolManager `0x8366a39cc670b4001a1121b8f6a443a643e40951`, Quoter `0x8dc178efb8111bb0973dd9d722ebeff267c98f94`; UniversalRouter `0x8876789976decbfcbbbe364623c63652db8c0904` (2.1.2: `0x204FAca1764B154221e35c0d20aBb3c525710498`).
 
@@ -45,6 +45,7 @@ Tokens [DOC + CHAIN]:
 | MSTR | `0xec262a75e413fAfD0dF80480274532C79D42da09` | 18 |
 | cbBTC (CCIP-bridged, address UNVERIFIED-official) | `0xCEC185eB182c47d1bA1EFc84e6959e18cd620Be4` | 8 |
 | WETH | `0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73` | 18 |
+| syrupUSDG (Maple, CCIP-bridged from Ethereum's ERC-4626 vault `0x87b6…3Cd7A`) | `0x40858070814a57FdF33a613ae84fE0a8b4a874f7` | 6 |
 
 Stock tokens implement ERC-8056 `uiMultiplier()` (not rebasing): underlying shares = raw × uiMultiplier / 1e18. NVDA's was 1.000775…; Robinhood says the Chainlink stock feeds already include it.
 
@@ -57,12 +58,15 @@ Chainlink feeds [DOC + CHAIN], 8 decimals, 24h heartbeat, 0.5% deviation:
 | BTC / USD | `0xa2c5184bF03d373Dc9dE4876eb4Bce595B460251` | 24/7 |
 | CBBTC / USD | `0x0009cD492adf8167f9eEBf1293556A673530a21a` | 24/7 |
 | USDG / USD | `0x61B7e5650328764B076A108EFF5fa7282a1B9aD2` | 24/7 |
+| syrupUSDG / USDG Exchange Rate (**18 decimals**, USDG per syrupUSDG; published daily ~19:10 UTC) | `0x3bEdEA9CE3ead0Db4EA60dC497568DEdDe85dBa3` | 24/7 |
+
+The syrupUSDG feed is the one the mainnet syrupUSDG/USDG Morpho market's oracle (`0x152c…Ca91`, MorphoChainlinkOracleV2 with no quote feed) prices with, so syrupUSDG is valued at NAV, not at its DEX price (~0.1% lower). On 2026-10-12 it read 1.014482851852623049, up 4.98% a year over 30 days (docs/rates.md).
 
 Skate's testnet keeper copies these mainnet answers onto the testnet mock feeds. Testnet freshness is driven by market hours, not by mainnet `updatedAt`: these feeds are deviation-triggered, so their age says little about whether a market is open. While a market is open, the keeper re-stamps its feed every 5 min. Off-hours it lets the feed go stale. See `docs/perp-funding-apis.md`, "Worker implementation notes".
 
 ## Existing mainnet Morpho markets (USDG loan)
 
-Large, listed: USDe 91.5% (`0xc845…ddd6`, ~$354M), syrupUSDG 91.5% (`0x919a…61c7`), spUSDG 91.5% (`0x0309…4114`), mGLO 91.5%.
+Large, listed: USDe 91.5% (`0xc845…ddd6`, ~$354M), syrupUSDG 91.5% (`0x919a…61c7`, $133M supplied, ~89% utilized, ~4.2% borrow), spUSDG 91.5% (`0x0309…4114`), mGLO 91.5%. Skate's testnet syrupUSDG market copies the syrupUSDG one: same LLTV, decimals and oracle shape.
 
 Stock collateral, small and unlisted, all 62.5% LLTV: NVDA `0x8b16891f…9c3e` (~$686k, 100% utilized), NVDA `0x66306c08…4edc` (~$6.6k), MSTR `0x01baec96…bc80`, cbBTC `0x26f3bd59…103b`.
 
@@ -71,5 +75,6 @@ Stock collateral, small and unlisted, all 62.5% LLTV: NVDA `0x8b16891f…9c3e` (
 - NVDA/USDG: Uniswap v3 0.05% `0xd4EB21209C4D6093f80B5b84f5C45cc093EA14a3` ~$3.1M; v4 pools ~$0.4–0.8M each.
 - MSTR/USDG: v4 ~$1.35M and ~$1.17M; v3 1% `0x17578C0e0D15da44f31677263114F71aE76653EA` ~$0.56M.
 - cbBTC/USDG: v4 ~$0.69M; v3 0.05% `0x9664D869540E9D0a76f12C6623946C6D5d201e09` ~$0.11M; cbBTC/WETH v3 ~$1.3M.
+- syrupUSDG/USDG: v4 0.08%, tick spacing 5, no hooks, pool id `0xeda1…9ae2`, ~$1.8M; concentrated, so ~0.06% price impact per $100k [CHAIN].
 
 Loops above the low six figures will see meaningful slippage on mainnet.

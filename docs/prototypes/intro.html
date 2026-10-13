@@ -1,0 +1,724 @@
+<!doctype html>
+<html lang="en" class="intro-pending">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>skate9 · Intro animation prototype</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Unbounded:wght@400..700&display=block" rel="stylesheet" />
+<!--
+  skate9 page-load intro. A review prototype, not app code.
+  Everything here is transform and opacity, driven by the Web Animations API from one timeline table (T, below).
+  Controls: Replay (R), speed 1× / 0.25× (S), reduced motion preview. ?t=1200 freezes on a moment, ?shots hides the controls.
+-->
+<style>
+  :root {
+    --void: #000;
+    --panel: #0b0b0d;
+    --raised: #151518;
+    --chip: #232327;
+    --line: rgb(255 255 255 / 0.08);
+    --line-strong: rgb(255 255 255 / 0.18);
+    --ink: #fff;
+    --ink-2: #a1a1a8;
+    --ink-3: #7c7c85;
+    --up: #5be49b;
+    --sans: "Geist", ui-sans-serif, system-ui, sans-serif;
+    --display: "Unbounded", "Geist", ui-sans-serif, system-ui, sans-serif;
+    --cell: 70px;
+    color-scheme: dark;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--void); color: var(--ink); font-family: var(--sans); line-height: 1.5;
+    -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-rendering: optimizeLegibility; -webkit-tap-highlight-color: transparent; }
+  body { min-height: 100dvh; background: transparent; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+  a { color: inherit; text-decoration: none; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  h1, p { margin: 0; }
+  :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  .num { font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
+  .display { font-family: var(--display); font-weight: 500; letter-spacing: -0.035em; line-height: 1; }
+  .glow { text-shadow: 0 0 18px rgb(255 255 255 / 0.35); }
+  .glow-up { text-shadow: 0 0 20px rgb(91 228 155 / 0.4); }
+
+  /* Hidden until the first animation frame is scheduled, so nothing flashes before the intro takes over. */
+  .intro-pending .space, .intro-pending .app { opacity: 0; }
+  .intro-pending .controls { visibility: hidden; }
+
+  /* ---------- Space background (same geometry as components/brand.tsx) ---------- */
+  .space { position: fixed; inset: 0; z-index: -1; overflow: hidden; background: var(--void); contain: strict; pointer-events: none; }
+  .overhead { position: absolute; top: -620px; left: 50%; width: 900px; height: 900px; margin-left: -450px; border-radius: 50%;
+    background: radial-gradient(closest-side, rgb(255 255 255 / 0.05), transparent); }
+  .stars { position: absolute; inset: 0; width: 100%; height: 100%; transform-origin: 50% 35%; }
+  .tw { animation: twinkle var(--tw-dur, 4s) ease-in-out var(--tw-delay, 0s) infinite; }
+  .fb { transform-box: fill-box; transform-origin: center; }
+  @keyframes twinkle { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
+  @keyframes breathe { 0%, 100% { opacity: 0.75; } 50% { opacity: 1; } }
+
+  .rig { position: absolute; inset: 0; }
+  .disc { position: absolute; left: 50%; aspect-ratio: 1; border-radius: 50%; transform: translateX(-50%); }
+  .atmosphere { width: max(2560px, 180vw); top: calc(100% - 210px);
+    background: radial-gradient(closest-side, transparent 86%, rgb(255 255 255 / 0.14) 94%, transparent 100%);
+    animation: breathe 9s ease-in-out infinite; }
+  .planet { width: max(2400px, 170vw); top: calc(100% - 130px); background: var(--void); }
+  .planet-glow { width: max(2400px, 170vw); top: calc(100% - 130px); box-shadow: inset 0 10px 60px rgb(255 255 255 / 0.12); }
+  .planet-rim { width: max(2400px, 170vw); top: calc(100% - 130px); box-shadow: 0 -1px 0 0 rgb(255 255 255 / 0.55); }
+  /* Intro only: a soft glint along the top of the arc as the rim catches the light. Rests at opacity 0. */
+  .flare { position: absolute; left: 50%; top: calc(100% - 130px); width: 1100px; height: 110px; margin: -55px 0 0 -550px; opacity: 0;
+    background: radial-gradient(closest-side, rgb(255 255 255 / 0.2), rgb(255 255 255 / 0.06) 50%, transparent); }
+
+  /* Intro only: one shooting star. Head at the origin, tail trailing behind along the travel axis. */
+  .meteor { --travel: 330; position: absolute; left: calc(50% - 300px); top: 66px; width: 0; height: 0; transform: rotate(154deg); }
+  .meteor i { position: absolute; right: 0; top: -0.75px; width: 150px; height: 1.5px; border-radius: 2px; opacity: 0; transform-origin: 100% 50%;
+    background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.25) 55%, rgb(255 255 255 / 0.95)); }
+  .meteor i::after { content: ""; position: absolute; right: -2px; top: -1.75px; width: 5px; height: 5px; border-radius: 50%;
+    background: radial-gradient(closest-side, #fff, rgb(255 255 255 / 0)); }
+
+  /* ---------- App chrome ---------- */
+  .app { position: relative; isolation: isolate; display: flex; flex-direction: column; min-height: 100dvh; }
+  .header { position: sticky; top: 0; z-index: 30; }
+  .header-in { max-width: 1440px; margin: 0 auto; height: 80px; padding: 0 32px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; }
+  .logo { justify-self: start; display: inline-flex; align-items: center; gap: 10px; border-radius: 6px; }
+  .logo svg { height: 22px; width: auto; fill: currentColor; }
+  .logo span { font-family: var(--display); font-weight: 500; font-size: 21px; letter-spacing: -0.025em; line-height: 1; }
+  .nav ul { display: flex; align-items: center; gap: 2px; border-radius: 999px; border: 1px solid var(--line); background: rgb(255 255 255 / 0.04); padding: 4px;
+    -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+  .nav a { position: relative; display: flex; height: 36px; align-items: center; border-radius: 999px; padding: 0 20px; font-size: 14px; font-weight: 600; color: var(--ink-2); transition: color .15s; }
+  .nav a:hover { color: var(--ink); }
+  .nav .pill { position: absolute; inset: 0; border-radius: 999px; background: var(--ink); }
+  .nav .lbl { position: relative; display: grid; }
+  .nav .lbl > span { grid-area: 1 / 1; }
+  .nav .lbl .on { color: var(--void); }
+  .nav .lbl .off { color: var(--ink-2); opacity: 0; }
+  .actions { justify-self: end; display: flex; align-items: center; gap: 8px; }
+  .btn-primary { display: inline-flex; align-items: center; justify-content: center; height: 44px; padding: 0 20px; border-radius: 999px; background: var(--ink); color: var(--void);
+    font-size: 14px; font-weight: 600; white-space: nowrap; transition: background-color .15s, transform .15s; }
+  .btn-primary:hover { background: rgb(255 255 255 / 0.9); }
+  .btn-primary:active { transform: scale(.98); }
+  .icon-btn { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 999px; transition: background-color .15s; }
+  .icon-btn:hover { background: var(--raised); }
+  .icon-btn svg, .ico { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  main { width: 100%; max-width: 1440px; margin: 0 auto; flex: 1; padding: 24px 32px 64px; }
+  .trade { display: flex; flex-direction: column; align-items: center; gap: 24px; padding-top: 4px; }
+
+  /* Hero */
+  .hero { display: flex; width: 100%; flex-direction: column; align-items: center; gap: 16px; text-align: center; }
+  .eyebrow { font-size: 18px; line-height: 28px; font-weight: 500; color: var(--ink-2); }
+  .eyebrow b { font-weight: 600; color: var(--ink); }
+  .line { display: flex; max-width: 100%; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px 12px;
+    font-size: 44px; line-height: 1.15; font-weight: 600; letter-spacing: -1.6px; }
+  .grp { display: inline-flex; align-items: center; gap: 12px; }
+  .w { display: inline-block; color: rgb(255 255 255 / 0.72); }
+  .reel { position: relative; display: inline-flex; height: 72px; align-items: center; overflow: hidden; border-radius: 16px;
+    border: 1px solid rgb(255 255 255 / 0.09); background: rgb(255 255 255 / 0.025); padding: 0 14px; }
+  .reel.asset { padding: 0 13px 0 9px; }
+  .win { position: relative; display: inline-grid; height: 100%; }
+  .measure { visibility: hidden; display: flex; align-items: center; white-space: nowrap; }
+  .strips { position: absolute; left: 0; right: 0; top: 0; }
+  .strip { position: absolute; left: 0; right: 0; top: 0; display: flex; flex-direction: column; }
+  .strip.blur { opacity: 0; filter: url(#vblur); }
+  .cell { height: var(--cell); display: flex; align-items: center; justify-content: center; white-space: nowrap; }
+  .up { color: var(--up); }
+  .asset-in { display: inline-flex; align-items: center; gap: 10px; }
+  .tok { display: block; flex: none; border-radius: 50%; background: #fff; object-fit: cover; }
+  .asset-in .tok { width: 34px; height: 34px; }
+
+  /* Trade card */
+  .card { width: 100%; max-width: 440px; border-radius: 28px; border: 1px solid var(--line); background: var(--panel); padding: 20px; }
+  .form { display: flex; flex-direction: column; gap: 8px; }
+  .mkt-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 8px; }
+  .mkt { display: flex; height: 40px; min-width: 0; align-items: center; gap: 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--raised);
+    padding: 5px 14px 5px 5px; transition: background-color .15s; }
+  .mkt:hover { background: var(--chip); }
+  .mkt .sym { font-size: 16px; font-weight: 600; }
+  .mkt .px { font-size: 14px; font-weight: 500; color: var(--ink-2); }
+  .gear { width: 36px; height: 36px; }
+  .deposit { border-radius: 18px; background: var(--raised); padding: 16px; }
+  .deposit .k { font-size: 14px; font-weight: 500; color: var(--ink-2); }
+  .dep-row { margin-top: 4px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .amt { height: 47px; display: flex; align-items: center; font-size: 36px; font-weight: 600; letter-spacing: -1px; color: var(--ink-3); }
+  .token { display: flex; height: 40px; align-items: center; gap: 8px; border-radius: 999px; background: var(--chip); padding: 6px 12px 6px 6px; }
+  .token .sym { font-size: 16px; font-weight: 600; }
+  .usd { margin-top: 4px; min-height: 20px; font-size: 13px; font-weight: 500; color: var(--ink-2); }
+  .lev { display: flex; flex-direction: column; align-items: center; gap: 20px; padding: 22px 8px 14px; }
+  .readout { font-size: 44px; }
+  .ruler { position: relative; width: 100%; height: 48px; user-select: none; }
+  .ticks { position: absolute; left: 0; right: 0; top: 0; height: 28px; display: flex; align-items: flex-start; justify-content: space-between; }
+  .tick { position: relative; width: 2px; height: 9px; border-radius: 2px; background: rgb(255 255 255 / 0.2); }
+  .tick.major { height: 16px; }
+  .tick .lit { position: absolute; inset: 0; border-radius: inherit; background: var(--ink); }
+  .needle { position: absolute; top: 0; left: 33.3333%; height: 28px; width: 3px; margin-left: -1.5px; border-radius: 999px; background: var(--ink);
+    box-shadow: 0 0 10px rgb(255 255 255 / 0.75); }
+  .rlabel { position: absolute; top: 34px; transform: translateX(-50%); font-size: 12px; font-weight: 500; line-height: 16px; color: var(--ink-3); }
+  .rlabel.on { color: var(--ink-2); }
+  .rlabel .hi { position: absolute; inset: 0; color: var(--ink-2); }
+  .cta-wrap { padding-top: 8px; }
+  .cta { display: flex; width: 100%; height: 56px; align-items: center; justify-content: center; border-radius: 999px; background: var(--ink); color: var(--void);
+    font-size: 16px; font-weight: 600; transition: background-color .15s, transform .15s; }
+  .cta:hover { background: rgb(255 255 255 / 0.9); }
+  .cta:active { transform: scale(.98); }
+
+  .tabbar { display: none; }
+
+  /* ---------- Prototype controls (not part of the design) ---------- */
+  .controls { position: fixed; right: 16px; bottom: 16px; z-index: 60; display: flex; align-items: center; gap: 4px; padding: 4px;
+    border-radius: 14px; border: 1px solid var(--line); background: rgb(14 14 16 / 0.86); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
+    font-size: 12px; font-weight: 500; color: var(--ink-2); }
+  .controls button { height: 30px; padding: 0 10px; border-radius: 10px; display: inline-flex; align-items: center; gap: 6px; transition: background-color .15s, color .15s; }
+  .controls button:hover { color: var(--ink); background: var(--raised); }
+  .controls button[aria-pressed="true"] { color: var(--void); background: var(--ink); }
+  .controls .sep { width: 1px; height: 18px; background: var(--line); margin: 0 2px; }
+  .controls .clock { width: 76px; padding: 0 8px; text-align: right; color: var(--ink-3); }
+  .shots .controls { display: none; }
+  .rm-preview .tw, .rm-preview .atmosphere { animation: none; }
+
+  /* ---------- Phones ---------- */
+  @media (max-width: 767px) {
+    .header-in { display: flex; justify-content: space-between; height: 64px; padding: 0 16px; }
+    .header .nav { display: none; }
+    .actions { gap: 6px; }
+    .tabbar { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; justify-content: center; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+    .tabbar .nav { border-radius: 999px; background: rgb(21 21 24 / 0.9); box-shadow: 0 10px 30px rgb(0 0 0 / 0.8); }
+    main { padding: 16px 12px 112px; }
+    .controls { bottom: 84px; right: 10px; }
+    .controls .clock { display: none; }
+  }
+  @media (max-width: 639px) {
+    :root { --cell: 46px; }
+    .trade { gap: 20px; }
+    .hero { gap: 10px; }
+    .eyebrow { font-size: 13px; line-height: 1.5; }
+    .line { gap: 10px 8px; font-size: 30px; letter-spacing: -1px; }
+    .grp { gap: 8px; }
+    .reel { height: 48px; border-radius: 12px; padding: 0 10px; }
+    .reel.asset { padding: 0 9px 0 6px; }
+    .asset-in { gap: 7px; }
+    .asset-in .tok { width: 22px; height: 22px; }
+    .card { border-radius: 26px; padding: 16px; }
+    /* Phones: the sky is mostly covered, so the meteor skims the band between the header and the eyebrow. */
+    .meteor { --travel: 190; left: calc(50% + 182px); top: 56px; transform: rotate(171deg); }
+    .meteor i { width: 100px; }
+  }
+</style>
+</head>
+<body>
+  <!-- Vertical-only blur: the reels' motion blur. -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <filter id="vblur" x="-5%" y="-40%" width="110%" height="180%"><feGaussianBlur stdDeviation="0 7" /></filter>
+  </svg>
+
+  <div class="space" aria-hidden="true">
+    <div class="overhead" data-a="overhead"></div>
+    <svg class="stars" data-tier="far" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice"></svg>
+    <svg class="stars" data-tier="mid" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice"></svg>
+    <svg class="stars" data-tier="near" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+      <defs>
+        <radialGradient id="bloom">
+          <stop offset="0" stop-color="#fff" stop-opacity="0.75" />
+          <stop offset="0.3" stop-color="#fff" stop-opacity="0.22" />
+          <stop offset="1" stop-color="#fff" stop-opacity="0" />
+        </radialGradient>
+      </defs>
+    </svg>
+    <div class="meteor"><i data-a="meteor"></i></div>
+    <div class="rig" data-a="atmo"><div class="disc atmosphere"></div></div>
+    <div class="rig" data-a="planet">
+      <div class="disc planet"></div>
+      <div class="disc planet-glow" data-a="glow"></div>
+      <div class="disc planet-rim" data-a="rim"></div>
+      <div class="flare" data-a="flare"></div>
+    </div>
+  </div>
+
+  <div class="app">
+    <header class="header">
+      <div class="header-in">
+        <a href="#" class="logo" aria-label="skate9 home" data-a="h-logo">
+          <svg viewBox="0 -4.2 79.6 50.2" aria-hidden="true">
+            <circle cx="45.17" cy="5.7" r="9.86" />
+            <path d="M74.86 1.2c0.66 1 0.44 2.8-0.28 4.46-6.56 12.8-37.26 29.54-57.12 30.1-7.82 0.12-9.02-3.1-8.76-4.96 0.2-1.66 1.6-3.72 2.84-5 0.72-0.76 0.06-1.6-0.68-1.2-5.18 3.18-10.86 8.66-10.86 13.9 0 5.34 6.54 7.46 13.44 7.46 27.88-0.2 66.08-22.54 66.08-39.96 0-3.8-1.96-6-3.9-6-0.88 0-1.06 0.68-0.76 1.2z" />
+          </svg>
+          <span>skate9</span>
+        </a>
+        <nav class="nav" aria-label="Main" data-a="h-nav">
+          <ul>
+            <li><a href="#" aria-current="page"><span class="pill" data-a="nav-pill"></span><span class="lbl"><span class="off" data-a="nav-off">Trade</span><span class="on" data-a="nav-on">Trade</span></span></a></li>
+            <li><a href="#">Portfolio</a></li>
+            <li><a href="#">Activity</a></li>
+          </ul>
+        </nav>
+        <div class="actions" data-a="h-actions">
+          <button type="button" class="btn-primary">Connect</button>
+          <button type="button" class="icon-btn" aria-label="More">
+            <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /><circle cx="5" cy="12" r="1" /></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main id="main">
+      <div class="trade">
+        <section class="hero" aria-labelledby="trade-h">
+          <h1 id="trade-h" class="eyebrow" data-a="eyebrow">The cheapest way to get leverage on <b>NVIDIA</b></h1>
+          <p class="sr-only">Save up to 61% on a 3× NVDA long</p>
+          <div class="line" aria-hidden="true">
+            <span class="grp">
+              <span class="w" data-a="w-save">Save up to</span>
+              <span class="reel" data-reel="0" data-a="box-0"></span>
+            </span>
+            <span class="grp">
+              <span class="w" data-a="w-on">on a</span>
+              <span class="reel" data-reel="1" data-a="box-1"></span>
+              <span class="reel asset" data-reel="2" data-a="box-2"></span>
+              <span class="w" data-a="w-long">long</span>
+            </span>
+          </div>
+        </section>
+
+        <section class="card" data-a="card" aria-label="Open a leveraged long">
+          <div class="form">
+            <div class="mkt-row" data-a="row-0">
+              <button type="button" class="mkt">
+                <img class="tok" src="../../apps/web/public/tokens/NVDA.png" alt="" width="30" height="30" />
+                <span class="sym">NVDA</span>
+                <span class="px num">$181.92</span>
+                <svg class="ico" width="16" height="16" viewBox="0 0 24 24" style="color:var(--ink-2)" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+                <span class="sr-only">, change market</span>
+              </button>
+              <button type="button" class="icon-btn gear" aria-label="Trade settings">
+                <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" /><circle cx="12" cy="12" r="3" /></svg>
+              </button>
+            </div>
+            <div class="deposit" data-a="row-1">
+              <span class="k">Deposit</span>
+              <div class="dep-row">
+                <span class="amt num">0</span>
+                <button type="button" class="token" aria-label="Deposit token: USDG">
+                  <img class="tok" src="../../apps/web/public/tokens/USDG.png" alt="" width="28" height="28" />
+                  <span class="sym">USDG</span>
+                  <svg class="ico" width="16" height="16" viewBox="0 0 24 24" style="color:var(--ink-2)" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+                </button>
+              </div>
+              <div class="usd num">$0.00</div>
+            </div>
+            <div class="lev">
+              <span class="readout display glow num" data-a="row-2" id="readout">2.00×</span>
+              <div class="ruler" data-a="row-3" id="ruler" role="slider" aria-label="Leverage" aria-valuemin="1" aria-valuemax="4" aria-valuenow="2" aria-valuetext="2.00 times" tabindex="0">
+                <div class="ticks" id="ticks"></div>
+                <span class="needle" data-a="needle"></span>
+              </div>
+            </div>
+            <div class="cta-wrap" data-a="row-4">
+              <button type="button" class="cta">Connect wallet</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <div class="tabbar" data-a="tabbar">
+      <nav class="nav" aria-label="Main (mobile)">
+        <ul>
+          <li><a href="#" aria-current="page"><span class="pill" data-a="tab-pill"></span><span class="lbl"><span class="off" data-a="tab-off">Trade</span><span class="on" data-a="tab-on">Trade</span></span></a></li>
+          <li><a href="#">Portfolio</a></li>
+          <li><a href="#">Activity</a></li>
+        </ul>
+      </nav>
+    </div>
+  </div>
+
+  <div class="controls" role="group" aria-label="Prototype controls">
+    <button type="button" id="replay" title="Replay (R)">
+      <svg class="ico" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" /></svg>
+      Replay
+    </button>
+    <span class="sep" aria-hidden="true"></span>
+    <button type="button" data-rate="1" aria-pressed="true" title="Speed (S)">1×</button>
+    <button type="button" data-rate="0.25" aria-pressed="false" title="Speed (S)">0.25×</button>
+    <span class="sep" aria-hidden="true"></span>
+    <button type="button" id="rm" aria-pressed="false">Reduced motion</button>
+    <span class="clock num" id="clock" aria-live="off">0 ms</span>
+  </div>
+
+<script>
+(() => {
+  "use strict";
+
+  /* ================================================================
+   * Timeline. Every number in ms from first paint. Single source of truth.
+   * ================================================================ */
+  const T = {
+    stars: {
+      // Three depth tiers: faint first, bright last. Each star gets base + spread × (jitter, nudged by distance from the zenith).
+      far: { base: 0, spread: 220, dur: 420 },
+      mid: { base: 40, spread: 240, dur: 440 },
+      near: { base: 220, spread: 230, dur: 420, bloom: 860 },
+    },
+    field: { start: 0, dur: 1900 }, // parallax settle: far 1.02 / 8px, mid 1.035 / 14px, near 1.055 / 22px → rest
+    overhead: { start: 120, dur: 1300 },
+    planet: { start: 300, dur: 1500, y: 200 },
+    atmo: { start: 380, dur: 1600, y: 280, fadeStart: 500, fadeDur: 1100 },
+    rim: { start: 400, dur: 1100 },
+    glow: { start: 640, dur: 1000 },
+    flare: { start: 800, dur: 1200 },
+    header: { start: 700, dur: 640, stagger: 50 }, // logo, nav, actions
+    navPill: { start: 900, dur: 560 },
+    tabbar: { start: 760, dur: 700 },
+    eyebrow: { start: 800, dur: 700 },
+    line: { start: 880, dur: 720, stagger: 35 }, // Save up to, [reel], on a, [reel], [reel], long
+    reels: { start: 900, stagger: 90, dur: [720, 780, 840] },
+    card: { start: 980, dur: 900 },
+    rows: { start: 1050, dur: 640, stagger: 40 }, // market, deposit, readout, ruler, button
+    needle: { start: 1200, dur: 800 },
+    meteor: { start: 2250, dur: 900 },
+  };
+  const END = 2000; // when the page is fully at rest (meteor excepted)
+  const CLOCK = 3300; // master clock length (covers the meteor)
+
+  const E = {
+    glide: [0.33, 1, 0.68, 1], // planet + atmosphere: long, even deceleration (cubic-out)
+    expo: [0.16, 1, 0.3, 1], // card, field settle
+    quint: [0.22, 1, 0.36, 1], // the app's EASE: text and chrome
+    quart: [0.25, 1, 0.5, 1], // needle + number roll (matches AnimatedNumber's 1 − (1 − k)^4)
+    star: [0.25, 0.6, 0.35, 1], // star fades: quick arrival, soft finish
+    fade: [0.4, 0, 0.2, 1], // generic fades
+    swell: [0.45, 0, 0.55, 1], // light: rim, glow, flare
+    pop: [0.3, 1.45, 0.5, 1], // nav pill, bright stars (small overshoot)
+    spin: [0.42, 0.05, 0.22, 1], // reel roll
+    settle: [0.3, 0, 0.3, 1], // reel detent
+    meteor: [0.3, 0.5, 0.45, 1],
+  };
+  const css = (e) => `cubic-bezier(${e.join(", ")})`;
+
+  /* Cubic-bezier evaluation, so JS-driven values (the number roll, tick timing) match the CSS curves exactly. */
+  function bezier([x1, y1, x2, y2]) {
+    const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx;
+    const cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
+    const sx = (t) => ((ax * t + bx) * t + cx) * t;
+    const sy = (t) => ((ay * t + by) * t + cy) * t;
+    const solveT = (x) => {
+      let lo = 0, hi = 1, t = x;
+      for (let i = 0; i < 40; i++) { const v = sx(t); if (Math.abs(v - x) < 1e-7) break; if (v < x) lo = t; else hi = t; t = (lo + hi) / 2; }
+      return t;
+    };
+    const at = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : sy(solveT(x)));
+    const inverse = (y) => { let lo = 0, hi = 1; for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (at(m) < y) lo = m; else hi = m; } return (lo + hi) / 2; };
+    return { at, inverse };
+  }
+  const quart = bezier(E.quart);
+
+  /* ================================================================
+   * Build: stars (exact algorithm from brand.tsx), ruler, reels.
+   * ================================================================ */
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const NS = "http://www.w3.org/2000/svg";
+  const svgEl = (tag, attrs, parent) => {
+    const el = document.createElementNS(NS, tag);
+    for (const k in attrs) el.setAttribute(k, attrs[k]);
+    parent.appendChild(el);
+    return el;
+  };
+
+  function makeStars() {
+    let s = 7;
+    const rnd = () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
+    const stars = [];
+    for (let i = 0; i < 170; i++) {
+      const big = rnd() < 0.06;
+      const r = big ? 1.3 : rnd() < 0.5 ? 0.5 : 0.8;
+      const o = big ? 0.9 : 0.15 + rnd() * 0.55;
+      const star = { i, x: Math.round(rnd() * 1440), y: Math.round(rnd() * 900), r, o, big };
+      if (big || i % 11 === 0) star.twinkle = { dur: 3 + (i % 5), delay: (i % 7) * 0.6 };
+      stars.push(star);
+    }
+    return stars;
+  }
+  // A second, independent Park–Miller stream for the intro jitter, so the field itself is untouched.
+  let js = 11;
+  const jrnd = () => { js = (js * 16807) % 2147483647; return (js - 1) / 2147483646; };
+
+  const STARS = makeStars().map((st) => {
+    const tier = st.big ? "near" : st.o >= 0.42 ? "mid" : "far";
+    const zenith = Math.min(1, Math.hypot(st.x - 720, (st.y - 60) * 1.4) / 1000); // 0 at top-centre
+    return { ...st, tier, jit: 0.65 * jrnd() + 0.35 * zenith };
+  });
+  const tierSvg = { far: $('[data-tier="far"]'), mid: $('[data-tier="mid"]'), near: $('[data-tier="near"]') };
+  for (const st of STARS) {
+    const svg = tierSvg[st.tier];
+    if (st.big) st.bloom = svgEl("circle", { cx: st.x, cy: st.y, r: 9, fill: "url(#bloom)", class: "fb", opacity: 0 }, svg);
+    if (st.twinkle) {
+      // Twinkle drives the circle's opacity (as in the app), so the intro fades a wrapping group instead.
+      const g = svgEl("g", { class: "fb" }, svg);
+      svgEl("circle", { cx: st.x, cy: st.y, r: st.r, fill: "#fff", class: "tw", style: `--tw-dur:${st.twinkle.dur}s;--tw-delay:${st.twinkle.delay}s;opacity:${st.o}` }, g);
+      st.el = g;
+    } else {
+      st.el = svgEl("circle", { cx: st.x, cy: st.y, r: st.r, fill: "#fff", "fill-opacity": st.o, class: "fb" }, svg);
+    }
+  }
+
+  // Ruler: 1.0× → 4.0× in 0.1 steps; ticks ≤ 2.00 lit at rest.
+  const LEV = 2;
+  const ticksEl = $("#ticks");
+  const ruler = $("#ruler");
+  const lits = [];
+  for (let k = 10; k <= 40; k++) {
+    const t = k / 10;
+    const tick = document.createElement("span");
+    tick.className = "tick" + (k % 10 === 0 ? " major" : "");
+    if (t <= LEV + 1e-9) {
+      const lit = document.createElement("span");
+      lit.className = "lit";
+      tick.appendChild(lit);
+      if (k > 10) lits.push({ el: lit, p: (t - 1) / (LEV - 1) });
+    }
+    ticksEl.appendChild(tick);
+  }
+  let label2 = null;
+  for (const t of [1, 2, 3, 4]) {
+    const l = document.createElement("span");
+    l.className = "rlabel num" + (t <= LEV ? " on" : "");
+    l.style.left = `${((t - 1) / 3) * 100}%`;
+    l.textContent = `${t}×`;
+    if (t === 2) {
+      // Lights from ink-3 to ink-2 when the needle reaches it: a crossfade, not a colour transition.
+      l.classList.remove("on");
+      label2 = document.createElement("span");
+      label2.className = "hi";
+      label2.textContent = "2×";
+      l.appendChild(label2);
+    }
+    ruler.appendChild(l);
+  }
+
+  // Reels: a strip of values that rolls up and lands on the real one (last). Sharp and motion-blurred copies crossfade.
+  const TOK = (s) => `../../apps/web/public/tokens/${s}.png`;
+  const pct = (v) => `<span class="num glow-up up">${v}</span>`;
+  const lev = (v) => `<span class="num glow">${v}</span>`;
+  const asset = (s) => `<span class="asset-in"><img class="tok" src="${TOK(s)}" alt="" /><span class="glow">${s}</span></span>`;
+  const REELS = [
+    ["38%", "72%", "24%", "47%", "61%"].map(pct),
+    ["2×", "3.5×", "2.5×", "4×", "3×"].map(lev),
+    ["TSLA", "MSTR", "AAPL", "META", "AMZN", "NVDA"].map(asset),
+  ];
+  const reelParts = REELS.map((items, i) => {
+    const box = $(`[data-reel="${i}"]`);
+    const cells = items.map((h) => `<span class="cell">${h}</span>`).join("");
+    box.innerHTML = `<span class="win"><span class="measure">${items[items.length - 1]}</span><span class="strips"><span class="strip blur">${cells}</span><span class="strip sharp">${cells}</span></span></span>`;
+    return { strips: $(".strips", box), blur: $(".blur", box), sharp: $(".sharp", box), steps: items.length - 1 };
+  });
+  const cellPx = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--cell"));
+  function restReels() {
+    const c = cellPx();
+    for (const r of reelParts) r.strips.style.transform = `translateY(${-r.steps * c}px)`;
+  }
+  restReels();
+
+  /* ================================================================
+   * Player
+   * ================================================================ */
+  const readout = $("#readout");
+  const clockEl = $("#clock");
+  const html = document.documentElement;
+  const params = new URLSearchParams(location.search);
+  if (params.has("shots")) html.classList.add("shots");
+
+  let anims = [];
+  let meteor = null;
+  let clock = null;
+  let rate = 1;
+  let reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let raf = 0;
+
+  const A = (el, keyframes, { delay = 0, dur, ease = E.quint, ...rest }) => {
+    if (!el) return null;
+    const a = el.animate(keyframes, { delay, duration: dur, easing: Array.isArray(ease) ? css(ease) : ease, fill: "backwards", ...rest });
+    a.playbackRate = rate;
+    anims.push(a);
+    return a;
+  };
+  const by = (name) => $(`[data-a="${name}"]`);
+  const rise = (y) => [{ opacity: 0, transform: `translateY(${y}px)` }, { opacity: 1, transform: "none" }];
+  const fadeIn = [{ opacity: 0 }, { opacity: 1 }];
+
+  function buildFull() {
+    /* Sky */
+    for (const st of STARS) {
+      const t = T.stars[st.tier];
+      const delay = Math.round(t.base + t.spread * st.jit);
+      if (st.big) {
+        A(st.el, [{ opacity: 0, transform: "scale(.25)" }, { opacity: 1, transform: "none" }], { delay, dur: t.dur, ease: E.pop });
+        A(st.bloom, [
+          { opacity: 0, transform: "scale(.35)", easing: css(E.quint) },
+          { opacity: 0.9, transform: "scale(1)", offset: 0.28, easing: css(E.fade) },
+          { opacity: 0, transform: "scale(1.6)" },
+        ], { delay: delay + 30, dur: t.bloom, ease: "linear" });
+      } else {
+        A(st.el, fadeIn, { delay, dur: t.dur, ease: E.star });
+      }
+    }
+    const field = { far: [1.02, 8], mid: [1.035, 14], near: [1.055, 22] };
+    for (const k in field) {
+      const [s, y] = field[k];
+      A(tierSvg[k], [{ transform: `translateY(${y}px) scale(${s})` }, { transform: "none" }], { delay: T.field.start, dur: T.field.dur, ease: E.expo });
+    }
+    A(by("overhead"), fadeIn, { delay: T.overhead.start, dur: T.overhead.dur, ease: E.fade });
+
+    /* Planet */
+    A(by("planet"), [{ transform: `translateY(${T.planet.y}px)` }, { transform: "none" }], { delay: T.planet.start, dur: T.planet.dur, ease: E.glide });
+    A(by("atmo"), [{ transform: `translateY(${T.atmo.y}px)` }, { transform: "none" }], { delay: T.atmo.start, dur: T.atmo.dur, ease: E.glide });
+    A(by("atmo"), fadeIn, { delay: T.atmo.fadeStart, dur: T.atmo.fadeDur, ease: E.fade });
+    A(by("rim"), [{ opacity: 0.3 }, { opacity: 1 }], { delay: T.rim.start, dur: T.rim.dur, ease: E.swell });
+    A(by("glow"), fadeIn, { delay: T.glow.start, dur: T.glow.dur, ease: E.swell });
+    A(by("flare"), [
+      { opacity: 0, transform: "scaleX(.55)", easing: css(E.swell) },
+      { opacity: 1, transform: "scaleX(1)", offset: 0.42, easing: css(E.fade) },
+      { opacity: 0, transform: "scaleX(1.25)" },
+    ], { delay: T.flare.start, dur: T.flare.dur, ease: "linear" });
+
+    /* Header */
+    ["h-logo", "h-nav", "h-actions"].forEach((n, i) =>
+      A(by(n), rise(-8), { delay: T.header.start + i * T.header.stagger, dur: T.header.dur, ease: E.quint }));
+    for (const [pill, off, on, start] of [["nav-pill", "nav-off", "nav-on", T.navPill.start], ["tab-pill", "tab-off", "tab-on", T.navPill.start + 60]]) {
+      A(by(pill), [{ opacity: 0, transform: "scaleX(.3) scaleY(.82)" }, { opacity: 1, transform: "none" }], { delay: start, dur: T.navPill.dur, ease: E.pop });
+      A(by(off), [{ opacity: 1 }, { opacity: 0 }], { delay: start + 40, dur: 260, ease: E.fade });
+      A(by(on), fadeIn, { delay: start + 40, dur: 260, ease: E.fade });
+    }
+    A(by("tabbar"), rise(16), { delay: T.tabbar.start, dur: T.tabbar.dur, ease: E.quint });
+
+    /* Hero */
+    A(by("eyebrow"), rise(10), { delay: T.eyebrow.start, dur: T.eyebrow.dur, ease: E.quint });
+    ["w-save", "box-0", "w-on", "box-1", "box-2", "w-long"].forEach((n, i) =>
+      A(by(n), rise(14), { delay: T.line.start + i * T.line.stagger, dur: T.line.dur, ease: E.quint }));
+    const c = cellPx();
+    reelParts.forEach((r, i) => {
+      const delay = T.reels.start + i * T.reels.stagger;
+      const dur = T.reels.dur[i];
+      const dist = r.steps * c;
+      const over = c * 0.06;
+      A(r.strips, [
+        { transform: "translateY(0px)", easing: css(E.spin) },
+        { transform: `translateY(${-(dist + over)}px)`, offset: 0.84, easing: css(E.settle) },
+        { transform: `translateY(${-dist}px)` },
+      ], { delay, dur, ease: "linear" });
+      A(r.blur, [{ opacity: 1 }, { opacity: 1, offset: 0.5 }, { opacity: 0, offset: 0.8 }, { opacity: 0 }], { delay, dur, ease: "linear" });
+      A(r.sharp, [{ opacity: 0 }, { opacity: 0, offset: 0.48 }, { opacity: 1, offset: 0.78 }, { opacity: 1 }], { delay, dur, ease: "linear" });
+    });
+
+    /* Widget */
+    A(by("card"), [{ opacity: 0, transform: "translateY(24px) scale(.98)" }, { opacity: 1, transform: "none" }], { delay: T.card.start, dur: T.card.dur, ease: E.expo });
+    for (let i = 0; i < 5; i++) A(by(`row-${i}`), rise(10), { delay: T.rows.start + i * T.rows.stagger, dur: T.rows.dur, ease: E.quint });
+    const travel = ruler.getBoundingClientRect().width * ((LEV - 1) / 3);
+    A(by("needle"), [{ transform: `translateX(${-travel}px)` }, { transform: "none" }], { delay: T.needle.start, dur: T.needle.dur, ease: E.quart });
+    for (const l of lits) {
+      const at = T.needle.start + T.needle.dur * quart.inverse(Math.min(l.p, 0.985));
+      A(l.el, fadeIn, { delay: Math.round(at), dur: 110, ease: "linear" });
+    }
+    A(label2, fadeIn, { delay: Math.round(T.needle.start + T.needle.dur * quart.inverse(0.985)), dur: 200, ease: E.fade });
+
+    /* Coda */
+    const mt = Number(getComputedStyle($(".meteor")).getPropertyValue("--travel")) || 330;
+    meteor = A(by("meteor"), [
+      { opacity: 0, transform: "translateX(0px) scaleX(.15)" },
+      { opacity: 1, transform: `translateX(${mt * 0.19}px) scaleX(.75)`, offset: 0.18 },
+      { opacity: 0.85, transform: `translateX(${mt * 0.64}px) scaleX(1)`, offset: 0.6 },
+      { opacity: 0, transform: `translateX(${mt}px) scaleX(.9)` },
+    ], { delay: T.meteor.start, dur: T.meteor.dur, ease: E.meteor });
+  }
+
+  function buildReduced() {
+    // One soft 200 ms fade for the whole page; no movement, no roll, no meteor.
+    A($(".space"), fadeIn, { dur: 200, ease: E.fade });
+    A($(".app"), fadeIn, { dur: 200, ease: E.fade });
+  }
+
+  const levAt = (t) => 1 + (LEV - 1) * quart.at((t - T.needle.start) / T.needle.dur);
+  function paint(t) {
+    const v = reduced ? LEV : levAt(t);
+    readout.textContent = `${v.toFixed(2)}×`;
+    clockEl.textContent = `${Math.round(Math.min(t, CLOCK))} ms`;
+  }
+  function loop() {
+    const t = clock ? clock.currentTime ?? 0 : CLOCK;
+    paint(t);
+    if (clock && clock.playState === "running") raf = requestAnimationFrame(loop);
+  }
+
+  function play() {
+    for (const a of anims) a.cancel();
+    anims = [];
+    if (clock) clock.cancel();
+    cancelAnimationFrame(raf);
+    restReels();
+    html.classList.toggle("rm-preview", reduced);
+    if (reduced) buildReduced(); else buildFull();
+    clock = new Animation(new KeyframeEffect(null, [], { duration: reduced ? 200 : CLOCK }), document.timeline);
+    clock.playbackRate = rate;
+    clock.play();
+    html.classList.remove("intro-pending");
+    loop();
+  }
+
+  /** Freeze every animation (intro and ambient) at `ms`. Used by ?t= and the screenshot script. */
+  function seek(ms) {
+    for (const a of document.getAnimations()) { a.pause(); a.currentTime = ms; }
+    if (clock) { clock.pause(); clock.currentTime = ms; }
+    cancelAnimationFrame(raf);
+    paint(ms);
+  }
+
+  /* Changes speed live mid-run; when the intro has finished, replays at the new speed. */
+  function setRate(r) {
+    const live = clock && clock.playState === "running";
+    rate = r;
+    $$("[data-rate]").forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.rate) === r)));
+    if (!live) return play();
+    for (const a of anims) a.updatePlaybackRate(r);
+    clock.updatePlaybackRate(r);
+  }
+
+  /* Any real input fast-forwards the rest of the intro at 5× (at most 400 ms) and drops the shooting star. */
+  const running = () => clock && clock.playState === "running" && (clock.currentTime ?? 0) < END;
+  function fastForward(e) {
+    if (!running() || (e.target instanceof Element && e.target.closest(".controls"))) return;
+    if (meteor) meteor.cancel(); // its resting state is invisible
+    for (const a of anims) a.updatePlaybackRate(Math.max(rate, 1) * 5);
+    clock.updatePlaybackRate(Math.max(rate, 1) * 5);
+  }
+  for (const ev of ["pointerdown", "keydown", "wheel", "touchstart"]) addEventListener(ev, fastForward, { passive: true, capture: true });
+
+  $("#replay").addEventListener("click", play);
+  $$("[data-rate]").forEach((b) => b.addEventListener("click", () => setRate(Number(b.dataset.rate))));
+  const rmBtn = $("#rm");
+  rmBtn.setAttribute("aria-pressed", String(reduced));
+  rmBtn.addEventListener("click", () => { reduced = !reduced; rmBtn.setAttribute("aria-pressed", String(reduced)); play(); });
+  addEventListener("keydown", (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "r" || e.key === "R") play();
+    if (e.key === "s" || e.key === "S") setRate(rate === 1 ? 0.25 : 1);
+  });
+  addEventListener("resize", () => { if (!running()) restReels(); });
+
+  /*
+   * In the app the intro plays once per session; this page plays it on every load so it can be reviewed.
+   *   const first = !sessionStorage.getItem("skate9:intro"); sessionStorage.setItem("skate9:intro", "1");
+   */
+  const fontsReady = Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 2500))]);
+  const imgsReady = Promise.all($$("img").map((img) => (img.complete ? 0 : new Promise((r) => { img.onload = img.onerror = r; }))));
+  Promise.all([fontsReady, imgsReady]).then(() =>
+    requestAnimationFrame(() => {
+      play();
+      const t = params.get("t");
+      if (t !== null) seek(Number(t));
+      window.intro.ready = true;
+    }));
+
+  window.intro = { T, E, play, seek, setRate, ready: false, get anims() { return anims; } };
+})();
+</script>
+</body>
+</html>
