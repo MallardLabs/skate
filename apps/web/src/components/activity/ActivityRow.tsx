@@ -3,8 +3,10 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   ArrowUpRight,
+  ArrowRightLeft,
   Plus,
   Receipt,
+  Scissors,
   ShieldCheck,
   SlidersHorizontal,
   TriangleAlert,
@@ -31,6 +33,8 @@ const GROUP: Record<ActivityKind, ActivityFilter | null> = {
   close: "close",
   liquidation: "close",
   fee: "adjust",
+  trim: "adjust",
+  move: "adjust",
   authorize: null,
 };
 export const matchesFilter = (i: ActivityItem, f: ActivityFilter) => f === "all" || GROUP[i.kind] === f;
@@ -47,6 +51,8 @@ const LABELS: Record<ActivityKind, string> = {
   repay: "Repaid {s} debt",
   liquidation: "Liquidated {s}",
   fee: "skate9 fee on {s}",
+  trim: "Trimmed {s}",
+  move: "Moved {s} to your account",
   authorize: "Enabled skate9",
 };
 
@@ -70,6 +76,8 @@ const BADGE: Record<ActivityKind, LucideIcon> = {
   close: X,
   liquidation: TriangleAlert,
   fee: Receipt,
+  trim: Scissors,
+  move: ArrowRightLeft,
   authorize: ShieldCheck,
 };
 
@@ -100,6 +108,13 @@ function amountParts(i: ActivityItem): Part[] {
     parts.push({ text: `by ${shortAddr(l.liquidator)}`, wide: true });
     return parts;
   }
+  if (i.kind === "move") {
+    // Nothing traded: the same collateral and debt, now held by the account.
+    parts.push({ text: `${fmtToken(abs(i.collateralDelta), dec, 4)} ${sym}` });
+    if (i.debtDelta !== 0n) parts.push({ text: `${fmtToken(abs(i.debtDelta), 6, 2)} USDG debt` });
+    parts.push({ text: "no swap", wide: true });
+    return parts;
+  }
   if (i.collateralDelta !== 0n) parts.push({ text: `${signed(i.collateralDelta, dec, 4)} ${sym}` });
   if (i.debtDelta !== 0n)
     parts.push({ text: `${fmtToken(abs(i.debtDelta), 6, 2)} USDG ${i.debtDelta > 0n ? "borrowed" : "repaid"}` });
@@ -117,7 +132,9 @@ export function ActivityRow({ item: i, chainId, index }: { item: ActivityItem; c
   const base = i.kind === "authorize" ? (i.authorized === false ? "Revoked skate9" : "Enabled skate9") : label.replace("{s}", sym ?? "");
   // A chunk order: "Opened NVDA in 4 chunks", or where it stopped if it didn't finish.
   const c = i.chunks;
-  const title = c ? `${base} in ${c.total} chunks${c.parts.length < c.total ? `, stopped at ${c.parts.length}` : ""}` : base;
+  const title = c
+    ? `${base} in ${c.total} chunks${!c.ended ? `, ${c.parts.length} so far` : c.parts.length < c.total ? `, stopped at ${c.parts.length}` : ""}`
+    : base;
   const parts = amountParts(i);
   const href = explorerTxUrl(chainId, i.txHash);
   const time = i.timestamp ? timeFmt.format(new Date(i.timestamp * 1000)) : null;

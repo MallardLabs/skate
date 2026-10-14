@@ -52,7 +52,7 @@ export interface ActivityItem {
   /** Whose position changed: the wallet, or its skate9 account. */
   holder?: Address;
   /** A chunk order: every chunk's transaction folded into this one entry. */
-  chunks?: { total: number; parts: ChunkPart[] };
+  chunks?: { total: number; parts: ChunkPart[]; /** False while the order is still filling. */ ended: boolean };
   before?: PositionState;
   after?: PositionState;
   liquidation?: { liquidator: Address; repaid: bigint; seized: bigint; badDebt: bigint };
@@ -321,7 +321,7 @@ export async function readActivity(
 }
 
 interface ChunkEvent {
-  kind: "placed" | "filled";
+  kind: "placed" | "filled" | "ended";
   id: Hex;
   txHash: Hex;
   blockNumber: bigint;
@@ -337,7 +337,7 @@ async function readChunkEvents(client: PublicClient, account: Address, ranges: [
   const raw = (
     await Promise.all(
       ranges.flatMap(([from, to]) =>
-        ["OrderPlaced", "ChunkFilled"].map((name) =>
+        ["OrderPlaced", "ChunkFilled", "OrderEnded"].map((name) =>
           client.getLogs({ address: account, event: ev(name), fromBlock: from, toBlock: to } as never),
         ),
       ),
@@ -347,7 +347,9 @@ async function readChunkEvents(client: PublicClient, account: Address, ranges: [
     .map((l): ChunkEvent =>
       l.eventName === "OrderPlaced"
         ? { kind: "placed", id: l.args.id, txHash: l.transactionHash, blockNumber: l.blockNumber, logIndex: l.logIndex, chunks: Number(l.args.chunks) }
-        : {
+        : l.eventName === "OrderEnded"
+          ? { kind: "ended", id: l.args.id, txHash: l.transactionHash, blockNumber: l.blockNumber, logIndex: l.logIndex }
+          : {
             kind: "filled",
             id: l.args.id,
             txHash: l.transactionHash,
@@ -373,10 +375,15 @@ export function foldChunks(items: ActivityItem[], events: ChunkEvent[]): Activit
     const id = placed.id.toLowerCase();
     // Fills of this order: from its own transaction up to the next order on the same market.
     const fills: ChunkEvent[] = [];
+    let ended = false;
     for (const e of events.slice(k)) {
       if (e.id.toLowerCase() !== id) continue;
       if (e.kind === "placed" && e !== placed) break;
       if (e.kind === "filled") fills.push(e);
+      if (e.kind === "ended") {
+        ended = true;
+        break;
+      }
     }
     const sameMarket = (i: ActivityItem) => i.market?.id.toLowerCase() === id;
     const head = out.find((i) => i.txHash === placed.txHash && sameMarket(i));
@@ -392,7 +399,7 @@ export function foldChunks(items: ActivityItem[], events: ChunkEvent[]): Activit
       head.after = item.after;
       drop.add(item);
     }
-    head.chunks = { total: placed.chunks!, parts };
+    head.chunks = { total: placed.chunks!, parts, ended };
   }
   return out.filter((i) => !drop.has(i));
 }

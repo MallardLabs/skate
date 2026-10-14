@@ -16,6 +16,7 @@ import { AssetMark, Notice, Skeleton } from "../ui";
 import { RateNotice } from "../earn/RateNotice";
 import { fmtAmount, fmtUnits, isDanger, isLoopDanger, isWarn, PNL_TEXT, pnlPctText, pnlUsdText } from "./fmt";
 import { ManagePanel, type ManageTab } from "./ManagePanel";
+import { MoveStrip, TrimNote } from "./MoveStrip";
 import { OrderStrip } from "./OrderStrip";
 
 function Col({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
@@ -253,6 +254,8 @@ export const PositionRow = memo(function PositionRow({
         loop && <LoopRateNotice symbol={sym} borrowApy={paidBorrowApy(snap)} leverage={metrics.leverage} trail={reduceButton} />
       )}
       <OrderStrip symbol={sym} />
+      <MoveStrip view={view} />
+      <TrimNote view={view} />
 
       <AnimatePresence initial={false}>
         {open && (

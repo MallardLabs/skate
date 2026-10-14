@@ -15,7 +15,7 @@ import { friendlyError, type ErrorContext } from "./errors";
 export type StepStatus = "todo" | "wallet" | "pending" | "done" | "error";
 
 export interface TxStep {
-  id: "approve" | "authorize" | "submit";
+  id: "approve" | "authorize" | "move" | "submit";
   label: string;
   hint: string;
   status: StepStatus;
@@ -45,10 +45,15 @@ export interface TxJob {
    */
   authorizeNonce?: bigint;
   /**
-   * Builds the transaction once the (optional) authorization signature is known. May re-read chain state and re-plan,
-   * so the amounts are fresh at send time rather than when the user first looked at the preview.
+   * Moving a wallet position into the skate9 account: the wallet signs a Morpho permission for `authorized` (nonce
+   * `nonce`) and its revoke (nonce + 1), and the account uses both in the same transaction.
    */
-  build: (authorization?: SignedAuthorization) => TxRequest | Promise<TxRequest>;
+  move?: { authorized: Address; nonce: bigint };
+  /**
+   * Builds the transaction once the (optional) signatures are known. May re-read chain state and re-plan, so the
+   * amounts are fresh at send time rather than when the user first looked at the preview.
+   */
+  build: (authorization?: SignedAuthorization, move?: [SignedAuthorization, SignedAuthorization]) => TxRequest | Promise<TxRequest>;
   submitLabel: string;
   /** The market and direction, so a refused swap is explained in the market's terms. */
   errorContext?: ErrorContext;
@@ -63,7 +68,7 @@ async function estimateTxGas(client: PublicClient, account: Address, tx: TxReque
   return ((await client.estimateGas({ account, to: tx.to, data: tx.data })) * 13n) / 10n;
 }
 
-export function planSteps(job: Pick<TxJob, "approve" | "authorizeNonce" | "submitLabel">): TxStep[] {
+export function planSteps(job: Pick<TxJob, "approve" | "authorizeNonce" | "move" | "submitLabel">): TxStep[] {
   const steps: TxStep[] = [];
   if (job.approve) {
     steps.push({
@@ -81,6 +86,7 @@ export function planSteps(job: Pick<TxJob, "approve" | "authorizeNonce" | "submi
       status: "todo",
     });
   }
+  if (job.move) steps.push({ id: "move", label: "Allow the move", hint: "Two free signatures", status: "todo" });
   steps.push({ id: "submit", label: job.submitLabel, hint: "One transaction", status: "todo" });
   return steps;
 }
@@ -106,7 +112,7 @@ export function useTxRunner(onSuccess?: () => void) {
       busy.current = true;
       setRunning(true);
       setSteps(planSteps(job));
-      let current: TxStep["id"] = job.approve ? "approve" : job.authorizeNonce !== undefined ? "authorize" : "submit";
+      let current: TxStep["id"] = job.approve ? "approve" : job.authorizeNonce !== undefined ? "authorize" : job.move ? "move" : "submit";
       const chainId = job.chainId as (typeof config)["chains"][number]["id"];
       try {
         if (getAccount(config).chainId !== job.chainId) await switchChain(config, { chainId });
@@ -145,9 +151,29 @@ export function useTxRunner(onSuccess?: () => void) {
           patch("authorize", { status: "done" });
         }
 
+        let move: [SignedAuthorization, SignedAuthorization] | undefined;
+        if (job.move) {
+          current = "move";
+          patch("move", { status: "wallet" });
+          const sign = async (isAuthorized: boolean, nonce: bigint): Promise<SignedAuthorization> => {
+            const message = {
+              authorizer: job.user,
+              authorized: job.move!.authorized,
+              isAuthorized,
+              nonce,
+              deadline: BigInt(Math.floor(Date.now() / 1000) + 3600),
+            };
+            const sig = await signTypedData(config, authorizationTypedData({ chainId: job.chainId, morpho: job.deployment.morpho, ...message }));
+            const { r, s, v, yParity } = parseSignature(sig);
+            return { authorization: message, signature: { v: Number(v ?? BigInt(yParity + 27)), r, s } };
+          };
+          move = [await sign(true, job.move.nonce), await sign(false, job.move.nonce + 1n)];
+          patch("move", { status: "done" });
+        }
+
         current = "submit";
         patch("submit", { status: "wallet" });
-        const tx = await job.build(authorization);
+        const tx = await job.build(authorization, move);
         const gas = await estimateTxGas(job.client, job.user, tx);
         const hash = await sendTransaction(config, { to: tx.to, data: tx.data, gas, chainId });
         patch("submit", { status: "pending", hash });

@@ -9,7 +9,11 @@ import { useNetwork, useSkateClient } from "./skate";
  * user's Morpho history: every action since the position was last empty, each valued at the Morpho oracle price of
  * its own block.
  *
- *   costBasis = Σ (collateralDelta × price − debtDelta)     (liquidations skipped: they return nothing to the user)
+ *   costBasis = Σ (collateralDelta × price − debtDelta)
+ *
+ * Skipped: liquidations and gentle trims (they return nothing to the user, so what they cost shows up as lost
+ * equity), moves into a skate9 account (the same position, nothing put in), and skate9's fee borrows (a cost, not
+ * money the user took out).
  *   pnl       = equity now − costBasis
  *
  * Swaps fill near the oracle, so the swap fee paid on each action isn't counted as a loss; interest is.
@@ -37,10 +41,11 @@ const signedValue = (collateral: bigint, price: bigint) =>
 export function costBasis(leg: readonly ActivityItem[], priceAt: (block: bigint) => bigint | undefined): bigint | null {
   let sum = 0n;
   for (const i of leg) {
-    if (i.kind === "liquidation") continue;
+    if (i.kind === "liquidation" || i.kind === "trim" || i.kind === "move" || i.kind === "fee") continue;
     const p = priceAt(i.blockNumber);
     if (p === undefined) return null;
-    sum += signedValue(i.collateralDelta, p) - i.debtDelta;
+    // A fee borrowed inside an action is debt the user didn't receive.
+    sum += signedValue(i.collateralDelta, p) - (i.debtDelta - (i.fee ?? 0n));
   }
   return sum;
 }
@@ -56,7 +61,7 @@ export interface PositionBasis {
 }
 
 const blocksOf = (leg: readonly ActivityItem[]) => [
-  ...new Set(leg.filter((i) => i.kind !== "liquidation").map((i) => i.blockNumber)),
+  ...new Set(leg.filter((i) => i.kind !== "liquidation" && i.kind !== "trim" && i.kind !== "move" && i.kind !== "fee").map((i) => i.blockNumber)),
 ];
 
 /**

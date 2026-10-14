@@ -26,7 +26,7 @@ export function OrderStrip({ symbol }: { symbol: string }) {
 function Strip({ o }: { o: IslandOrder }) {
   const now = useNow();
   const { state, cancel } = useCancelOrder(o);
-  const title = o.lev ? `Increasing to ${Number(o.lev.toFixed(1))}× in chunks` : "Filling in chunks";
+  const title = o.lev ? `Increasing to ${Number(o.lev.toFixed(2))}× in chunks` : "Filling in chunks";
   const next = o.status === "paused" ? "Paused" : `Next in ${clock(Math.max(0, (o.nextAt ?? now) - now))}`;
   return (
     <div className="mt-3.5 flex items-center gap-3 rounded-2xl bg-raised px-3.5 py-2.5" onClick={(e) => e.stopPropagation()}>

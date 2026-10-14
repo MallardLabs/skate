@@ -18,7 +18,7 @@ const GREEN = "#5BE49B";
 const SPRING = { type: "spring", stiffness: 520, damping: 38, mass: 0.9 } as const;
 const SOFT = { type: "spring", stiffness: 380, damping: 32 } as const;
 
-const lev = (o: IslandOrder) => (o.lev ? `${Number(o.lev.toFixed(1))}× ${o.market.symbol}` : o.market.symbol);
+const lev = (o: IslandOrder) => (o.lev ? `${Number(o.lev.toFixed(2))}× ${o.market.symbol}` : o.market.symbol);
 
 /** Token with a progress ring: white while filling, grey while paused, green when done. */
 function Ring({ o, size }: { o: IslandOrder; size: number }) {

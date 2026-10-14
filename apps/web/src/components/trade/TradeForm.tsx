@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, ChevronDown, ChevronRight, ChevronsUpDown, CircleAlert, Layers, Loader2, Settings as Gear, TriangleAlert, Zap } from "lucide-react";
+import { ArrowRight, ArrowRightLeft, ChevronDown, ChevronRight, ChevronsUpDown, CircleAlert, Layers, Loader2, Settings as Gear, TriangleAlert, Zap } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useRef, useState, type ReactNode, type Ref, type SVGProps } from "react";
 import { cn } from "../../lib/cn";
@@ -74,7 +74,19 @@ export function TradeForm({
 
       {t.snapsError && <Notice tone="danger" icon={CircleAlert} lead="Couldn't reach the network. Retrying." />}
       {t.snap && <FrozenPriceNotice snap={t.snap} mode="open" />}
-      {existingLev !== undefined && (
+      {t.walletHeld ? (
+        <Notice
+          icon={ArrowRightLeft}
+          lead="This position is in your wallet"
+          body="Move it to your skate9 account to use chunks and trims."
+          trail={
+            <Link to="/portfolio" search={{ m: sym }} className="flex items-center gap-1 text-[13px] leading-snug font-semibold text-ink hover:underline">
+              Move
+              <ArrowRight width={14} height={14} aria-hidden className="text-ink-2" />
+            </Link>
+          }
+        />
+      ) : existingLev !== undefined && (
         <Notice
           icon={Layers}
           lead={`Adds to your ${Number(existingLev.toFixed(1))}× ${sym} position`}
@@ -190,6 +202,7 @@ function Summary({ t, cmp, onCompare }: { t: Trade; cmp: CostCompare | null; onC
       >
         {met.liquidationPrice !== null ? fmtPrice(met.liquidationPrice) : "None"}
       </Row>
+      {snap.trims && met.liquidationPrice !== null && <TrimsRow snap={snap} liq={met.liquidationPrice} lltv={t.lltv} />}
       <Row
         k="Borrow APY"
         className="lg:hidden"
@@ -262,6 +275,17 @@ function RouteRow({ t }: { t: Trade }) {
     >
       {body}
     </button>
+  );
+}
+
+/** Where gentle trims start: the liquidation price scaled up from the liquidation line to the trim line. */
+function TrimsRow({ snap, liq, lltv }: { snap: NonNullable<Trade["snap"]>; liq: number; lltv: number }) {
+  const at = (liq * lltv) / (Number(snap.trims!.preLltv) / 1e18);
+  const drop = snap.priceUsd > 0 ? 1 - at / snap.priceUsd : null;
+  return (
+    <Row k="Trims from" sub={drop !== null ? `−${Math.round(drop * 100)}%` : undefined}>
+      {fmtPrice(at)}
+    </Row>
   );
 }
 

@@ -202,6 +202,8 @@ export function useTrade(market: SkateMarket) {
   });
   // Chunks need a skate9 account (the keeper fills the rest through it).
   const chunkable = holder?.kind === "account";
+  // This market's position is still held by the wallet (from before accounts): it has to move to get chunks.
+  const walletHeld = holder?.kind === "wallet" && !!deployment?.accounts && !!existing && hasPosition(existing);
   const chunkQuery = useQuery({
     queryKey: ["chunks", chainId, market.symbol, settled, snap?.timestamp.toString(), position.collateral.toString(), position.borrowShares.toString()],
     enabled: chunkable && !!snap && !!quoter && BigInt(settled.amountRaw) > 0n,
@@ -372,6 +374,7 @@ export function useTrade(market: SkateMarket) {
     setRoute: setRoutePick,
     /** One trade's plan, for the route row's "Now" side. */
     single: singleData,
+    walletHeld,
     problem,
     equityUsd,
     liqDistance,

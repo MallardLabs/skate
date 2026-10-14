@@ -47,6 +47,10 @@ export interface PreviewProps {
   onShare: () => void;
 }
 
+/** Where gentle trims start, from the liquidation price: scaled up from the liquidation line to the trim line. */
+const trimFrom = (liq: number | null, snap: PreviewProps["snap"]) =>
+  liq === null || !snap.trims ? null : (liq * (Number(snap.market.params.lltv) / 1e18)) / (Number(snap.trims.preLltv) / 1e18);
+
 export function PayoffColumn({
   snap,
   chart,
@@ -104,7 +108,15 @@ export function PayoffColumn({
       >
         <Change label="Liquidation" from={fmtLiq(b.liquidationPrice)} to={a ? fmtLiq(a.liquidationPrice) : undefined} tone={riskTone} />
         <Change label="LTV" from={fmtPct(b.ltv, 1)} to={a ? fmtPct(a.ltv, 1) : undefined} />
-        <Change label="Health" from={fmtHealth(b.healthFactor)} to={a ? fmtHealth(a.healthFactor) : undefined} tone={riskTone} />
+        {snap.trims ? (
+          <Change
+            label="Trims from"
+            from={fmtLiq(trimFrom(b.liquidationPrice, snap))}
+            to={a ? fmtLiq(trimFrom(a.liquidationPrice, snap)) : undefined}
+          />
+        ) : (
+          <Change label="Health" from={fmtHealth(b.healthFactor)} to={a ? fmtHealth(a.healthFactor) : undefined} tone={riskTone} />
+        )}
         <Change label="Debt" from={fmtUsd(usd(before.debt))} to={after ? fmtUsd(usd(after.debt)) : undefined} />
         <Stat label="Swap fee" value={swapCost === null ? "—" : fmtUsd(usd(swapCost > 0n ? swapCost : 0n), { cents: true })} />
         <Change label="Net cost" from={perYear(usd(before.debt) * apr)} to={after ? perYear(usd(after.debt) * apr) : undefined} />

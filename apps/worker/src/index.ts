@@ -6,6 +6,7 @@ import type { Env } from './env';
 import { getFunding } from './funding';
 import { CORS_HEADERS, errorMessage, json } from './http';
 import { runChunks } from './chunks/run';
+import { runTrims } from './trims/run';
 import { runKeeper } from './keeper/run';
 import { keeperStatus } from './keeper/status';
 import { runRates } from './rates/run';
@@ -79,6 +80,10 @@ export default {
         // Chunk orders fill right after the pools are pulled back to the oracle.
         await runChunks(env).catch((err) => {
           console.error('[chunks] run crashed:', err);
+        });
+        // Gentle trims for positions sliding toward liquidation.
+        await runTrims(env).catch((err) => {
+          console.error('[trims] run crashed:', err);
         });
         await runRates(env).catch((err) => {
           console.error('[rates] run crashed:', err);

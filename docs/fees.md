@@ -88,6 +88,7 @@ $1,000 of equity, 3× NVDA, opened from USDG and closed to USDG. Borrow is 6% an
   | 10% | 6.55% | 5.69% | $42k |
 
 - **Trade fee: none.**
+- **Chunk fee: none** (decided 2026-10-13). Users keep everything chunks save. This replaces the 20% chunk fee proposed below.
 
 - **"% cheaper" stays per year.** With no trade fee, the cut costs the same share of the edge at any hold, so the basis barely changes the number. The cut goes into the borrow rate it uses. Hold length, swap fees and taker fees stay in the compare panel.
 - **The account contract comes next.** It holds positions, enforces the cut and avoids a Morpho permission over the user's whole account. The charge-at-close stopgap is skipped on testnet. Audit before mainnet.
@@ -99,4 +100,3 @@ Chunks only save money if something pulls the pool back to the oracle between ch
 - Build the chunk module after the account core. Before auditing it, measure how fast real pools recover after a large trade.
 - Fire each chunk when the pool is back near the oracle, not on a fixed timer. The time shown is an estimate.
 - Quote the saving from observed recovery. Don't offer chunks when a pool doesn't recover.
-- The 20% chunk fee depends on the same thing.
