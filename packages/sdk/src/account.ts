@@ -1,6 +1,6 @@
 import { concat, encodeFunctionData, getContractAddress, keccak256, maxUint256, pad, type Address, type Hex, type PublicClient } from "viem";
 import { accountAbi, accountFactoryAbi } from "./abis";
-import type { DeleverageArgs, OpenArgs, RepayArgs } from "./bundles";
+import type { DeleverageArgs, OpenArgs, RepayArgs, SignedAuthorization } from "./bundles";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { BPS, ORACLE_PRICE_SCALE } from "./math";
 import type { MarketSnapshot } from "./reads";
@@ -184,6 +184,28 @@ export function accountSupplyCollateralTx(ctx: AccountContext, amount: bigint): 
     { equityCollateral: amount, equityLoan: 0n, borrowAssets: 0n, minCollateralOut: 0n, minPriceX36: 0n, deadline: maxUint256 },
     0,
   );
+}
+
+/* MOVING IN */
+
+const NO_AUTH: SignedAuthorization = {
+  authorization: { authorizer: ZERO_ADDRESS, authorized: ZERO_ADDRESS, isAuthorized: false, nonce: 0n, deadline: 0n },
+  signature: { v: 0, r: `0x${"00".repeat(32)}`, s: `0x${"00".repeat(32)}` },
+};
+
+/**
+ * Move `source`'s position in `market` into the account in one transaction, with no swap (SkateAccount.migrate).
+ * `source` is the owner's wallet, or the owner's account on an older skate9 version. From a wallet, `allow` and
+ * `revoke` are Morpho authorizations the wallet signs (nonce n and n+1): the account gets permission, moves the
+ * position and gives the permission back, all in the same transaction.
+ */
+export function accountMigrateTx(ctx: AccountContext, source: Address, allow?: SignedAuthorization, revoke?: SignedAuthorization): TxRequest {
+  const data = encodeFunctionData({
+    abi: accountAbi,
+    functionName: "migrate",
+    args: [ctx.market.params, source, allow ?? NO_AUTH, revoke ?? NO_AUTH],
+  });
+  return viaAccount(ctx.deployment, ctx.account, data);
 }
 
 /* FEE */

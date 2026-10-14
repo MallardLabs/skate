@@ -1,5 +1,5 @@
 import type { Address, PublicClient } from "viem";
-import { accountFactoryAbi, feedAbi, irmAbi, morphoAbi, oracleAbi, tokenAbi } from "./abis";
+import { accountFactoryAbi, feedAbi, irmAbi, morphoAbi, oracleAbi, preLiquidationAbi, tokenAbi } from "./abis";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { accrue, rateToApy, supplyApy, toAssetsUp, utilization, type MarketState } from "./math";
 import { oraclePriceToUsd } from "./position";
@@ -35,6 +35,29 @@ export interface MarketSnapshot {
   poolDeviationBps: number;
   /** skate9's share of the interest on positions held in a skate9 account, in bps (0 without accounts). */
   skateFeeBps: number;
+  /** Gentle trims on this market (Morpho PreLiquidation), or null when there are none. */
+  trims: TrimParams | null;
+}
+
+/** A market's gentle trims: they start at `preLltv` and repay preLCF1..preLCF2 of the debt per step for a fee of
+ * preLIF1..preLIF2 (all WAD-scaled), rising as the position nears Morpho's liquidation line. */
+export interface TrimParams {
+  address: Address;
+  preLltv: bigint;
+  preLCF1: bigint;
+  preLCF2: bigint;
+  preLIF1: bigint;
+  preLIF2: bigint;
+}
+
+const ZERO = "0x0000000000000000000000000000000000000000";
+
+async function readTrims(client: PublicClient, d: SkateDeployment, market: SkateMarket): Promise<TrimParams | null> {
+  if (!d.accounts) return null;
+  const address = await client.readContract({ address: d.accounts.factory, abi: accountFactoryAbi, functionName: "preLiquidationOf", args: [market.id] });
+  if (address === ZERO) return null;
+  const p = await client.readContract({ address, abi: preLiquidationAbi, functionName: "preLiquidationParams" });
+  return { address, preLltv: p.preLltv, preLCF1: p.preLCF1, preLCF2: p.preLCF2, preLIF1: p.preLIF1, preLIF2: p.preLIF2 };
 }
 
 const marketTuple = (r: readonly bigint[]): MarketState => ({
@@ -51,7 +74,7 @@ export async function readMarketSnapshot(
   d: SkateDeployment,
   market: SkateMarket,
 ): Promise<MarketSnapshot> {
-  const [block, raw, oraclePrice, feed, sqrtPriceX96, skateFeeBps] = await Promise.all([
+  const [block, raw, oraclePrice, feed, sqrtPriceX96, skateFeeBps, trims] = await Promise.all([
     client.getBlock(),
     client.readContract({ address: d.morpho, abi: morphoAbi, functionName: "market", args: [market.id] }),
     client.readContract({ address: market.params.oracle, abi: oracleAbi, functionName: "price" }),
@@ -60,6 +83,7 @@ export async function readMarketSnapshot(
     d.accounts
       ? client.readContract({ address: d.accounts.factory, abi: accountFactoryAbi, functionName: "feeBps", args: [market.id] })
       : Promise.resolve(0),
+    readTrims(client, d, market).catch(() => null),
   ]);
   const poolPrice = sqrtPriceToOraclePrice(market, sqrtPriceX96);
   const stored = marketTuple(raw);
@@ -88,6 +112,7 @@ export async function readMarketSnapshot(
     poolPrice,
     poolDeviationBps: priceDeviationBps(poolPrice, oraclePrice),
     skateFeeBps: Number(skateFeeBps),
+    trims,
   };
 }
 

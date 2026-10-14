@@ -11,3 +11,4 @@ export * from "./plan";
 export * from "./position";
 export * from "./reads";
 export * from "./swap";
+export * from "./trims";

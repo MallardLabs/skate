@@ -31,7 +31,12 @@ import {
 /** Offer chunks when they save at least this share of what's swapped (Pen: "Offered when chunks save at least 0.2%"). */
 export const CHUNK_MIN_SAVING_BPS = 20;
 /** Most chunks in one order. */
-export const MAX_CHUNKS = 10;
+export const MAX_CHUNKS = 120;
+/**
+ * Chunk counts beyond what an order needs to fill buy a better price, but cost time. Past this many, more chunks are
+ * only added when the order couldn't fill otherwise.
+ */
+export const COMFORT_CHUNKS = 20;
 /** Aim for chunks this far below the oracle beyond the pool fee, in bps. */
 export const CHUNK_TARGET_IMPACT_BPS = 10;
 /** Least seconds between fills; the keeper runs every minute. */
@@ -79,8 +84,9 @@ export interface ChunkPlan {
 
 /**
  * Plan an open or increase to `targetLeverage` in chunks, alongside what one trade would do. Returns null when there
- * is nothing to buy. The chunk count is the fewest that bring each chunk's price impact near CHUNK_TARGET_IMPACT_BPS,
- * capped at MAX_CHUNKS. Refuses (PriceDeviationError) only if even a chunk would fill too far below the oracle.
+ * is nothing to buy. The chunk count scales with the order: enough that every chunk fills inside the oracle limit (with
+ * room for slippage), and up to COMFORT_CHUNKS more to bring each chunk's price impact near CHUNK_TARGET_IMPACT_BPS.
+ * At most MAX_CHUNKS (about two hours at a chunk a minute). Refuses (PriceDeviationError) only past that.
  */
 export async function planChunks(p: {
   snap: MarketSnapshot;
@@ -119,14 +125,28 @@ export async function planChunks(p: {
   const singleDeviationBps = shortfallBps(fair(totalIn), singleOut, "received");
 
   // Price impact shrinks roughly with size, so this many chunks brings each near the target.
+  // Price impact shrinks roughly in step with size, so this many chunks puts each where we want it.
   const impact = Math.max(0, singleDeviationBps - snap.swapFeeBps);
-  const chunks = Math.min(MAX_CHUNKS, Math.max(2, Math.ceil(impact / CHUNK_TARGET_IMPACT_BPS)));
-  const n = BigInt(chunks);
+  // Impact a chunk can afford: the oracle limit less slippage, the pool fee and a margin for the pool not fully
+  // recovering between chunks.
+  const room = Math.max(maxDev - Number(slip) - snap.swapFeeBps - 15, 10);
+  const needed = Math.ceil(impact / room);
+  const wanted = Math.min(Math.ceil(impact / CHUNK_TARGET_IMPACT_BPS), COMFORT_CHUNKS);
+  let chunks = Math.min(MAX_CHUNKS, Math.max(2, needed, wanted));
 
-  const perIn = totalIn / n;
-  const perOut = await quoter.quote(m.pool, m.loan.address, perIn);
-  const chunkDeviationBps = shortfallBps(fair(perIn), perOut, "received");
+  // Check the count against a real quote, and add chunks if impact doesn't scale down as cleanly as assumed.
+  let perIn = totalIn / BigInt(chunks);
+  let perOut = await quoter.quote(m.pool, m.loan.address, perIn);
+  let chunkDeviationBps = shortfallBps(fair(perIn), perOut, "received");
+  for (let tries = 0; chunkDeviationBps + Number(slip) > maxDev && chunks < MAX_CHUNKS && tries < 4; tries++) {
+    const over = Math.max(chunkDeviationBps - snap.swapFeeBps, 1) / room;
+    chunks = Math.min(MAX_CHUNKS, Math.ceil(chunks * over * 1.1) + 1);
+    perIn = totalIn / BigInt(chunks);
+    perOut = await quoter.quote(m.pool, m.loan.address, perIn);
+    chunkDeviationBps = shortfallBps(fair(perIn), perOut, "received");
+  }
   if (chunkDeviationBps > maxDev) throw new PriceDeviationError(chunkDeviationBps, maxDev);
+  const n = BigInt(chunks);
   const chunkedOut = perOut * n;
   const saving = chunkedOut > singleOut ? collateralValue(chunkedOut - singleOut, snap.oraclePrice) : 0n;
   const singleRefused = singleDeviationBps > maxDev;

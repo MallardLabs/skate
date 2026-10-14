@@ -57,6 +57,7 @@ function snapshot(): MarketSnapshot {
     poolPrice: PRICE,
     poolDeviationBps: 0,
     skateFeeBps: 0,
+    trims: null,
   };
 }
 

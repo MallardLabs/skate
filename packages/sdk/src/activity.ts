@@ -18,6 +18,8 @@ export type ActivityKind =
   | "repay"
   | "liquidation"
   | "fee" // skate9's share of interest, borrowed by the account and sent to skate9
+  | "trim" // a gentle trim: skate9's keeper repaid a slice of the debt for a slice of collateral
+  | "move" // a position moved from the wallet into its skate9 account
   | "authorize"; // Morpho authorization of Skate's adapter granted or revoked
 
 /** One filled chunk: the USDG it swapped and the collateral it bought. */
@@ -47,6 +49,8 @@ export interface ActivityItem {
   debtDelta: bigint;
   /** skate9's fee borrowed in this transaction (raw USDG units), part of `debtDelta`. */
   fee?: bigint;
+  /** Whose position changed: the wallet, or its skate9 account. */
+  holder?: Address;
   /** A chunk order: every chunk's transaction folded into this one entry. */
   chunks?: { total: number; parts: ChunkPart[] };
   before?: PositionState;
@@ -58,10 +62,11 @@ export interface ActivityItem {
 /** The decoded fields of a Morpho event that buildActivity needs. */
 export type MorphoEvent =
   | { event: "SupplyCollateral"; id: Hex; assets: bigint }
-  | { event: "WithdrawCollateral"; id: Hex; assets: bigint }
+  /** `trim`: by the market's PreLiquidation contract (a gentle trim). */
+  | { event: "WithdrawCollateral"; id: Hex; assets: bigint; trim?: boolean }
   /** `fee`: borrowed to skate9's fee recipient by a skate9 account, not to the user. */
   | { event: "Borrow"; id: Hex; assets: bigint; shares: bigint; fee?: boolean }
-  | { event: "Repay"; id: Hex; assets: bigint; shares: bigint }
+  | { event: "Repay"; id: Hex; assets: bigint; shares: bigint; trim?: boolean }
   | {
       event: "Liquidate";
       id: Hex;
@@ -121,6 +126,7 @@ export function buildActivity(logs: MorphoLog[], markets: SkateMarket[]): Activi
     let borrowed = 0n;
     let feeBorrowed = 0n;
     let repaid = 0n;
+    let trimmed = false;
     let shares = before.borrowShares;
     let collateral = before.collateral;
     let liquidation: ActivityItem["liquidation"];
@@ -131,6 +137,7 @@ export function buildActivity(logs: MorphoLog[], markets: SkateMarket[]): Activi
       } else if (l.event === "WithdrawCollateral") {
         withdrawn += l.assets;
         collateral -= l.assets;
+        if (l.trim) trimmed = true;
       } else if (l.event === "Borrow") {
         borrowed += l.assets;
         if (l.fee) feeBorrowed += l.assets;
@@ -138,6 +145,7 @@ export function buildActivity(logs: MorphoLog[], markets: SkateMarket[]): Activi
       } else if (l.event === "Repay") {
         repaid += l.assets;
         shares -= l.shares;
+        if (l.trim) trimmed = true;
       } else if (l.event === "Liquidate") {
         repaid += l.repaidAssets + l.badDebtAssets;
         shares -= l.repaidShares + l.badDebtShares;
@@ -150,6 +158,7 @@ export function buildActivity(logs: MorphoLog[], markets: SkateMarket[]): Activi
 
     let kind: ActivityKind;
     if (liquidation) kind = "liquidation";
+    else if (trimmed) kind = "trim";
     else if (feeBorrowed > 0n && borrowed === feeBorrowed && supplied === 0n && withdrawn === 0n && repaid === 0n) kind = "fee";
     else if (borrowed > 0n && supplied > 0n) kind = empty(before) ? "open" : "increase";
     else if (repaid > 0n && withdrawn > 0n) kind = empty(after) ? "close" : "decrease";
@@ -169,9 +178,35 @@ export function buildActivity(logs: MorphoLog[], markets: SkateMarket[]): Activi
       before,
       after,
       liquidation,
+      ...(first.holder && { holder: first.holder }),
     });
   }
-  return items;
+  return foldMoves(items);
+}
+
+/**
+ * A move into a skate9 account shows on Morpho as the wallet's position closing and the account's opening in the
+ * same transaction: fold the pair into one "move" entry.
+ */
+function foldMoves(items: ActivityItem[]): ActivityItem[] {
+  const drop = new Set<ActivityItem>();
+  for (const out of items) {
+    if (drop.has(out) || (out.kind !== "close" && out.kind !== "decrease")) continue;
+    const into = items.find(
+      (i) =>
+        i !== out &&
+        !drop.has(i) &&
+        i.txHash === out.txHash &&
+        i.market?.id === out.market?.id &&
+        i.holder?.toLowerCase() !== out.holder?.toLowerCase() &&
+        (i.kind === "open" || i.kind === "increase"),
+    );
+    if (!into) continue;
+    into.kind = "move";
+    into.before = out.before;
+    drop.add(out);
+  }
+  return items.filter((i) => !drop.has(i));
 }
 
 /** eth_getLogs block-range cap on Robinhood Chain's public RPC. */
@@ -212,6 +247,20 @@ export async function readActivity(
     opts.account && d.accounts
       ? (await client.readContract({ address: d.accounts.factory, abi: accountFactoryAbi, functionName: "feeRecipient" })).toLowerCase()
       : null;
+  // Each market's PreLiquidation contract: its repayments and withdrawals are gentle trims.
+  const accounts = d.accounts;
+  const trimmers = new Set(
+    opts.account && accounts
+      ? (
+          await Promise.all(
+            d.markets.map((m) =>
+              client.readContract({ address: accounts.factory, abi: accountFactoryAbi, functionName: "preLiquidationOf", args: [m.id] }),
+            ),
+          )
+        ).map((a) => a.toLowerCase())
+      : [],
+  );
+  const byTrimmer = (caller: Address | undefined) => !!caller && trimmers.has(caller.toLowerCase());
 
   const raw = (
     await Promise.all(
@@ -235,14 +284,15 @@ export async function readActivity(
     const base = { txHash: l.transactionHash, blockNumber: l.blockNumber, logIndex: l.logIndex, holder: a.onBehalf ?? a.borrower };
     switch (l.eventName) {
       case "SupplyCollateral":
+        return { ...base, event: "SupplyCollateral", id: a.id, assets: a.assets! };
       case "WithdrawCollateral":
-        return { ...base, event: l.eventName, id: a.id, assets: a.assets! };
+        return { ...base, event: "WithdrawCollateral", id: a.id, assets: a.assets!, ...(byTrimmer(a.caller) && { trim: true }) };
       case "Borrow": {
         const fee = !!feeRecipient && !!opts.account && a.onBehalf.toLowerCase() === opts.account.toLowerCase() && a.receiver.toLowerCase() === feeRecipient;
         return { ...base, event: "Borrow", id: a.id, assets: a.assets!, shares: a.shares!, ...(fee && { fee }) };
       }
       case "Repay":
-        return { ...base, event: l.eventName, id: a.id, assets: a.assets!, shares: a.shares! };
+        return { ...base, event: "Repay", id: a.id, assets: a.assets!, shares: a.shares!, ...(byTrimmer(a.caller) && { trim: true }) };
       case "Liquidate":
         return {
           ...base,

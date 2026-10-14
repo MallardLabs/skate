@@ -82,6 +82,7 @@ function snapshot(market: SkateMarket, usd: number, over: Partial<MarketSnapshot
     poolPrice: oraclePrice,
     poolDeviationBps: 0,
     skateFeeBps: 0,
+    trims: null,
     ...over,
   };
 }

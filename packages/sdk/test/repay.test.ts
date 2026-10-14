@@ -73,6 +73,7 @@ const snap: MarketSnapshot = {
   poolPrice: usdToOraclePrice(market, 0.96),
   poolDeviationBps: 537,
   skateFeeBps: 0,
+  trims: null,
 };
 
 /** A 5x loop: 4,925 syrupUSDG against ~4,000 USDG of debt. */

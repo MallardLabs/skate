@@ -6,7 +6,7 @@ import { decodeFunctionData, getAddress } from "viem";
 import { describe, expect, it } from "vitest";
 import { accountAbi } from "../src/abis";
 import type { AccountHolder } from "../src/account";
-import { accountOpenChunkedTx, nextChunk, planChunks } from "../src/chunks";
+import { accountOpenChunkedTx, MAX_CHUNKS, nextChunk, planChunks } from "../src/chunks";
 import { poolKeyFor, type SkateDeployment, type SkateMarket } from "../src/deployments";
 import { usdToOraclePrice } from "../src/position";
 import type { MarketSnapshot } from "../src/reads";
@@ -92,7 +92,7 @@ describe("planChunks", () => {
     const plan = (await planChunks({ snap, position, addLoan: 400_000n * 10n ** 6n, targetLeverage: 3, quoter: poolQuoter(20_000_000) }))!;
     expect(plan.singleRefused).toBe(true);
     expect(plan.offer).toBe(true);
-    expect(plan.chunks).toBeLessThanOrEqual(10);
+    expect(plan.chunks).toBeLessThanOrEqual(MAX_CHUNKS);
     expect(plan.chunkDeviationBps).toBeLessThanOrEqual(150);
   });
 

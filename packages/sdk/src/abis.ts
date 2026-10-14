@@ -124,7 +124,14 @@ export const accountAbi = parseAbi([
   `function open((${MP} market, uint256 depositCollateral, uint256 depositLoan, uint256 borrowAssets, uint256 minCollateralOut, uint16 maxOracleDeviationBps, uint256 deadline, ${SWAP} swap) p) returns (uint256 collateralBought)`,
   `function reduce((${MP} market, uint256 repayShares, uint256 collateralToSell, uint256 minLoanOut, uint16 maxOracleDeviationBps, bool withdrawRest, uint256 deadline, ${SWAP} swap) p) returns (uint256 assetsRepaid)`,
   `function repay((${MP} market, uint256 pull, uint256 repayShares, uint256 withdrawCollateral) p) returns (uint256 assetsRepaid)`,
-  `function chargeFee(${MP} mp)`,
+  "struct MorphoAuthorization { address authorizer; address authorized; bool isAuthorized; uint256 nonce; uint256 deadline; }",
+  "struct MorphoSignature { uint8 v; bytes32 r; bytes32 s; }",
+  "struct SignedAuthorization { MorphoAuthorization authorization; MorphoSignature signature; }",
+  `function migrate(${MP} mp, address source, SignedAuthorization allow, SignedAuthorization revoke)`,
+  `function authorizeSuccessor(address next, ${MP}[] markets)`,
+  `function setTrims(${MP} mp, bool on)`,
+  "function trimmer(bytes32 id) view returns (address)",
+  "function trimsOff(bytes32 id) view returns (bool)",
   `function openChunked((${MP} market, uint256 depositCollateral, uint256 depositLoan, uint256 borrowAssets, uint256 minCollateralOut, uint16 maxOracleDeviationBps, uint256 deadline, ${SWAP} swap) first, (uint256 depositLoan, uint256 borrowAssets, uint16 chunks, uint16 maxOracleDeviationBps, uint32 minInterval, uint40 deadline) rest) returns (uint256 collateralBought)`,
   `function fillChunk(bytes32 id, uint256 minCollateralOut, ${SWAP} swap) returns (uint256 collateralBought)`,
   "function cancelOrder(bytes32 id)",
@@ -146,6 +153,9 @@ export const accountAbi = parseAbi([
   "event OrderPlaced(bytes32 indexed id, uint256 chunks, uint256 depositLoan, uint256 borrowAssets, uint256 deadline)",
   "event ChunkFilled(bytes32 indexed id, uint256 chunk, uint256 amountIn, uint256 collateralBought)",
   "event OrderEnded(bytes32 indexed id, uint256 chunksLeft, uint256 refunded)",
+  "event Migrated(bytes32 indexed id, address indexed source, uint256 collateral, uint256 debt)",
+  "event TrimsSet(bytes32 indexed id, address trimmer)",
+  "error NotSuccessor()",
   "error NotKeeper()",
   "error OrderExists()",
   "error NoOrder()",
@@ -173,5 +183,15 @@ export const accountFactoryAbi = parseAbi([
   "function feeRecipient() view returns (address)",
   "function keeper() view returns (address)",
   "function accountsWithOrders() view returns (address[])",
+  "function allAccounts() view returns (address[])",
+  "function preLiquidationOf(bytes32 id) view returns (address)",
+  "function PRE_LIQUIDATION_FACTORY() view returns (address)",
   "event AccountCreated(address indexed owner, address indexed account)",
+]);
+
+/** Morpho PreLiquidation (lib/pre-liquidation): what skate9's gentle trims run through, one contract per market. */
+export const preLiquidationAbi = parseAbi([
+  "function preLiquidationParams() view returns ((uint256 preLltv, uint256 preLCF1, uint256 preLCF2, uint256 preLIF1, uint256 preLIF2, address preLiquidationOracle))",
+  "function preLiquidate(address borrower, uint256 seizedAssets, uint256 repaidShares, bytes data) returns (uint256, uint256)",
+  "event PreLiquidate(bytes32 indexed id, address indexed liquidator, address indexed borrower, uint256 repaidAssets, uint256 repaidShares, uint256 seizedAssets)",
 ]);
