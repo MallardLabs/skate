@@ -8,7 +8,7 @@ import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet
 import {IMorpho, MarketParams, Id} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IMorpho.sol";
 import {MarketParamsLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/MarketParamsLib.sol";
 
-import {SkateAccount, ISkateAccountFactory} from "./SkateAccount.sol";
+import {SkateAccount, ISkateAccountFactory, IPreLiquidationFactoryLike, IPreLiquidationLike} from "./SkateAccount.sol";
 
 /// @notice Deploys one SkateAccount per wallet (a minimal clone at a CREATE2 address salted by the wallet, so apps can
 /// compute it without a lookup) and holds the settings every account reads: listed markets, skate9's fee per market,
@@ -42,12 +42,21 @@ contract SkateAccountFactory is ISkateAccountFactory {
     address public keeper;
     mapping(address => bool) public isAccount;
     EnumerableSet.AddressSet private _withOrders;
+    EnumerableSet.AddressSet private _accounts;
+    /// @notice Morpho's PreLiquidation factory: the only source of trim contracts accounts accept (zero: no trims).
+    address public immutable PRE_LIQUIDATION_FACTORY;
+    /// @notice Each market's PreLiquidation contract for gentle trims (zero: none).
+    mapping(Id => address) public preLiquidationOf;
+    /// @notice The next skate9 version's factory, whose accounts may take over positions when their owner allows it.
+    address public successorFactory;
 
     event AccountCreated(address indexed owner, address indexed account);
     event MarketSet(Id indexed id, bool listed, uint16 feeBps);
     event RouterSet(address indexed target, bool allowed);
     event SpenderSet(address indexed spender, bool allowed);
     event KeeperSet(address indexed keeper);
+    event PreLiquidationSet(Id indexed id, address preLiquidation);
+    event SuccessorSet(address indexed factory);
     event FeeRecipientSet(address indexed recipient);
     event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
@@ -55,10 +64,12 @@ contract SkateAccountFactory is ISkateAccountFactory {
     error NotOwner();
     error ZeroAddress();
     error FeeTooHigh();
+    error NotPreLiquidation();
 
-    constructor(IMorpho morpho, address owner_, address feeRecipient_) {
+    constructor(IMorpho morpho, address owner_, address feeRecipient_, address preLiquidationFactory) {
         if (address(morpho) == address(0) || owner_ == address(0) || feeRecipient_ == address(0)) revert ZeroAddress();
         MORPHO = morpho;
+        PRE_LIQUIDATION_FACTORY = preLiquidationFactory;
         IMPLEMENTATION = address(new SkateAccount(morpho, this));
         owner = owner_;
         feeRecipient = feeRecipient_;
@@ -84,6 +95,7 @@ contract SkateAccountFactory is ISkateAccountFactory {
         if (account.code.length > 0) return account;
         Clones.cloneDeterministic(IMPLEMENTATION, _salt(user));
         isAccount[account] = true;
+        _accounts.add(account);
         SkateAccount(account).initialize(user);
         emit AccountCreated(user, account);
     }
@@ -115,9 +127,41 @@ contract SkateAccountFactory is ISkateAccountFactory {
         else _withOrders.remove(msg.sender);
     }
 
+    /// @notice Every account (the keeper scans them for trims).
+    function allAccounts() external view returns (address[] memory) {
+        return _accounts.values();
+    }
+
+    /// @notice Whether `next` is `owner_`'s account on the next skate9 version.
+    function isSuccessorAccount(address next, address owner_) external view returns (bool) {
+        address f = successorFactory;
+        return f != address(0) && SkateAccountFactory(f).isAccount(next) && SkateAccount(next).owner() == owner_;
+    }
+
     /// @notice Accounts with at least one live chunk order.
     function accountsWithOrders() external view returns (address[] memory) {
         return _withOrders.values();
+    }
+
+    /// @notice List a market's PreLiquidation contract for gentle trims (zero to stop new authorizations). Accounts
+    /// check it again themselves before authorizing it.
+    function setPreLiquidation(MarketParams calldata mp, address preLiquidation) external onlyOwner {
+        Id id = mp.id();
+        if (preLiquidation != address(0)) {
+            bool made = PRE_LIQUIDATION_FACTORY != address(0)
+                && IPreLiquidationFactoryLike(PRE_LIQUIDATION_FACTORY).isPreLiquidation(preLiquidation);
+            if (!made || Id.unwrap(IPreLiquidationLike(preLiquidation).ID()) != Id.unwrap(id)) {
+                revert NotPreLiquidation();
+            }
+        }
+        preLiquidationOf[id] = preLiquidation;
+        emit PreLiquidationSet(id, preLiquidation);
+    }
+
+    /// @notice Name the next skate9 version's factory (zero: none).
+    function setSuccessor(address factory) external onlyOwner {
+        successorFactory = factory;
+        emit SuccessorSet(factory);
     }
 
     function setKeeper(address keeper_) external onlyOwner {

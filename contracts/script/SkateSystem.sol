@@ -27,6 +27,12 @@ import {SkateMarketMaker, IMorphoOracle} from "../src/mocks/SkateMarketMaker.sol
 
 // skate9 accounts: one per wallet, holding the Morpho position and collecting skate9's share of interest.
 import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
+import {PreLiquidationParams} from "../src/SkateAccount.sol";
+
+/// @dev Minimal view of Morpho's audited PreLiquidationFactory (its own interface pins solc 0.8.27).
+interface IPreLiquidationFactory {
+    function createPreLiquidation(Id id, PreLiquidationParams calldata params) external returns (address);
+}
 
 /// @dev Minimal view of the audited MorphoChainlinkOracleV2Factory (its own interface pins solc 0.8.21).
 interface IMorphoChainlinkOracleV2Factory {
@@ -120,15 +126,37 @@ abstract contract SkateSystem {
         return keccak256(bytes(symbol)) == keccak256("syrupUSDG") ? EARN_FEE_BPS : LONG_FEE_BPS;
     }
 
-    /// @notice Deploys the account factory with `owner` as admin, `keeper` as the chunk filler, lists every market in
-    /// `d` at its fee, and allows UniversalRouter. Aggregator routers are added on mainnet, where they exist.
+    /// @notice Gentle trims: start 3 LTV points before Morpho's liquidation line, repay 5% of the debt per step there
+    /// rising to 20% at the line, and pay the trimmer 1% rising to 2% (Morpho's own liquidation bonus is 2.6–12.7%).
+    function trimParams(MarketParams memory mp) internal pure returns (PreLiquidationParams memory) {
+        return PreLiquidationParams({
+            preLltv: mp.lltv - 0.03e18,
+            preLCF1: 0.05e18,
+            preLCF2: 0.2e18,
+            preLIF1: 1.01e18,
+            preLIF2: 1.02e18,
+            preLiquidationOracle: mp.oracle
+        });
+    }
+
+    /// @notice Deploys Morpho's PreLiquidationFactory and the account factory with `owner` as admin and `keeper` as
+    /// the chunk filler, lists every market in `d` at its fee with a PreLiquidation contract for gentle trims, and
+    /// allows UniversalRouter. Aggregator routers are added on mainnet, where they exist.
     function deployAccountFactory(Deployment memory d, address owner, address feeRecipient, address keeper) internal {
-        d.accountFactory = new SkateAccountFactory(d.morpho, owner, feeRecipient);
+        address plFactory = VM.deployCode("PreLiquidationFactory.sol:PreLiquidationFactory", abi.encode(address(d.morpho)));
+        d.accountFactory = new SkateAccountFactory(d.morpho, owner, feeRecipient, plFactory);
         d.accountFactory.setKeeper(keeper);
-        for (uint256 i; i < d.markets.length; ++i) {
-            d.accountFactory.setMarket(d.markets[i].params, true, accountFeeBps(d.markets[i].token.symbol()));
-        }
+        for (uint256 i; i < d.markets.length; ++i) listAccountMarket(d, d.markets[i]);
         d.accountFactory.setRouter(d.uniswap.universalRouter, true);
+    }
+
+    /// @notice Lists `m` on the account factory at its fee, with a new PreLiquidation contract for gentle trims.
+    function listAccountMarket(Deployment memory d, MarketDeployment memory m) internal {
+        d.accountFactory.setMarket(m.params, true, accountFeeBps(m.token.symbol()));
+        address plFactory = d.accountFactory.PRE_LIQUIDATION_FACTORY();
+        if (plFactory == address(0)) return;
+        address pl = IPreLiquidationFactory(plFactory).createPreLiquidation(m.id, trimParams(m.params));
+        d.accountFactory.setPreLiquidation(m.params, pl);
     }
 
     /// @dev Pool fees follow the deepest mainnet USDG pools (NVDA and cbBTC 0.05%; MSTR's mainnet v3 pool is 1%, its
@@ -345,9 +373,7 @@ abstract contract SkateSystem {
             if (!isNew[i]) continue;
             all[n] = _deployMarket(d, owner, cs[i]);
             if (keeper != owner) all[n].feed.setUpdater(keeper, true);
-            if (address(d.accountFactory) != address(0)) {
-                d.accountFactory.setMarket(all[n].params, true, accountFeeBps(cs[i].symbol));
-            }
+            if (address(d.accountFactory) != address(0)) listAccountMarket(d, all[n]);
             ++n;
         }
         d.markets = all;

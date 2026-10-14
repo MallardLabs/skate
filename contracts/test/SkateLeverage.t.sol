@@ -14,7 +14,7 @@ import {IV4Quoter} from "@uniswap/v4-periphery/src/interfaces/IV4Quoter.sol";
 import {IV4Router} from "@uniswap/v4-periphery/src/interfaces/IV4Router.sol";
 import {IUniversalRouter} from "../lib/universal-router/contracts/interfaces/IUniversalRouter.sol";
 
-import {SkateSystem} from "../script/SkateSystem.sol";
+import {SkateSystem, IPreLiquidationFactory} from "../script/SkateSystem.sol";
 import {SkateBundles} from "./SkateBundles.sol";
 import {SkateMockToken} from "../src/mocks/SkateMockToken.sol";
 

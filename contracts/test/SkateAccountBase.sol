@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+pragma solidity 0.8.28;
+
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {
+    IMorpho,
+    MarketParams,
+    Position,
+    Authorization,
+    Signature
+} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IMorpho.sol";
+import {Call} from "../lib/bundler3/src/interfaces/IBundler3.sol";
+import {IOracle} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IOracle.sol";
+import {MorphoBalancesLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/periphery/MorphoBalancesLib.sol";
+
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+
+import {SkateAccount, Swap, SignedAuthorization} from "../src/SkateAccount.sol";
+import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
+import {SkateMockToken} from "../src/mocks/SkateMockToken.sol";
+import {PreLiquidationParams} from "../src/SkateAccount.sol";
+import {SkateTestBase, IPreLiquidationFactory} from "./SkateLeverage.t.sol";
+import {SkateBundles} from "./SkateBundles.sol";
+
+/// @dev An aggregator-style router: pulls the input with transferFrom (the account approves it), routes it through
+/// UniversalRouter, and pays the output to the recipient named in the calldata.
+contract MockAggregator {
+    function swap(address router, PoolKey calldata pool, address tokenIn, uint256 amountIn, address recipient)
+        external
+    {
+        IERC20(tokenIn).transferFrom(msg.sender, router, amountIn);
+        (bool ok, bytes memory ret) =
+            router.call(SkateBundles.swapCalldata(pool, tokenIn, SkateBundles.Bounds(0, 0), recipient, block.timestamp));
+        if (!ok) {
+            assembly { revert(add(ret, 32), mload(ret)) }
+        }
+    }
+}
+
+/// @dev A router that takes the approved input and pays nothing back.
+contract MockThief {
+    function swap(address tokenIn, uint256 amountIn, address to) external {
+        IERC20(tokenIn).transferFrom(msg.sender, to, amountIn);
+    }
+}
+
+/// @dev Morpho PreLiquidation's entry point, for trimming in tests.
+interface IPreLiquidate {
+    function preLiquidate(address borrower, uint256 seizedAssets, uint256 repaidShares, bytes calldata data)
+        external
+        returns (uint256, uint256);
+}
+
+/// @dev Shared setup for the account tests: a factory with UniversalRouter and a mock aggregator allowed, every
+/// market listed at a 10% fee, and the test user's approvals to its (not yet deployed) account.
+abstract contract SkateAccountBase is SkateTestBase {
+    using MorphoBalancesLib for IMorpho;
+
+    SkateAccountFactory internal factory;
+    address internal plFactory;
+    address internal treasury = makeAddr("treasury");
+    address internal acct;
+    MockAggregator internal aggregator;
+
+    uint16 internal constant FEE_BPS = 1_000;
+    uint16 internal constant DEV_BPS = 150;
+
+    function setUp() public {
+        vm.warp(1_790_000_000);
+        _deploy();
+        plFactory = deployCode("PreLiquidationFactory.sol:PreLiquidationFactory", abi.encode(address(d.morpho)));
+        factory = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory);
+        for (uint256 i; i < d.markets.length; ++i) {
+            factory.setMarket(market(i).params, true, FEE_BPS);
+        }
+        factory.setRouter(d.uniswap.universalRouter, true);
+        aggregator = new MockAggregator();
+        factory.setRouter(address(aggregator), true);
+        factory.setSpender(address(aggregator), true);
+
+        acct = factory.accountOf(user);
+        vm.startPrank(user);
+        market(NVDA).token.approve(acct, type(uint256).max);
+        d.usdg.approve(acct, type(uint256).max);
+        vm.stopPrank();
+    }
+
+    /* HELPERS */
+
+    function mp() internal view returns (MarketParams memory) {
+        return market(NVDA).params;
+    }
+
+    function urSwap(address tokenIn) internal view returns (Swap memory) {
+        return Swap({
+            target: d.uniswap.universalRouter,
+            spender: address(0),
+            prefund: true,
+            data: SkateBundles.swapCalldata(
+                market(NVDA).poolKey, tokenIn, SkateBundles.Bounds(0, 0), acct, block.timestamp
+            )
+        });
+    }
+
+    function openArgs(uint256 equity, uint256 leverageBps, Swap memory s)
+        internal
+        returns (SkateAccount.OpenParams memory p)
+    {
+        uint256 minOut = equity * (leverageBps - 10_000) / 10_000;
+        uint256 borrowAssets = quoteIn(NVDA, address(d.usdg), minOut) * 10_050 / 10_000;
+        p = SkateAccount.OpenParams({
+            market: mp(),
+            depositCollateral: equity,
+            depositLoan: 0,
+            borrowAssets: borrowAssets,
+            minCollateralOut: minOut,
+            maxOracleDeviationBps: DEV_BPS,
+            deadline: block.timestamp + DEADLINE,
+            swap: s
+        });
+    }
+
+    /// @dev First trade: deploy the account and open in one transaction.
+    function openFirst(uint256 equity, uint256 leverageBps) internal {
+        SkateAccount.OpenParams memory p = openArgs(equity, leverageBps, urSwap(address(d.usdg)));
+        vm.prank(user);
+        factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
+    }
+
+    function owed() internal view returns (uint256) {
+        return d.morpho.expectedBorrowAssets(mp(), acct);
+    }
+
+    function closeArgs(bool withdrawRest) internal returns (SkateAccount.ReduceParams memory p) {
+        uint256 debt = owed();
+        uint256 sell = quoteIn(NVDA, address(market(NVDA).token), debt) * 10_050 / 10_000;
+        p = SkateAccount.ReduceParams({
+            market: mp(),
+            repayShares: type(uint256).max,
+            collateralToSell: sell,
+            minLoanOut: debt,
+            maxOracleDeviationBps: DEV_BPS,
+            withdrawRest: withdrawRest,
+            deadline: block.timestamp + DEADLINE,
+            swap: urSwap(address(market(NVDA).token))
+        });
+    }
+
+    /// @dev The smallest owner action: add 1 wei of collateral, which settles skate9's fee like any action.
+    function poke() internal {
+        SkateAccount.OpenParams memory p;
+        p.market = mp();
+        p.depositCollateral = 1;
+        p.deadline = type(uint256).max;
+        vm.prank(user);
+        account().open(p);
+    }
+
+    function account() internal view returns (SkateAccount) {
+        return SkateAccount(acct);
+    }
+}

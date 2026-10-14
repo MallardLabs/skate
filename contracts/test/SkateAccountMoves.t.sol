@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+pragma solidity 0.8.28;
+
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {
+    IMorpho,
+    MarketParams,
+    Position,
+    Authorization,
+    Signature
+} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IMorpho.sol";
+import {IOracle} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IOracle.sol";
+import {MorphoBalancesLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/periphery/MorphoBalancesLib.sol";
+import {Call} from "../lib/bundler3/src/interfaces/IBundler3.sol";
+import {SkateAccount, Swap, SignedAuthorization, PreLiquidationParams} from "../src/SkateAccount.sol";
+import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
+import {SkateBundles} from "./SkateBundles.sol";
+import {IPreLiquidationFactory} from "./SkateLeverage.t.sol";
+import {SkateAccountBase, MockAggregator, MockThief, IPreLiquidate} from "./SkateAccountBase.sol";
+
+contract SkateAccountMovesTest is SkateAccountBase {
+    using MorphoBalancesLib for IMorpho;
+
+    /* MOVING IN */
+
+    bytes32 internal constant AUTHORIZATION_TYPEHASH = keccak256(
+        "Authorization(address authorizer,address authorized,bool isAuthorized,uint256 nonce,uint256 deadline)"
+    );
+
+    function _signed(uint256 pk, address authorizer, address authorized, bool on, uint256 nonce)
+        internal
+        view
+        returns (SignedAuthorization memory)
+    {
+        Authorization memory a = Authorization({
+            authorizer: authorizer,
+            authorized: authorized,
+            isAuthorized: on,
+            nonce: nonce,
+            deadline: block.timestamp + 1 hours
+        });
+        bytes32 digest = keccak256(
+            abi.encodePacked("\x19\x01", d.morpho.DOMAIN_SEPARATOR(), keccak256(abi.encode(AUTHORIZATION_TYPEHASH, a)))
+        );
+        (uint8 v, bytes32 r, bytes32 s_) = vm.sign(pk, digest);
+        return SignedAuthorization({authorization: a, signature: Signature({v: v, r: r, s: s_})});
+    }
+
+    /// @dev A wallet with a 3x NVDA position opened the old way: the wallet itself is the Morpho borrower.
+    function _legacyWallet() internal returns (address w, uint256 pk) {
+        (w, pk) = makeAddrAndKey("legacy");
+        vm.startPrank(w);
+        market(NVDA).token.faucet();
+        market(NVDA).token.approve(address(d.generalAdapter1), type(uint256).max);
+        d.morpho.setAuthorization(address(d.generalAdapter1), true);
+        vm.stopPrank();
+        (uint256 borrowAssets, SkateBundles.Bounds memory b) = openParams(NVDA, 10e18, 30_000);
+        Call[] memory bundle = SkateBundles.open(ctx(NVDA, w), 10e18, borrowAssets, b);
+        vm.prank(w);
+        d.bundler3.multicall(bundle);
+    }
+
+    function test_migrate_walletPositionInOneTransaction() public {
+        (address w, uint256 pk) = _legacyWallet();
+        Position memory before = pos(NVDA, w);
+        uint256 debt = d.morpho.expectedBorrowAssets(mp(), w);
+        address a = factory.accountOf(w);
+        uint256 nonce = d.morpho.nonce(w);
+
+        SignedAuthorization memory allow = _signed(pk, w, a, true, nonce);
+        SignedAuthorization memory revoke = _signed(pk, w, a, false, nonce + 1);
+        vm.prank(w);
+        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke)));
+
+        assertEq(pos(NVDA, w).collateral, 0, "wallet emptied");
+        assertEq(pos(NVDA, w).borrowShares, 0);
+        assertEq(pos(NVDA, a).collateral, before.collateral, "same collateral, no swap");
+        assertApproxEqAbs(d.morpho.expectedBorrowAssets(mp(), a), debt, 2, "same debt");
+        assertFalse(d.morpho.isAuthorized(w, a), "permission switched off in the same transaction");
+        assertEq(d.usdg.balanceOf(a), 0);
+        // The fee only counts interest from the move on.
+        vm.warp(block.timestamp + 30 days);
+        uint256 interest = d.morpho.expectedBorrowAssets(mp(), a) - debt;
+        vm.prank(w);
+        market(NVDA).token.approve(a, 1);
+        SkateAccount.OpenParams memory p;
+        p.market = mp();
+        p.depositCollateral = 1;
+        p.deadline = type(uint256).max;
+        vm.prank(w);
+        SkateAccount(a).open(p);
+        assertApproxEqAbs(d.usdg.balanceOf(treasury), interest / 10, 3);
+    }
+
+    function test_migrate_onlyFromTheOwnersOwnWallet() public {
+        (address w,) = _legacyWallet();
+        // The user can't pull someone else's position, even one that exists.
+        vm.prank(user);
+        vm.expectRevert();
+        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, _empty(), _empty())));
+    }
+
+    function test_migrate_needsTheWalletsPermission() public {
+        (address w,) = _legacyWallet();
+        vm.prank(w);
+        vm.expectRevert(bytes("unauthorized"));
+        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, _empty(), _empty())));
+    }
+
+    function _empty() internal pure returns (SignedAuthorization memory e) {}
+
+    function test_successor_takesOverInOneTransaction() public {
+        openFirst(10e18, 30_000);
+        Position memory before = pos(NVDA, acct);
+        uint256 debt = owed();
+
+        SkateAccountFactory next = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory);
+        next.setMarket(mp(), true, FEE_BPS);
+        address b = next.accountOf(user);
+        MarketParams[] memory markets = new MarketParams[](1);
+        markets[0] = mp();
+
+        vm.prank(user);
+        vm.expectRevert(SkateAccount.NotSuccessor.selector);
+        account().authorizeSuccessor(b, markets);
+
+        factory.setSuccessor(address(next));
+        vm.prank(user);
+        next.createAccount(user);
+        vm.prank(user);
+        account().authorizeSuccessor(b, markets);
+        vm.prank(user);
+        next.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), acct, _empty(), _empty())));
+
+        assertEq(pos(NVDA, acct).collateral, 0);
+        assertEq(pos(NVDA, b).collateral, before.collateral);
+        assertApproxEqAbs(d.morpho.expectedBorrowAssets(mp(), b), debt, 2);
+    }
+
+    /* GENTLE TRIMS */
+
+    function _listTrims(uint256 lif2) internal returns (address pl) {
+        PreLiquidationParams memory t = trimParams(mp());
+        t.preLIF2 = lif2;
+        pl = IPreLiquidationFactory(plFactory).createPreLiquidation(market(NVDA).id, t);
+        factory.setPreLiquidation(mp(), pl);
+    }
+
+    function test_trims_onByDefault_andTrimAGentleSlice() public {
+        address pl = _listTrims(1.02e18);
+        openFirst(10e18, 30_000);
+        assertEq(account().trimmer(market(NVDA).id), pl);
+        assertTrue(d.morpho.isAuthorized(acct, pl));
+
+        // NVDA slides from 180 to 159: LTV ~75.5%, past the 74% trim line but short of 77% liquidation.
+        market(NVDA).feed.setAnswer(159e8, block.timestamp);
+        Position memory before = pos(NVDA, acct);
+        address trimmer = makeAddr("trimmer");
+        deal(address(d.usdg), trimmer, 1_000_000e6);
+        vm.startPrank(trimmer);
+        d.usdg.approve(pl, type(uint256).max);
+        IPreLiquidate(pl).preLiquidate(acct, 0, uint256(before.borrowShares) / 20, ""); // 5% of the debt
+        vm.stopPrank();
+
+        Position memory after_ = pos(NVDA, acct);
+        assertLt(after_.borrowShares, before.borrowShares);
+        uint256 seized = before.collateral - after_.collateral;
+        // About 5% of ~3,600 USDG of debt plus a ~1.5% fee, at 159: ~1.15 NVDA. A liquidation would take 7.4% more.
+        assertApproxEqRel(seized, 1.15e18, 0.05e18);
+        assertGt(market(NVDA).token.balanceOf(trimmer), 0);
+    }
+
+    function test_trims_refuseAHarmfulTrimmer() public {
+        _listTrims(1.05e18); // a 5% fee: over the account's 3% cap
+        openFirst(10e18, 30_000);
+        assertEq(account().trimmer(market(NVDA).id), address(0));
+    }
+
+    function test_trims_ownerCanSwitchThemOff() public {
+        address pl = _listTrims(1.02e18);
+        openFirst(10e18, 30_000);
+        vm.prank(user);
+        account().setTrims(mp(), false);
+        assertFalse(d.morpho.isAuthorized(acct, pl));
+        assertEq(account().trimmer(market(NVDA).id), address(0));
+        // Staying off through later actions.
+        poke();
+        assertFalse(d.morpho.isAuthorized(acct, pl));
+    }
+}

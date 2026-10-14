@@ -4,7 +4,15 @@ pragma solidity 0.8.28;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
-import {IMorpho, MarketParams, Id, Market, Position} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IMorpho.sol";
+import {
+    IMorpho,
+    MarketParams,
+    Id,
+    Market,
+    Position,
+    Authorization,
+    Signature
+} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IMorpho.sol";
 import {IOracle} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IOracle.sol";
 import {MarketParamsLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/MarketParamsLib.sol";
 
@@ -17,6 +25,40 @@ interface ISkateAccountFactory {
     function feeRecipient() external view returns (address);
     function keeper() external view returns (address);
     function setHasOrders(bool hasOrders) external;
+    function preLiquidationOf(Id id) external view returns (address);
+    function PRE_LIQUIDATION_FACTORY() external view returns (address);
+    function isSuccessorAccount(address next, address owner) external view returns (bool);
+}
+
+/// @notice Morpho PreLiquidation's parameters (lib/pre-liquidation, audited): trims start at `preLltv` and repay up
+/// to preLCF1..preLCF2 of the debt per step, paying the trimmer preLIF1..preLIF2 of what it repays.
+struct PreLiquidationParams {
+    uint256 preLltv;
+    uint256 preLCF1;
+    uint256 preLCF2;
+    uint256 preLIF1;
+    uint256 preLIF2;
+    address preLiquidationOracle;
+}
+
+interface IPreLiquidationLike {
+    function ID() external view returns (Id);
+    function preLiquidationParams() external view returns (PreLiquidationParams memory);
+}
+
+interface IPreLiquidationFactoryLike {
+    function isPreLiquidation(address) external view returns (bool);
+}
+
+interface IOwned {
+    function owner() external view returns (address);
+}
+
+/// @notice A Morpho authorization signed by its authorizer (setAuthorizationWithSig). An empty one (authorizer zero)
+/// is skipped.
+struct SignedAuthorization {
+    Authorization authorization;
+    Signature signature;
 }
 
 /// @notice One swap through an allowlisted router. The route is built off-chain (Uniswap, an aggregator, an RFQ
@@ -50,6 +92,13 @@ struct Swap {
 ///     the rest of the deposit; the keeper fills the others, one per call, no sooner than `minInterval` apart and no
 ///     later than the deadline, each checked against the oracle with the order's own tolerance. The owner can cancel
 ///     at any time, and anyone can end an expired order; the unused deposit goes back to the owner.
+///   - Gentle trims: when a market has a Morpho PreLiquidation contract listed, the account lets it trim the position a
+///     little before Morpho's liquidation line, a slice at a time, for a small fee instead of the liquidation bonus.
+///     The account checks the contract itself (made by Morpho's PreLiquidation factory, for this market and oracle,
+///     starting at most 10 LTV points early, at most half the debt per step, at most a 3% fee) so a compromised
+///     admin can't list a harmful one. The owner can switch trims off per market.
+///   - Moving in: `migrate` moves a Morpho position from the owner's wallet (or from the owner's account on an older
+///     skate9 version) into this account in one transaction, with a flash loan and no swap.
 contract SkateAccount {
     using SafeERC20 for IERC20;
     using MarketParamsLib for MarketParams;
@@ -128,6 +177,14 @@ contract SkateAccount {
         uint40 deadline;
     }
 
+    /// @dev A position being moved in, handed to Morpho's flash loan and back.
+    struct Move {
+        MarketParams market;
+        address source;
+        uint256 shares;
+        uint256 collateral;
+    }
+
     /// @dev Context handed to Morpho and back to this account's callbacks.
     struct Callback {
         MarketParams market;
@@ -149,6 +206,11 @@ contract SkateAccount {
     /// @dev Fee is only collected by borrowing while the debt stays under this share of the position's max borrow, so
     /// collecting it can never be what pushes a position into liquidation.
     uint256 internal constant FEE_BORROW_HEADROOM_BPS = 9_500;
+    /// @dev Bounds on a PreLiquidation contract the account will authorize: trims start at most 10 LTV points before
+    /// liquidation, repay at most half the debt per step, and pay the trimmer at most 3%.
+    uint256 internal constant MAX_TRIM_EARLY = 0.1e18;
+    uint256 internal constant MAX_TRIM_CLOSE = 0.5e18;
+    uint256 internal constant MAX_TRIM_INCENTIVE = 1.03e18;
     /// @dev Canonical Permit2: never a valid router, since an approval to it would outlive the swap.
     address internal constant PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
 
@@ -174,6 +236,10 @@ contract SkateAccount {
     mapping(Id => ChunkOrder) internal _orders;
     /// @dev Markets with a live order.
     Id[] internal _orderIds;
+    /// @notice The PreLiquidation contract this account lets trim each market (zero when trims are off).
+    mapping(Id => address) public trimmer;
+    /// @notice Markets where the owner switched trims off.
+    mapping(Id => bool) public trimsOff;
 
     /* EVENTS */
 
@@ -193,6 +259,9 @@ contract SkateAccount {
     event ChunkFilled(Id indexed id, uint256 chunk, uint256 amountIn, uint256 collateralBought);
     /// @param chunksLeft 0 when every chunk filled; otherwise it was cancelled or expired.
     event OrderEnded(Id indexed id, uint256 chunksLeft, uint256 refunded);
+    event Migrated(Id indexed id, address indexed source, uint256 collateral, uint256 debt);
+    event TrimsSet(Id indexed id, address trimmer);
+    event SuccessorAuthorized(address indexed next);
 
     /* ERRORS */
 
@@ -212,6 +281,7 @@ contract SkateAccount {
     error NoOrder();
     error TooSoon();
     error NotExpired();
+    error NotSuccessor();
 
     constructor(IMorpho morpho, ISkateAccountFactory factory) {
         MORPHO = morpho;
@@ -384,6 +454,7 @@ contract SkateAccount {
         );
 
         _collectFeeByBorrowing(mp, id);
+        _syncTrims(mp, id);
         emit Opened(id, p.depositCollateral, p.depositLoan, p.borrowAssets, collateralBought);
         _refund(loan);
         _refund(collateral);
@@ -505,12 +576,98 @@ contract SkateAccount {
         _refund(loan);
     }
 
-    /// @notice Bring the fee up to date and collect it by borrowing, if the position has headroom. Anyone may call it
-    /// (the keeper does, for positions that sit untouched). It never takes the position past the headroom limit.
-    function chargeFee(MarketParams calldata mp) external lock {
+    /* MOVING IN */
+
+    /// @notice Move `source`'s whole position in market `mp` into this account, in one transaction and without a
+    /// swap: flash-borrow the debt, repay it for `source`, take its collateral, supply it here and borrow the debt
+    /// back. `source` is the owner's wallet, or the owner's account on an older skate9 version; it must have authorized
+    /// this account on Morpho, which `allow` can do by signature (and `revoke` undo in the same transaction).
+    /// skate9's fee only applies to interest from now on.
+    function migrate(
+        MarketParams calldata mp,
+        address source,
+        SignedAuthorization calldata allow,
+        SignedAuthorization calldata revoke
+    ) external onlyOwner lock {
+        if (source != owner && IOwned(source).owner() != owner) revert NotOwner();
+        if (allow.authorization.authorizer != address(0)) {
+            MORPHO.setAuthorizationWithSig(allow.authorization, allow.signature);
+        }
         Id id = mp.id();
         _accrueFee(mp, id);
-        _collectFeeByBorrowing(mp, id);
+
+        Position memory src = MORPHO.position(id, source);
+        if (src.collateral == 0 && src.borrowShares == 0) revert NothingToDo();
+        uint256 debt;
+        if (src.borrowShares == 0) {
+            MORPHO.withdrawCollateral(mp, src.collateral, source, address(this));
+            _supply(mp, src.collateral, "");
+        } else {
+            Market memory m = MORPHO.market(id);
+            debt = uint256(src.borrowShares) * (uint256(m.totalBorrowAssets) + VIRTUAL_ASSETS)
+                / (uint256(m.totalBorrowShares) + VIRTUAL_SHARES) + 1;
+            IERC20(mp.loanToken).forceApprove(address(MORPHO), type(uint256).max);
+            _setLock(AWAITING_CALLBACK);
+            MORPHO.flashLoan(
+                mp.loanToken,
+                debt,
+                abi.encode(Move({market: mp, source: source, shares: src.borrowShares, collateral: src.collateral}))
+            );
+            IERC20(mp.loanToken).forceApprove(address(MORPHO), 0);
+        }
+        if (revoke.authorization.authorizer != address(0)) {
+            MORPHO.setAuthorizationWithSig(revoke.authorization, revoke.signature);
+        }
+        _syncTrims(mp, id);
+        emit Migrated(id, source, src.collateral, debt);
+        _refund(IERC20(mp.loanToken));
+        _refund(IERC20(mp.collateralToken));
+    }
+
+    /// @notice Let the owner's account on the next skate9 version move this account's positions in (with its
+    /// `migrate`). The factory names the next version; the owner decides when. Fees owed are settled first where the
+    /// position has headroom, and live chunk orders end.
+    function authorizeSuccessor(address next, MarketParams[] calldata markets) external onlyOwner lock {
+        if (!FACTORY.isSuccessorAccount(next, owner)) revert NotSuccessor();
+        for (uint256 i; i < markets.length; ++i) {
+            Id id = markets[i].id();
+            _accrueFee(markets[i], id);
+            _collectFeeByBorrowing(markets[i], id);
+            if (_orders[id].chunksLeft != 0) _endOrder(id, _orders[id].chunksLeft);
+        }
+        MORPHO.setAuthorization(next, true);
+        emit SuccessorAuthorized(next);
+    }
+
+    /* GENTLE TRIMS */
+
+    /// @notice Switch gentle trims on or off for a market. They're on by default wherever skate9 lists them.
+    function setTrims(MarketParams calldata mp, bool on) external onlyOwner lock {
+        Id id = mp.id();
+        trimsOff[id] = !on;
+        _syncTrims(mp, id);
+    }
+
+    /// @dev Authorize the market's listed PreLiquidation contract (and revoke a previous one), unless the owner
+    /// switched trims off or the contract fails the account's own checks.
+    function _syncTrims(MarketParams memory mp, Id id) internal {
+        address want = trimsOff[id] ? address(0) : FACTORY.preLiquidationOf(id);
+        if (want != address(0) && !_safeTrimmer(want, mp, id)) want = address(0);
+        address current = trimmer[id];
+        if (want == current) return;
+        if (current != address(0)) MORPHO.setAuthorization(current, false);
+        if (want != address(0)) MORPHO.setAuthorization(want, true);
+        trimmer[id] = want;
+        emit TrimsSet(id, want);
+    }
+
+    function _safeTrimmer(address pl, MarketParams memory mp, Id id) internal view returns (bool) {
+        address plFactory = FACTORY.PRE_LIQUIDATION_FACTORY();
+        if (plFactory == address(0) || !IPreLiquidationFactoryLike(plFactory).isPreLiquidation(pl)) return false;
+        if (Id.unwrap(IPreLiquidationLike(pl).ID()) != Id.unwrap(id)) return false;
+        PreLiquidationParams memory p = IPreLiquidationLike(pl).preLiquidationParams();
+        return p.preLltv + MAX_TRIM_EARLY >= mp.lltv && p.preLCF2 <= MAX_TRIM_CLOSE && p.preLIF2 <= MAX_TRIM_INCENTIVE
+            && p.preLiquidationOracle == mp.oracle;
     }
 
     /// @notice Send this account's whole balance of `token` to the owner (anything sent here by mistake).
@@ -528,6 +685,19 @@ contract SkateAccount {
         if (c.borrowAssets > 0) MORPHO.borrow(c.market, c.borrowAssets, 0, address(this), address(this));
         _swap(c, c.market.loanToken, c.market.collateralToken, c.amountIn, false);
         IERC20(c.market.collateralToken).forceApprove(address(MORPHO), assets);
+    }
+
+    /// @dev Inside migrate: with the flash-borrowed debt, repay the source's position, take its collateral, supply it
+    /// here and borrow the same debt back for Morpho to pull when this returns.
+    function onMorphoFlashLoan(uint256 assets, bytes calldata data) external {
+        _enterCallback();
+        Move memory mv = abi.decode(data, (Move));
+        MORPHO.repay(mv.market, 0, mv.shares, mv.source, "");
+        MORPHO.withdrawCollateral(mv.market, mv.collateral, mv.source, address(this));
+        IERC20(mv.market.collateralToken).forceApprove(address(MORPHO), mv.collateral);
+        MORPHO.supplyCollateral(mv.market, mv.collateral, address(this), "");
+        IERC20(mv.market.collateralToken).forceApprove(address(MORPHO), 0);
+        MORPHO.borrow(mv.market, assets, 0, address(this), address(this));
     }
 
     /// @dev Inside reduce: Morpho has booked the repayment, so the withdrawal passes its health check. Withdraw, sell,

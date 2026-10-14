@@ -26,3 +26,8 @@ git -C universal-router/lib/v4-periphery submodule -q update --init lib/v4-core
 git -C universal-router/lib/v4-periphery/lib/v4-core submodule -q update --init lib/openzeppelin-contracts lib/solmate
 fetch v3-core             https://github.com/Uniswap/v3-core.git               e3589b192d0be27e100cd0daaf6c97204fdb1899
 fetch v2-core             https://github.com/Uniswap/v2-core.git               4dd59067c76dea4a0e8e4bfdda41877a6b16dedc
+# Morpho PreLiquidation (gentle trims). Audited by Spearbit and ABDK in Oct–Nov 2024; src/ has only been reformatted
+# since. Its morpho-blue submodule is pinned over SSH upstream, so point it at HTTPS first.
+fetch pre-liquidation     https://github.com/morpho-org/pre-liquidation.git     6f15d201b15f101f0956b8b7eab0d85defe18959
+git -C pre-liquidation config submodule.lib/morpho-blue.url https://github.com/morpho-org/morpho-blue.git
+git -C pre-liquidation submodule -q update --init lib/morpho-blue lib/solmate
