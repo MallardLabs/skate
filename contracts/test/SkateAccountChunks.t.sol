@@ -12,7 +12,7 @@ import {
 import {IOracle} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IOracle.sol";
 import {MorphoBalancesLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/periphery/MorphoBalancesLib.sol";
 import {Call} from "../lib/bundler3/src/interfaces/IBundler3.sol";
-import {SkateAccount, Swap, SignedAuthorization, PreLiquidationParams} from "../src/SkateAccount.sol";
+import {SkateAccount, Swap, SignedAuthorization, PreLiquidationParams, ChunkParams} from "../src/SkateAccount.sol";
 import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
 import {SkateBundles} from "./SkateBundles.sol";
 import {IPreLiquidationFactory} from "./SkateLeverage.t.sol";
@@ -25,10 +25,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
 
     address internal keeper = makeAddr("keeper");
 
-    function _chunkSetup()
-        internal
-        returns (SkateAccount.OpenParams memory first, SkateAccount.ChunkParams memory rest)
-    {
+    function _chunkSetup() internal returns (SkateAccount.OpenParams memory first, ChunkParams memory rest) {
         factory.setKeeper(keeper);
         uint256 equity = 40_000e6; // USDG, opened at 3x in 4 chunks
         deal(address(d.usdg), user, equity);
@@ -45,18 +42,19 @@ contract SkateAccountChunksTest is SkateAccountBase {
             deadline: block.timestamp + DEADLINE,
             swap: urSwap(address(d.usdg))
         });
-        rest = SkateAccount.ChunkParams({
+        rest = ChunkParams({
             depositLoan: equity - dep,
             borrowAssets: borrow * 3,
             chunks: 3,
             maxOracleDeviationBps: 100,
             minInterval: 60,
-            deadline: uint40(block.timestamp + 1 hours)
+            deadline: uint40(block.timestamp + 1 hours),
+            maxLtv: 0.72e18 // 3x is ~67%; NVDA liquidates at 77%
         });
     }
 
     function _fill() internal returns (uint256) {
-        SkateAccount.ChunkOrder memory o = account().orderOf(market(NVDA).id);
+        SkateAccount.ChunkOrder memory o = orderOf(market(NVDA).id);
         uint256 loanIn = o.chunksLeft == 1 ? o.loanLeft : o.loanLeft / o.chunksLeft;
         uint256 borrow = o.chunksLeft == 1 ? o.borrowLeft : o.borrowLeft / o.chunksLeft;
         uint256 minOut = quote(NVDA, address(d.usdg), loanIn + borrow) * 995 / 1000;
@@ -65,7 +63,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
     }
 
     function test_chunks_fillToTheSamePosition() public {
-        (SkateAccount.OpenParams memory first, SkateAccount.ChunkParams memory rest) = _chunkSetup();
+        (SkateAccount.OpenParams memory first, ChunkParams memory rest) = _chunkSetup();
         vm.prank(user);
         factory.createAndCall(abi.encodeCall(SkateAccount.openChunked, (first, rest)));
 
@@ -81,7 +79,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
             vm.warp(block.timestamp + 61);
             _fill();
         }
-        assertEq(account().orderOf(market(NVDA).id).chunksLeft, 0);
+        assertEq(orderOf(market(NVDA).id).chunksLeft, 0);
         assertEq(account().reserved(address(d.usdg)), 0);
         assertEq(d.usdg.balanceOf(acct), 0);
         assertEq(factory.accountsWithOrders().length, 0);
@@ -91,7 +89,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
     }
 
     function test_chunks_onlyTheKeeperFills_andNotTooSoon() public {
-        (SkateAccount.OpenParams memory first, SkateAccount.ChunkParams memory rest) = _chunkSetup();
+        (SkateAccount.OpenParams memory first, ChunkParams memory rest) = _chunkSetup();
         vm.prank(user);
         factory.createAndCall(abi.encodeCall(SkateAccount.openChunked, (first, rest)));
 
@@ -105,7 +103,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
     }
 
     function test_chunks_keeperRouteCheckedAgainstOracle() public {
-        (SkateAccount.OpenParams memory first, SkateAccount.ChunkParams memory rest) = _chunkSetup();
+        (SkateAccount.OpenParams memory first, ChunkParams memory rest) = _chunkSetup();
         vm.prank(user);
         factory.createAndCall(abi.encodeCall(SkateAccount.openChunked, (first, rest)));
         vm.warp(block.timestamp + 61);
@@ -118,7 +116,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
     }
 
     function test_chunks_cancelReturnsTheRest() public {
-        (SkateAccount.OpenParams memory first, SkateAccount.ChunkParams memory rest) = _chunkSetup();
+        (SkateAccount.OpenParams memory first, ChunkParams memory rest) = _chunkSetup();
         vm.prank(user);
         factory.createAndCall(abi.encodeCall(SkateAccount.openChunked, (first, rest)));
         vm.warp(block.timestamp + 61);
@@ -132,7 +130,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
     }
 
     function test_chunks_expireAfterDeadline() public {
-        (SkateAccount.OpenParams memory first, SkateAccount.ChunkParams memory rest) = _chunkSetup();
+        (SkateAccount.OpenParams memory first, ChunkParams memory rest) = _chunkSetup();
         vm.prank(user);
         factory.createAndCall(abi.encodeCall(SkateAccount.openChunked, (first, rest)));
         vm.expectRevert(SkateAccount.NotExpired.selector);
@@ -146,7 +144,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
     }
 
     function test_chunks_reservedDepositSurvivesOtherActions() public {
-        (SkateAccount.OpenParams memory first, SkateAccount.ChunkParams memory rest) = _chunkSetup();
+        (SkateAccount.OpenParams memory first, ChunkParams memory rest) = _chunkSetup();
         vm.prank(user);
         factory.createAndCall(abi.encodeCall(SkateAccount.openChunked, (first, rest)));
         vm.prank(user);
@@ -158,14 +156,14 @@ contract SkateAccountChunksTest is SkateAccountBase {
     }
 
     function test_chunks_closingEndsTheOrder() public {
-        (SkateAccount.OpenParams memory first, SkateAccount.ChunkParams memory rest) = _chunkSetup();
+        (SkateAccount.OpenParams memory first, ChunkParams memory rest) = _chunkSetup();
         vm.prank(user);
         factory.createAndCall(abi.encodeCall(SkateAccount.openChunked, (first, rest)));
         uint256 before = d.usdg.balanceOf(user);
         SkateAccount.ReduceParams memory p = closeArgs(true);
         vm.prank(user);
         account().reduce(p);
-        assertEq(account().orderOf(market(NVDA).id).chunksLeft, 0);
+        assertEq(orderOf(market(NVDA).id).chunksLeft, 0);
         assertGe(d.usdg.balanceOf(user) - before, 30_000e6, "reserve returned on close");
         assertEq(d.usdg.balanceOf(acct), 0);
     }

@@ -37,6 +37,7 @@ contract SkateMockFeed {
 
     function setOwner(address newOwner) external {
         if (msg.sender != owner) revert NotOwner();
+        if (newOwner == address(0)) revert NotOwner();
         owner = newOwner;
         emit OwnerSet(newOwner);
     }

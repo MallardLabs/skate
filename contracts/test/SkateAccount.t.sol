@@ -134,7 +134,7 @@ contract SkateAccountTest is SkateAccountBase {
             data: abi.encodeCall(MockThief.swap, (address(d.usdg), p.borrowAssets, attacker))
         });
         vm.prank(user);
-        vm.expectRevert(SkateAccount.RouterNotAllowed.selector);
+        vm.expectRevert(SkateAccountFactory.RouterNotAllowed.selector);
         factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
     }
 
@@ -166,7 +166,7 @@ contract SkateAccountTest is SkateAccountBase {
             )
         });
         vm.prank(user);
-        vm.expectRevert(SkateAccount.RouterNotAllowed.selector);
+        vm.expectRevert(SkateAccountFactory.RouterNotAllowed.selector);
         factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
     }
 
@@ -180,7 +180,7 @@ contract SkateAccountTest is SkateAccountBase {
             data: abi.encodeCall(IERC20.transfer, (attacker, 1))
         });
         vm.prank(user);
-        vm.expectRevert(SkateAccount.RouterNotAllowed.selector);
+        vm.expectRevert(SkateAccountFactory.RouterNotAllowed.selector);
         factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
     }
 

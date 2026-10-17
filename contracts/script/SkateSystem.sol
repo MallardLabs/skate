@@ -26,7 +26,7 @@ import {SkateMockFeed} from "../src/mocks/SkateMockFeed.sol";
 import {SkateMarketMaker, IMorphoOracle} from "../src/mocks/SkateMarketMaker.sol";
 
 // skate9 accounts: one per wallet, holding the Morpho position and collecting skate9's share of interest.
-import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
+import {SkateAccountFactory, IChainlinkOracleLike} from "../src/SkateAccountFactory.sol";
 import {PreLiquidationParams} from "../src/SkateAccount.sol";
 
 /// @dev Minimal view of Morpho's audited PreLiquidationFactory (its own interface pins solc 0.8.27).
@@ -70,6 +70,21 @@ abstract contract SkateSystem {
 
     /// @dev The market maker re-aligns a pool once it is more than 10 bps off the oracle.
     uint16 internal constant ALIGN_THRESHOLD_BPS = 10;
+
+    /// @dev Robinhood Chain mainnet. The mocks (public faucets, keeper-fed feeds, the minting market maker) must never
+    /// reach it.
+    uint256 internal constant MAINNET_CHAIN_ID = 4663;
+
+    /// @dev How long a successor factory waits before accounts can hand positions to it: a week on mainnet, an hour on
+    /// testnets.
+    function successorDelay() internal view returns (uint256) {
+        return block.chainid == MAINNET_CHAIN_ID ? 7 days : 1 hours;
+    }
+
+    /// @dev Reverts on mainnet: for every path that deploys mock tokens, feeds or the market maker.
+    function requireTestnet() internal view {
+        require(block.chainid != MAINNET_CHAIN_ID, "mocks are testnet only");
+    }
 
     struct CollateralConfig {
         string name;
@@ -116,6 +131,7 @@ abstract contract SkateSystem {
         SkateMockFeed usdgFeed;
         MarketDeployment[] markets;
         SkateAccountFactory accountFactory; // zero until DeployAccounts (or a fresh DeploySkate) has run
+        SkateAccountFactory previousAccountFactory; // the version accountFactory replaced (zero if none)
     }
 
     /// @notice skate9's share of interest per market (docs/fees.md): 10% on longs, 1% on Earn's yield loops.
@@ -139,23 +155,77 @@ abstract contract SkateSystem {
         });
     }
 
+    /// @notice Price guard ages (docs: Robinhood Chain's Chainlink feeds all have a 24h heartbeat). A stock feed
+    /// freezes while its market is closed, so it gets 100 hours: a day's heartbeat before the close plus the longest
+    /// scheduled closure (a long weekend, 72h) and a margin. Crypto, USDG and syrupUSDG's daily rate get 26 hours.
+    uint32 internal constant STOCK_PRICE_AGE = 100 hours;
+    uint32 internal constant DAILY_PRICE_AGE = 26 hours;
+    /// @notice How far above the oracle value a buy may fill before the price counts as behind the market: 3% for
+    /// stocks and crypto, 0.5% for syrupUSDG (its pools trade within ~0.1% of NAV).
+    uint16 internal constant PREMIUM_BPS = 300;
+    uint16 internal constant YIELD_PREMIUM_BPS = 50;
+    /// @notice Least USDG per chunk of a chunk order: a fill costs the keeper ~0.4M gas.
+    uint128 internal constant MIN_CHUNK_USDG = 100e6;
+
+    function isStock(string memory symbol) internal pure returns (bool) {
+        bytes32 s = keccak256(bytes(symbol));
+        return s != keccak256("cbBTC") && s != keccak256("WETH") && s != keccak256("syrupUSDG") && s != keccak256("LAB");
+    }
+
+    /// @notice The price guard for `m`: an age for each feed its oracle reads (the collateral's own feed, and USDG /
+    /// USD where the oracle divides by it).
+    function accountGuard(MarketDeployment memory m) internal view returns (SkateAccountFactory.Guard memory g) {
+        string memory symbol = m.token.symbol();
+        bool yield = keccak256(bytes(symbol)) == keccak256("syrupUSDG");
+        IChainlinkOracleLike o = IChainlinkOracleLike(m.oracle);
+        uint32 base = isStock(symbol) ? STOCK_PRICE_AGE : DAILY_PRICE_AGE;
+        if (o.BASE_FEED_1() != address(0)) g.maxAge[0] = base;
+        if (o.BASE_FEED_2() != address(0)) g.maxAge[1] = base;
+        if (o.QUOTE_FEED_1() != address(0)) g.maxAge[2] = DAILY_PRICE_AGE;
+        if (o.QUOTE_FEED_2() != address(0)) g.maxAge[3] = DAILY_PRICE_AGE;
+        g.maxPremiumBps = yield ? YIELD_PREMIUM_BPS : PREMIUM_BPS;
+        g.minChunk = MIN_CHUNK_USDG;
+    }
+
     /// @notice Deploys Morpho's PreLiquidationFactory and the account factory with `owner` as admin and `keeper` as
-    /// the chunk filler, lists every market in `d` at its fee with a PreLiquidation contract for gentle trims, and
-    /// allows UniversalRouter. Aggregator routers are added on mainnet, where they exist.
+    /// the chunk filler, lists every market in `d` at its fee and price guard with a PreLiquidation contract for gentle
+    /// trims, and allows UniversalRouter. Aggregator routers are added on mainnet, where they exist. On mainnet the
+    /// owner must be a contract (a timelock or multisig), never a single key.
     function deployAccountFactory(Deployment memory d, address owner, address feeRecipient, address keeper) internal {
-        address plFactory = VM.deployCode("PreLiquidationFactory.sol:PreLiquidationFactory", abi.encode(address(d.morpho)));
-        d.accountFactory = new SkateAccountFactory(d.morpho, owner, feeRecipient, plFactory);
+        address plFactory =
+            VM.deployCode("PreLiquidationFactory.sol:PreLiquidationFactory", abi.encode(address(d.morpho)));
+        deployAccountFactory(d, owner, feeRecipient, keeper, plFactory);
+    }
+
+    /// @notice As above, reusing an existing PreLiquidationFactory (zero: no trims).
+    function deployAccountFactory(
+        Deployment memory d,
+        address owner,
+        address feeRecipient,
+        address keeper,
+        address plFactory
+    ) internal {
+        d.accountFactory = new SkateAccountFactory(d.morpho, owner, feeRecipient, plFactory, successorDelay());
         d.accountFactory.setKeeper(keeper);
-        for (uint256 i; i < d.markets.length; ++i) listAccountMarket(d, d.markets[i]);
+        for (uint256 i; i < d.markets.length; ++i) {
+            listAccountMarket(d, d.markets[i]);
+        }
         d.accountFactory.setRouter(d.uniswap.universalRouter, true);
     }
 
-    /// @notice Lists `m` on the account factory at its fee, with a new PreLiquidation contract for gentle trims.
+    /// @notice Lists `m` on the account factory at its fee and price guard, with a PreLiquidation contract for gentle
+    /// trims (one per market and parameter set: an existing one is reused).
     function listAccountMarket(Deployment memory d, MarketDeployment memory m) internal {
         d.accountFactory.setMarket(m.params, true, accountFeeBps(m.token.symbol()));
+        d.accountFactory.setGuard(m.params, accountGuard(m));
         address plFactory = d.accountFactory.PRE_LIQUIDATION_FACTORY();
         if (plFactory == address(0)) return;
-        address pl = IPreLiquidationFactory(plFactory).createPreLiquidation(m.id, trimParams(m.params));
+        // PreLiquidation contracts are CREATE2-deployed per (market, params), so a second create reverts.
+        SkateAccountFactory prev = d.previousAccountFactory;
+        address pl = address(prev) != address(0) && prev.PRE_LIQUIDATION_FACTORY() == plFactory
+            ? prev.preLiquidationOf(m.id)
+            : address(0);
+        if (pl == address(0)) pl = IPreLiquidationFactory(plFactory).createPreLiquidation(m.id, trimParams(m.params));
         d.accountFactory.setPreLiquidation(m.params, pl);
     }
 
@@ -219,8 +289,9 @@ abstract contract SkateSystem {
     /// DeploySkate deploys them with the rest. Today that is syrupUSDG, Maple's yield-bearing USDG, looped against
     /// USDG like the mainnet syrupUSDG/USDG Morpho market (0x919a…61c7): same 91.5% LLTV and 6 decimals.
     /// Its oracle is mainnet's too: a "syrupUSDG / USDG Exchange Rate" feed (18 decimals, USDG per syrupUSDG) with
-    /// USDG = 1 and no quote feed, so syrupUSDG is priced at NAV, never at a DEX discount. The keeper copies Chainlink's
-    /// mainnet feed onto it; SYRUPUSDG_RATE sets the start value (default: the mainnet answer on 2026-10-12).
+    /// USDG = 1 and no quote feed, so syrupUSDG is priced at NAV, never at a DEX discount. The keeper copies
+    /// Chainlink's mainnet feed onto it; SYRUPUSDG_RATE sets the start value (default: the mainnet answer on
+    /// 2026-10-12).
     /// @dev The pool copies mainnet's deepest syrupUSDG/USDG pool (v4, 0.08%, tick spacing 5). That pool's concentrated
     /// liquidity moves the price ~0.06% per $100k; full-range liquidity needs ~350M USDG a side to match.
     function addedCollaterals() internal view returns (CollateralConfig[] memory cs) {
@@ -251,8 +322,12 @@ abstract contract SkateSystem {
         CollateralConfig[] memory launch = defaultCollaterals(btcUsd, nvdaUsd, mstrUsd);
         CollateralConfig[] memory added = addedCollaterals();
         cs = new CollateralConfig[](launch.length + added.length);
-        for (uint256 i; i < launch.length; ++i) cs[i] = launch[i];
-        for (uint256 i; i < added.length; ++i) cs[launch.length + i] = added[i];
+        for (uint256 i; i < launch.length; ++i) {
+            cs[i] = launch[i];
+        }
+        for (uint256 i; i < added.length; ++i) {
+            cs[launch.length + i] = added[i];
+        }
     }
 
     function _envPrice(string memory name, uint256 fallbackPrice) private view returns (int256) {
@@ -283,17 +358,16 @@ abstract contract SkateSystem {
     }
 
     /// @param owner Owner of Morpho, the mocks, and updater of the feeds. Must be the account executing the deploy.
-    function deploySkate(address owner, CollateralConfig[] memory collaterals)
-        internal
-        returns (Deployment memory d)
-    {
+    function deploySkate(address owner, CollateralConfig[] memory collaterals) internal returns (Deployment memory d) {
+        requireTestnet();
         d.morpho = IMorpho(VM.deployCode("Morpho.sol:Morpho", abi.encode(owner)));
         d.irm = VM.deployCode("AdaptiveCurveIrm.sol:AdaptiveCurveIrm", abi.encode(address(d.morpho)));
         d.wNative = new WETH();
         d.bundler3 = new Bundler3();
         d.generalAdapter1 = new GeneralAdapter1(address(d.bundler3), address(d.morpho), address(d.wNative));
-        d.oracleFactory =
-            IMorphoChainlinkOracleV2Factory(VM.deployCode("MorphoChainlinkOracleV2Factory.sol:MorphoChainlinkOracleV2Factory"));
+        d.oracleFactory = IMorphoChainlinkOracleV2Factory(
+            VM.deployCode("MorphoChainlinkOracleV2Factory.sol:MorphoChainlinkOracleV2Factory")
+        );
         d.uniswap = uniswapForChain(owner, address(d.wNative));
         d.marketMaker = new SkateMarketMaker(owner, d.uniswap.poolManager, ALIGN_THRESHOLD_BPS);
 
@@ -318,28 +392,25 @@ abstract contract SkateSystem {
         m.feed = new SkateMockFeed(c.feedDecimals, c.feedDescription, c.initialPrice, owner);
         m.token.setMinter(address(d.marketMaker), true);
 
-        m.oracle = d.oracleFactory.createMorphoChainlinkOracleV2(
-            address(0),
-            1,
-            address(m.feed),
-            address(0),
-            c.decimals,
-            address(0),
-            1,
-            c.feedInUsdg ? address(0) : address(d.usdgFeed),
-            address(0),
-            d.usdg.decimals(),
-            keccak256(bytes(c.symbol))
-        );
+        m.oracle = d.oracleFactory
+            .createMorphoChainlinkOracleV2(
+                address(0),
+                1,
+                address(m.feed),
+                address(0),
+                c.decimals,
+                address(0),
+                1,
+                c.feedInUsdg ? address(0) : address(d.usdgFeed),
+                address(0),
+                d.usdg.decimals(),
+                keccak256(bytes(c.symbol))
+            );
 
         if (!d.morpho.isLltvEnabled(c.lltv)) d.morpho.enableLltv(c.lltv);
 
         m.params = MarketParams({
-            loanToken: address(d.usdg),
-            collateralToken: address(m.token),
-            oracle: m.oracle,
-            irm: d.irm,
-            lltv: c.lltv
+            loanToken: address(d.usdg), collateralToken: address(m.token), oracle: m.oracle, irm: d.irm, lltv: c.lltv
         });
         m.id = m.params.id();
         d.morpho.createMarket(m.params);
@@ -360,6 +431,7 @@ abstract contract SkateSystem {
         internal
         returns (uint256 added)
     {
+        requireTestnet();
         bool[] memory isNew = new bool[](cs.length);
         for (uint256 i; i < cs.length; ++i) {
             isNew[i] = !hasMarket(d, cs[i].symbol);
@@ -368,7 +440,9 @@ abstract contract SkateSystem {
 
         MarketDeployment[] memory all = new MarketDeployment[](d.markets.length + added);
         uint256 n;
-        for (; n < d.markets.length; ++n) all[n] = d.markets[n];
+        for (; n < d.markets.length; ++n) {
+            all[n] = d.markets[n];
+        }
         for (uint256 i; i < cs.length; ++i) {
             if (!isNew[i]) continue;
             all[n] = _deployMarket(d, owner, cs[i]);
@@ -444,17 +518,18 @@ abstract contract SkateSystem {
         if (VM.keyExistsJson(json, ".accountFactory")) {
             d.accountFactory = SkateAccountFactory(VM.parseJsonAddress(json, ".accountFactory"));
         }
+        if (VM.keyExistsJson(json, ".previousAccountFactory")) {
+            d.previousAccountFactory = SkateAccountFactory(VM.parseJsonAddress(json, ".previousAccountFactory"));
+        }
     }
 
     /// @notice Every market in the file, in its key order.
-    function loadMarkets(string memory json, Deployment memory d)
-        internal
-        view
-        returns (MarketDeployment[] memory ms)
-    {
+    function loadMarkets(string memory json, Deployment memory d) internal view returns (MarketDeployment[] memory ms) {
         string[] memory symbols = VM.parseJsonKeys(json, ".markets");
         ms = new MarketDeployment[](symbols.length);
-        for (uint256 i; i < symbols.length; ++i) ms[i] = loadMarket(json, symbols[i], d);
+        for (uint256 i; i < symbols.length; ++i) {
+            ms[i] = loadMarket(json, symbols[i], d);
+        }
     }
 
     function loadMarket(string memory json, string memory symbol, Deployment memory d)
@@ -514,6 +589,10 @@ abstract contract SkateSystem {
         if (address(d.accountFactory) != address(0)) {
             VM.serializeAddress(root, "accountFactory", address(d.accountFactory));
             VM.serializeAddress(root, "accountImplementation", d.accountFactory.IMPLEMENTATION());
+        }
+        if (address(d.previousAccountFactory) != address(0)) {
+            VM.serializeAddress(root, "previousAccountFactory", address(d.previousAccountFactory));
+            VM.serializeAddress(root, "previousAccountImplementation", d.previousAccountFactory.IMPLEMENTATION());
         }
 
         string memory marketsJson;

@@ -29,6 +29,7 @@ import {SkateBundles} from "./SkateBundles.sol";
 import {SkateTestBase} from "./SkateLeverage.t.sol";
 import {SkateMockToken} from "../src/mocks/SkateMockToken.sol";
 import {SkateMockFeed} from "../src/mocks/SkateMockFeed.sol";
+import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
 
 /// @dev A malicious v4 hook: takes `skimBps` of every swap's output.
 contract SkimHook is BaseTestHooks {
@@ -59,8 +60,9 @@ contract SkimHook is BaseTestHooks {
 }
 
 /// @notice Sandwich and manipulation tests against the real Bundler3 + GeneralAdapter1 + UniversalRouter 2.1.1 + v4
-/// PoolManager path. The planner below mirrors the SDK (packages/sdk/src/plan.ts): every swap minimum is the plan's own minimum
-/// raised to the oracle limit (max deviation + slippage) on what the router sells, and minHopPriceX36 is that limit
+/// PoolManager path. The planner below mirrors the SDK (packages/sdk/src/plan.ts): every swap minimum is the plan's own
+/// minimum raised to the oracle limit (max deviation + slippage) on what the router sells, and minHopPriceX36 is that
+/// limit
 /// per unit.
 /// Claim proven here: whatever an attacker does to the pool before or around the user's bundle, it either reverts or
 /// fills at most `tolBps` below the Morpho oracle value of what it sells (default 180 bps), and an attacker can push
@@ -159,9 +161,8 @@ contract SkateMevTest is SkateTestBase {
         uint256 equity = 100e18;
         _openHonestly(NVDA, equity, 30_000);
         SwapPlan memory s = _planSell(NVDA, pos(NVDA, user).collateral, P);
-        Call[] memory bundle = SkateBundles.deleverage(
-            ctx(NVDA, user), pos(NVDA, user).borrowShares, type(uint256).max, s.b, false
-        );
+        Call[] memory bundle =
+            SkateBundles.deleverage(ctx(NVDA, user), pos(NVDA, user).borrowShares, type(uint256).max, s.b, false);
         _pnlTable("close 3x to USDG, ~300 NVDA", NVDA, bundle, s, false);
     }
 
@@ -171,7 +172,9 @@ contract SkateMevTest is SkateTestBase {
     /// worst case (poison + a sandwich on top) still stays inside the oracle limit.
     function test_poisonedQuote_refusedOrBounded() public {
         uint256 equity = 10e18;
-        console2.log("poison (USDG) | planning | quote vs oracle (bps) | user loss vs oracle (bps) | attacker PnL (USDG)");
+        console2.log(
+            "poison (USDG) | planning | quote vs oracle (bps) | user loss vs oracle (bps) | attacker PnL (USDG)"
+        );
         uint256[8] memory pushes = [uint256(0), 20_000e6, 50_000e6, 70_000e6, 75_000e6, 80_000e6, 150_000e6, 400_000e6];
         bool sawRefusal;
         for (uint256 k; k < pushes.length; ++k) {
@@ -187,9 +190,19 @@ contract SkateMevTest is SkateTestBase {
                 assertTrue(f.landed, "lands at the poisoned price");
                 uint256 lossBps = _lossBps(NVDA, s, f, true);
                 assertLe(lossBps, s.tolBps, "poisoning costs at most max deviation + slippage");
-                int256 pnl = bought > 0 ? int256(poolSwap(attacker, NVDA, address(market(NVDA).token), bought)) - int256(pushes[k]) : int256(0);
+                int256 pnl = bought > 0
+                    ? int256(poolSwap(attacker, NVDA, address(market(NVDA).token), bought)) - int256(pushes[k])
+                    : int256(0);
                 console2.log(
-                    string.concat(_usd(int256(pushes[k])), " | accepted | ", vm.toString(s.devBps), " | ", vm.toString(lossBps), " | ", _usd(pnl))
+                    string.concat(
+                        _usd(int256(pushes[k])),
+                        " | accepted | ",
+                        vm.toString(s.devBps),
+                        " | ",
+                        vm.toString(lossBps),
+                        " | ",
+                        _usd(pnl)
+                    )
                 );
             }
             vm.revertToState(snap);
@@ -403,16 +416,26 @@ contract SkateMevTest is SkateTestBase {
         d.marketMaker.align(market(i).poolIndex);
 
         s = _planDecrease(i, user, downBps, P);
-        _proveBound(i, SkateBundles.deleverage(ctx(i, user), s.repayShares, s.amountIn, s.b, false), s, false, "decrease");
+        _proveBound(
+            i, SkateBundles.deleverage(ctx(i, user), s.repayShares, s.amountIn, s.b, false), s, false, "decrease"
+        );
 
         s = _planSell(i, pos(i, user).collateral, P);
         _proveBound(
-            i, SkateBundles.deleverage(ctx(i, user), pos(i, user).borrowShares, type(uint256).max, s.b, false), s, false, "close to USDG"
+            i,
+            SkateBundles.deleverage(ctx(i, user), pos(i, user).borrowShares, type(uint256).max, s.b, false),
+            s,
+            false,
+            "close to USDG"
         );
 
         s = _planCloseToCollateral(i, user, P);
         _proveBound(
-            i, SkateBundles.deleverage(ctx(i, user), pos(i, user).borrowShares, s.amountIn, s.b, true), s, false, "close to collateral"
+            i,
+            SkateBundles.deleverage(ctx(i, user), pos(i, user).borrowShares, s.amountIn, s.b, true),
+            s,
+            false,
+            "close to collateral"
         );
     }
 
@@ -480,15 +503,26 @@ contract SkateMevTest is SkateTestBase {
         uint256 honestValue = buy ? value(i, honest.out) : honest.out;
 
         console2.log(label);
-        console2.log(string.concat("  swap ", _usd(int256(buy ? s.amountIn : value(i, s.amountIn))), " USDG, limit ", vm.toString(s.tolBps), " bps vs oracle"));
-        console2.log("  push (USDG) | lands | user loss vs oracle (bps) | user loss to sandwich (USDG) | attacker PnL (USDG)");
+        console2.log(
+            string.concat(
+                "  swap ",
+                _usd(int256(buy ? s.amountIn : value(i, s.amountIn))),
+                " USDG, limit ",
+                vm.toString(s.tolBps),
+                " bps vs oracle"
+            )
+        );
+        console2.log(
+            "  push (USDG) | lands | user loss vs oracle (bps) | user loss to sandwich (USDG) | attacker PnL (USDG)"
+        );
         uint16[9] memory pct = [uint16(0), 25, 50, 75, 90, 100, 101, 150, 300];
         int256 best = type(int256).min;
         for (uint256 k; k < pct.length; ++k) {
             uint256 push = edge * pct[k] / 100;
             (Fill memory f, int256 pnl) = _sandwich(i, bundle, buy, push);
             vm.revertToState(snap);
-            string memory row = string.concat("  ", _usd(int256(buy ? push : value(i, push))), " | ", f.landed ? "yes" : "no ");
+            string memory row =
+                string.concat("  ", _usd(int256(buy ? push : value(i, push))), " | ", f.landed ? "yes" : "no ");
             if (f.landed) {
                 uint256 lossBps = _lossBps(i, s, f, buy);
                 assertLe(lossBps, s.tolBps);
@@ -523,7 +557,10 @@ contract SkateMevTest is SkateTestBase {
 
     /// @dev Front-run: the attacker sells `push` of the user's input token. Then the user's bundle. Back-run: the
     /// attacker sells what it bought. PnL in USDG at the oracle price.
-    function _sandwich(uint256 i, Call[] memory bundle, bool buy, uint256 push) internal returns (Fill memory f, int256 pnl) {
+    function _sandwich(uint256 i, Call[] memory bundle, bool buy, uint256 push)
+        internal
+        returns (Fill memory f, int256 pnl)
+    {
         address collateral = address(market(i).token);
         address tokenIn = buy ? address(d.usdg) : collateral;
         address tokenOut = buy ? collateral : address(d.usdg);
@@ -561,7 +598,8 @@ contract SkateMevTest is SkateTestBase {
     }
 
     function _isLimitError(bytes4 err) internal pure returns (bool) {
-        return err == IV4Router.V4TooLittleReceived.selector || err == IV4Router.V4TooLittleReceivedPerHopSingle.selector;
+        return
+            err == IV4Router.V4TooLittleReceived.selector || err == IV4Router.V4TooLittleReceivedPerHopSingle.selector;
     }
 
     /* SDK PLANNER MIRROR (plan.ts) */
@@ -581,14 +619,65 @@ contract SkateMevTest is SkateTestBase {
         return Math.mulDiv(amountIn, _floorX36(price, buy, tolBps), 1e36, Math.Rounding.Ceil);
     }
 
+    /// @dev plan.ts increaseSwapValue: what an increase must buy to land on `leverageBps` after the pool fee.
+    function _increaseSwapValue(uint256 leverageBps, uint256 eq, uint256 v0, uint256 fee)
+        internal
+        pure
+        returns (uint256)
+    {
+        uint256 lev = leverageBps * eq / BPS;
+        if (lev <= v0) return 0;
+        return (lev - v0) * (BPS - fee) * BPS / ((BPS - fee) * BPS + leverageBps * fee);
+    }
+
+    /* SHARED VECTORS (packages/sdk/test/vectors.test.ts writes test/vectors/oracle-limits.json from the SDK itself) */
+
+    /// @dev The mirror above computes exactly what the SDK does, and the account's own on-chain floor (the factory's
+    /// swapBounds) never asks for more than the SDK's minimum, so the SDK's limit is the one that binds.
+    function test_sdkVectors_mirrorAndAccountAgreeWithSdk() public {
+        string memory json = vm.readFile("test/vectors/oracle-limits.json");
+        uint256[] memory price = vm.parseJsonUintArray(json, ".floor.price");
+        bool[] memory buy = vm.parseJsonBoolArray(json, ".floor.buy");
+        uint256[] memory tol = vm.parseJsonUintArray(json, ".floor.tolBps");
+        uint256[] memory amountIn = vm.parseJsonUintArray(json, ".floor.amountIn");
+        uint256[] memory floorX36 = vm.parseJsonUintArray(json, ".floor.floorX36");
+        uint256[] memory minOut = vm.parseJsonUintArray(json, ".floor.minOut");
+        assertGt(price.length, 0);
+
+        SkateAccountFactory f = new SkateAccountFactory(d.morpho, address(this), address(this), address(0), 0);
+        MarketParams memory mp;
+        mp.oracle = makeAddr("vector oracle");
+        vm.etch(mp.oracle, hex"00");
+        for (uint256 i; i < price.length; ++i) {
+            assertEq(_floorX36(price[i], buy[i], tol[i]), floorX36[i], "floor");
+            assertEq(_oracleMin(amountIn[i], price[i], buy[i], tol[i]), minOut[i], "min out");
+            if (tol[i] > (buy[i] ? f.MAX_BUY_TOLERANCE_BPS() : f.MAX_SELL_TOLERANCE_BPS())) continue;
+            vm.mockCall(mp.oracle, abi.encodeCall(IOracle.price, ()), abi.encode(price[i]));
+            (, uint256 minimum) = f.swapBounds(mp, amountIn[i], !buy[i], tol[i], 0);
+            assertLe(minimum, minOut[i], "account floor above the SDK's");
+            assertLe(minOut[i] - minimum, 2, "account floor looser than rounding");
+        }
+
+        uint256[] memory lev = vm.parseJsonUintArray(json, ".size.leverageBps");
+        uint256[] memory eq = vm.parseJsonUintArray(json, ".size.equity");
+        uint256[] memory v0 = vm.parseJsonUintArray(json, ".size.collateralValue");
+        uint256[] memory fee = vm.parseJsonUintArray(json, ".size.feeBps");
+        uint256[] memory value = vm.parseJsonUintArray(json, ".size.value");
+        assertGt(lev.length, 0);
+        for (uint256 i; i < lev.length; ++i) {
+            assertEq(_increaseSwapValue(lev[i], eq[i], v0[i], fee[i]), value[i], "increase sizing");
+        }
+    }
+
     /// @dev planIncrease from collateral equity on an empty position.
-    function _planOpen(uint256 i, uint256 equity, uint256 leverageBps, Prot memory p) internal returns (SwapPlan memory s) {
+    function _planOpen(uint256 i, uint256 equity, uint256 leverageBps, Prot memory p)
+        internal
+        returns (SwapPlan memory s)
+    {
         uint256 price = _price(i);
         uint256 fee = market(i).poolKey.fee / 100;
         uint256 eq = equity * price / 1e36;
-        uint256 num = leverageBps * eq / BPS - eq;
-        uint256 extraValue = num * (BPS - fee) * BPS / ((BPS - fee) * BPS + leverageBps * fee);
-        uint256 target = extraValue * 1e36 / price;
+        uint256 target = _increaseSwapValue(leverageBps, eq, eq, fee) * 1e36 / price;
         uint256 needed = quoteIn(i, address(d.usdg), target);
         uint256 fair = Math.mulDiv(target, price, 1e36, Math.Rounding.Ceil);
         s.devBps = needed > fair ? (needed - fair) * BPS / fair : 0;
@@ -623,7 +712,10 @@ contract SkateMevTest is SkateTestBase {
     }
 
     /// @dev planDecrease: sell enough to land on `leverageBps`, burning shares worth a little less than the minimum.
-    function _planDecrease(uint256 i, address who, uint256 leverageBps, Prot memory p) internal returns (SwapPlan memory s) {
+    function _planDecrease(uint256 i, address who, uint256 leverageBps, Prot memory p)
+        internal
+        returns (SwapPlan memory s)
+    {
         uint256 price = _price(i);
         MarketParams memory mp = market(i).params;
         uint256 v = pos(i, who).collateral * price / 1e36;
@@ -638,7 +730,8 @@ contract SkateMevTest is SkateTestBase {
     /// @dev planClose(receive: "collateral"): sell just enough to repay, the rest comes back as collateral.
     function _planCloseToCollateral(uint256 i, address who, Prot memory p) internal returns (SwapPlan memory s) {
         uint256 price = _price(i);
-        uint256 debt = Math.mulDiv(d.morpho.expectedBorrowAssets(market(i).params, who), BPS + 5, BPS, Math.Rounding.Ceil);
+        uint256 debt =
+            Math.mulDiv(d.morpho.expectedBorrowAssets(market(i).params, who), BPS + 5, BPS, Math.Rounding.Ceil);
         uint256 sellExact = quoteIn(i, address(market(i).token), debt);
         uint256 fair = Math.mulDiv(debt, 1e36, price, Math.Rounding.Ceil);
         s.devBps = sellExact > fair ? (sellExact - fair) * BPS / fair : 0;
@@ -686,9 +779,20 @@ contract SkateMevTest is SkateTestBase {
         SkateMockToken token = SkateMockToken(at);
         token.setMinter(address(d.marketMaker), true);
         SkateMockFeed feed = new SkateMockFeed(FEED_DECIMALS, symbol, usd8, address(this));
-        address oracle = d.oracleFactory.createMorphoChainlinkOracleV2(
-            address(0), 1, address(feed), address(0), decimals, address(0), 1, address(d.usdgFeed), address(0), 6, keccak256(bytes(symbol))
-        );
+        address oracle = d.oracleFactory
+            .createMorphoChainlinkOracleV2(
+                address(0),
+                1,
+                address(feed),
+                address(0),
+                decimals,
+                address(0),
+                1,
+                address(d.usdgFeed),
+                address(0),
+                6,
+                keccak256(bytes(symbol))
+            );
         MarketParams memory mp = MarketParams(address(d.usdg), at, oracle, d.irm, 0.86e18);
         d.morpho.createMarket(mp);
         d.usdg.mint(address(this), 5_000_000e6);
@@ -700,9 +804,12 @@ contract SkateMevTest is SkateTestBase {
         c.tickSpacing = 10;
         c.poolDepth = 10_000_000e6;
         (PoolKey memory key, uint256 idx) = deployPool(d.marketMaker, at, address(d.usdg), oracle, c);
-        d.markets.push(
-            MarketDeployment({token: token, feed: feed, oracle: oracle, params: mp, id: mp.id(), poolKey: key, poolIndex: idx})
-        );
+        d.markets
+            .push(
+                MarketDeployment({
+                    token: token, feed: feed, oracle: oracle, params: mp, id: mp.id(), poolKey: key, poolIndex: idx
+                })
+            );
         i = d.markets.length - 1;
         bool low = at < address(d.usdg);
         assertEq(Currency.unwrap(key.currency0) == at, low, "token order as intended");
@@ -720,7 +827,8 @@ contract SkateMevTest is SkateTestBase {
         d.uniswap.poolManager.initialize(key, sqrtP);
 
         uint256 coll = depth * 1e36 / _price(i);
-        (uint256 a0, uint256 a1) = Currency.unwrap(k.currency0) == address(market(i).token) ? (coll, depth) : (depth, coll);
+        (uint256 a0, uint256 a1) =
+            Currency.unwrap(k.currency0) == address(market(i).token) ? (coll, depth) : (depth, coll);
         int24 lower = TickMath.minUsableTick(spacing);
         int24 upper = TickMath.maxUsableTick(spacing);
         uint128 liquidity = LiquidityAmounts.getLiquidityForAmounts(
@@ -733,7 +841,9 @@ contract SkateMevTest is SkateTestBase {
         d.usdg.approve(address(lp), type(uint256).max);
         lp.modifyLiquidity(
             key,
-            ModifyLiquidityParams({tickLower: lower, tickUpper: upper, liquidityDelta: int256(uint256(liquidity)), salt: 0}),
+            ModifyLiquidityParams({
+                tickLower: lower, tickUpper: upper, liquidityDelta: int256(uint256(liquidity)), salt: 0
+            }),
             ""
         );
         d.markets[i].poolKey = key;

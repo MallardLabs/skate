@@ -114,27 +114,32 @@ contract SkateAccountMovesTest is SkateAccountBase {
         Position memory before = pos(NVDA, acct);
         uint256 debt = owed();
 
-        SkateAccountFactory next = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory);
+        SkateAccountFactory next = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0);
         next.setMarket(mp(), true, FEE_BPS);
+        next.setPredecessor(address(factory), true);
         address b = next.accountOf(user);
-        MarketParams[] memory markets = new MarketParams[](1);
-        markets[0] = mp();
 
         vm.prank(user);
         vm.expectRevert(SkateAccount.NotSuccessor.selector);
-        account().authorizeSuccessor(b, markets);
+        account().authorizeSuccessor(b);
 
         factory.setSuccessor(address(next));
         vm.prank(user);
         next.createAccount(user);
         vm.prank(user);
-        account().authorizeSuccessor(b, markets);
+        account().authorizeSuccessor(b);
         vm.prank(user);
         next.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), acct, _empty(), _empty())));
 
         assertEq(pos(NVDA, acct).collateral, 0);
         assertEq(pos(NVDA, b).collateral, before.collateral);
         assertApproxEqAbs(d.morpho.expectedBorrowAssets(mp(), b), debt, 2);
+
+        // The new account gives the permission back once it's done.
+        vm.prank(b);
+        account().revokeSuccessor();
+        assertFalse(d.morpho.isAuthorized(acct, b));
+        assertEq(account().successor(), address(0));
     }
 
     /* GENTLE TRIMS */

@@ -5,6 +5,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {
     IMorpho,
     MarketParams,
+    Id,
     Position,
     Authorization,
     Signature
@@ -70,7 +71,7 @@ abstract contract SkateAccountBase is SkateTestBase {
         vm.warp(1_790_000_000);
         _deploy();
         plFactory = deployCode("PreLiquidationFactory.sol:PreLiquidationFactory", abi.encode(address(d.morpho)));
-        factory = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory);
+        factory = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0);
         for (uint256 i; i < d.markets.length; ++i) {
             factory.setMarket(market(i).params, true, FEE_BPS);
         }
@@ -159,5 +160,13 @@ abstract contract SkateAccountBase is SkateTestBase {
 
     function account() internal view returns (SkateAccount) {
         return SkateAccount(acct);
+    }
+
+    /// @dev The account's live order on market `id` (empty when there is none).
+    function orderOf(Id id) internal view returns (SkateAccount.ChunkOrder memory o) {
+        (Id[] memory ids, SkateAccount.ChunkOrder[] memory orders) = account().liveOrders();
+        for (uint256 i; i < ids.length; ++i) {
+            if (Id.unwrap(ids[i]) == Id.unwrap(id)) return orders[i];
+        }
     }
 }

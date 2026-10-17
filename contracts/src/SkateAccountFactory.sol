@@ -5,26 +5,82 @@ import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 
-import {IMorpho, MarketParams, Id} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IMorpho.sol";
+import {IMorpho, MarketParams, Id, Market, Position} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IMorpho.sol";
+import {IOracle} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IOracle.sol";
 import {MarketParamsLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/MarketParamsLib.sol";
 
-import {SkateAccount, ISkateAccountFactory, IPreLiquidationFactoryLike, IPreLiquidationLike} from "./SkateAccount.sol";
+import {
+    SkateAccount,
+    ISkateAccountFactory,
+    ChunkParams,
+    PreLiquidationParams,
+    IPreLiquidationFactoryLike,
+    IPreLiquidationLike
+} from "./SkateAccount.sol";
+
+/// @notice The four Chainlink feeds a MorphoChainlinkOracleV2 multiplies together (zero when unused).
+interface IChainlinkOracleLike {
+    function BASE_FEED_1() external view returns (address);
+    function BASE_FEED_2() external view returns (address);
+    function QUOTE_FEED_1() external view returns (address);
+    function QUOTE_FEED_2() external view returns (address);
+}
+
+interface IFeedLike {
+    function latestRoundData() external view returns (uint80, int256, uint256, uint256, uint80);
+}
 
 /// @notice Deploys one SkateAccount per wallet (a minimal clone at a CREATE2 address salted by the wallet, so apps can
 /// compute it without a lookup) and holds the settings every account reads: listed markets, skate9's fee per market,
-/// the fee recipient and the router allowlist.
+/// each market's price guard, the fee recipient and the router allowlist.
 ///
-/// The owner (a timelock on mainnet) can list markets, set fees up to MAX_FEE_BPS, change the fee recipient and edit
-/// the router allowlist. It can't move funds, upgrade accounts, or stop an owner from repaying and withdrawing.
+/// The owner (a timelock on mainnet) can list markets, set fees up to MAX_FEE_BPS, set price guards, change the fee
+/// recipient and edit the router allowlist. It can't move funds, upgrade accounts, or stop an owner from repaying and
+/// withdrawing. The one setting that can reach a position is the successor factory: its accounts may take positions
+/// over once an account's owner allows it, so a new successor only counts SUCCESSOR_DELAY after it is named.
 contract SkateAccountFactory is ISkateAccountFactory {
     using MarketParamsLib for MarketParams;
     using EnumerableSet for EnumerableSet.AddressSet;
 
     /// @notice skate9's share of a position's interest can never exceed 25%.
     uint16 public constant MAX_FEE_BPS = 2_500;
+    /// @notice Bounds on a feed's max age: under an hour would stop opens between routine updates, and past 5 days a
+    /// dead feed would go unnoticed (stock feeds need 100 hours to cover a long weekend).
+    uint32 public constant MIN_PRICE_AGE = 1 hours;
+    uint32 public constant MAX_PRICE_AGE = 5 days;
+    /// @notice A buy may fill at most this far above the oracle value before the price is presumed stale.
+    uint16 public constant MAX_PREMIUM_BPS = 1_000;
+
+    /// @notice The most a swap may fill below the oracle value, whatever the caller asks: buying collateral (adding
+    /// risk), and selling it (an exit, so wide enough for a weekend price gap).
+    uint256 public constant MAX_BUY_TOLERANCE_BPS = 500;
+    uint256 public constant MAX_SELL_TOLERANCE_BPS = 2_000;
+    /// @notice Chunk order bounds: chunks in all, seconds between fills, and how long an order may live.
+    uint256 public constant MAX_CHUNKS = 120;
+    uint256 public constant MIN_CHUNK_INTERVAL = 30;
+    uint256 public constant MAX_ORDER_LIFETIME = 7 days;
+    /// @notice Accounts only borrow their fee while the debt stays under this share of the max borrow, so collecting it
+    /// never pushes a position into liquidation (or, see trimmerFor, into a trim).
+    uint256 public constant FEE_BORROW_HEADROOM_BPS = 9_500;
+    /// @notice Bounds on a PreLiquidation contract accounts will authorize: trims start at most 10 LTV points before
+    /// liquidation, repay at most half the debt per step, and pay the trimmer at most 3%.
+    uint256 public constant MAX_TRIM_EARLY = 0.1e18;
+    uint256 public constant MAX_TRIM_CLOSE = 0.5e18;
+    uint256 public constant MAX_TRIM_INCENTIVE = 1.03e18;
+
+    uint256 internal constant BPS = 10_000;
+    uint256 internal constant ORACLE_PRICE_SCALE = 1e36;
+    uint256 internal constant VIRTUAL_SHARES = 1e6;
+    uint256 internal constant VIRTUAL_ASSETS = 1;
+    /// @dev Canonical Permit2: never a valid router, since an approval to it would outlive the swap.
+    address internal constant PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
 
     IMorpho public immutable MORPHO;
     address public immutable IMPLEMENTATION;
+    /// @notice Morpho's PreLiquidation factory: the only source of trim contracts accounts accept (zero: no trims).
+    address public immutable PRE_LIQUIDATION_FACTORY;
+    /// @notice How long a newly named successor factory waits before its accounts can be authorized.
+    uint256 public immutable SUCCESSOR_DELAY;
 
     address public owner;
     address public pendingOwner;
@@ -35,7 +91,20 @@ contract SkateAccountFactory is ISkateAccountFactory {
         uint16 feeBps;
     }
 
+    /// @notice What an open or a chunk fill must clear on a market, checked by `checkOpen`.
+    struct Guard {
+        /// Max age in seconds of each of the market oracle's feeds, in the oracle's order (BASE_FEED_1, BASE_FEED_2,
+        /// QUOTE_FEED_1, QUOTE_FEED_2). Zero for a feed the oracle doesn't use; all zero: no age check.
+        uint32[4] maxAge;
+        /// How far above the oracle value a buy may fill, in bps (zero: no check). A pool far under a frozen price is
+        /// the market saying the oracle is behind.
+        uint16 maxPremiumBps;
+        /// Least loan token per chunk of a chunk order.
+        uint128 minChunk;
+    }
+
     mapping(Id => MarketConfig) public marketConfig;
+    mapping(Id => Guard) internal _guards;
     mapping(address => bool) public isRouter;
     mapping(address => bool) public isSpender;
     /// @notice The only address that may fill chunk orders (skate9's keeper).
@@ -43,20 +112,24 @@ contract SkateAccountFactory is ISkateAccountFactory {
     mapping(address => bool) public isAccount;
     EnumerableSet.AddressSet private _withOrders;
     EnumerableSet.AddressSet private _accounts;
-    /// @notice Morpho's PreLiquidation factory: the only source of trim contracts accounts accept (zero: no trims).
-    address public immutable PRE_LIQUIDATION_FACTORY;
     /// @notice Each market's PreLiquidation contract for gentle trims (zero: none).
     mapping(Id => address) public preLiquidationOf;
     /// @notice The next skate9 version's factory, whose accounts may take over positions when their owner allows it.
     address public successorFactory;
+    /// @notice When the current successor factory starts to count.
+    uint256 public successorFrom;
+    /// @notice Older skate9 factories whose accounts' positions may move into accounts made here.
+    mapping(address => bool) public isPredecessor;
 
     event AccountCreated(address indexed owner, address indexed account);
     event MarketSet(Id indexed id, bool listed, uint16 feeBps);
+    event GuardSet(Id indexed id, uint32[4] maxAge, uint16 maxPremiumBps, uint128 minChunk);
     event RouterSet(address indexed target, bool allowed);
     event SpenderSet(address indexed spender, bool allowed);
     event KeeperSet(address indexed keeper);
     event PreLiquidationSet(Id indexed id, address preLiquidation);
-    event SuccessorSet(address indexed factory);
+    event SuccessorSet(address indexed factory, uint256 from);
+    event PredecessorSet(address indexed factory, bool allowed);
     event FeeRecipientSet(address indexed recipient);
     event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
@@ -65,11 +138,26 @@ contract SkateAccountFactory is ISkateAccountFactory {
     error ZeroAddress();
     error FeeTooHigh();
     error NotPreLiquidation();
+    error BadGuard();
+    error MarketNotListed();
+    error StalePrice(address feed);
+    error PricePaused();
+    error RouterNotAllowed();
+    error BadDeviation();
+    error OracleUnavailable();
+    error BadOrder();
 
-    constructor(IMorpho morpho, address owner_, address feeRecipient_, address preLiquidationFactory) {
+    constructor(
+        IMorpho morpho,
+        address owner_,
+        address feeRecipient_,
+        address preLiquidationFactory,
+        uint256 successorDelay
+    ) {
         if (address(morpho) == address(0) || owner_ == address(0) || feeRecipient_ == address(0)) revert ZeroAddress();
         MORPHO = morpho;
         PRE_LIQUIDATION_FACTORY = preLiquidationFactory;
+        SUCCESSOR_DELAY = successorDelay;
         IMPLEMENTATION = address(new SkateAccount(morpho, this));
         owner = owner_;
         feeRecipient = feeRecipient_;
@@ -91,6 +179,7 @@ contract SkateAccountFactory is ISkateAccountFactory {
 
     /// @notice Deploy `user`'s account if it doesn't exist yet. Anyone may call it; the account is always `user`'s.
     function createAccount(address user) public returns (address account) {
+        if (user == address(0)) revert ZeroAddress();
         account = accountOf(user);
         if (account.code.length > 0) return account;
         Clones.cloneDeterministic(IMPLEMENTATION, _salt(user));
@@ -118,6 +207,151 @@ contract SkateAccountFactory is ISkateAccountFactory {
         return marketConfig[id].feeBps;
     }
 
+    function guardOf(Id id) external view returns (Guard memory) {
+        return _guards[id];
+    }
+
+    function minChunk(Id id) external view returns (uint256) {
+        return _guards[id].minChunk;
+    }
+
+    /// @notice Whether a position may grow on `mp` by buying with `amountIn` loan token right now (checkOpen), and
+    /// the least collateral the buy must return (swapBounds). Returns the market's max premium for the swap check.
+    function checkBuy(MarketParams calldata mp, uint256 amountIn, uint256 tolerance, uint256 minOut)
+        external
+        view
+        returns (uint16 maxPremiumBps, uint256 minimum)
+    {
+        maxPremiumBps = checkOpen(mp);
+        (, minimum) = swapBounds(mp, amountIn, false, tolerance, minOut);
+    }
+
+    /// @notice Whether a position may grow on `mp` right now: the market is listed, every oracle feed is within its
+    /// max age, and the collateral's issuer hasn't paused its price (Robinhood stock tokens during corporate actions).
+    /// Reverts if not; returns the market's max premium for the swap check. Exits never call it.
+    function checkOpen(MarketParams calldata mp) public view returns (uint16 maxPremiumBps) {
+        Id id = mp.id();
+        if (!marketConfig[id].listed) revert MarketNotListed();
+        Guard storage g = _guards[id];
+        for (uint256 i; i < 4; ++i) {
+            uint256 maxAge = g.maxAge[i];
+            if (maxAge == 0) continue;
+            address feed = _feed(mp.oracle, i);
+            (, int256 answer,, uint256 updatedAt,) = IFeedLike(feed).latestRoundData();
+            if (answer <= 0 || updatedAt > block.timestamp || block.timestamp - updatedAt > maxAge) {
+                revert StalePrice(feed);
+            }
+        }
+        (bool ok, bytes memory paused) = mp.collateralToken.staticcall(abi.encodeWithSignature("oraclePaused()"));
+        if (ok && paused.length == 32 && abi.decode(paused, (bool))) revert PricePaused();
+        maxPremiumBps = g.maxPremiumBps;
+    }
+
+    /* CHECKS FOR ACCOUNTS (fixed code: an admin can change the settings they read, never the checks themselves) */
+
+    /// @notice Reverts unless a route calls an allowlisted router and, unless prefunded, approves an allowlisted
+    /// spender, neither of which is the calling account, Morpho, this factory, Permit2 or either token.
+    function checkRoute(address target, address spender, bool prefund, address tokenIn, address tokenOut)
+        external
+        view
+    {
+        if (!isRouter[target] || _dangerous(target, tokenIn, tokenOut)) revert RouterNotAllowed();
+        if (!prefund && (!isSpender[spender] || _dangerous(spender, tokenIn, tokenOut))) revert RouterNotAllowed();
+    }
+
+    /// @notice What a swap of `amountIn` on `mp` must return: `minOut`, raised to the oracle value less `tolerance`
+    /// bps (at most MAX_BUY_TOLERANCE_BPS on a buy, MAX_SELL_TOLERANCE_BPS on a sale). `fair` is that oracle value.
+    /// A buy needs the oracle; a sale that it can't price gets `fair` zero and just `minOut` (exits never depend on
+    /// the oracle).
+    function swapBounds(MarketParams calldata mp, uint256 amountIn, bool selling, uint256 tolerance, uint256 minOut)
+        public
+        view
+        returns (uint256 fair, uint256 minimum)
+    {
+        if (tolerance > (selling ? MAX_SELL_TOLERANCE_BPS : MAX_BUY_TOLERANCE_BPS)) revert BadDeviation();
+        try IOracle(mp.oracle).price() returns (uint256 price) {
+            fair = selling ? amountIn * price / ORACLE_PRICE_SCALE : amountIn * ORACLE_PRICE_SCALE / price;
+        } catch {
+            if (!selling) revert OracleUnavailable();
+        }
+        minimum = fair * (BPS - tolerance) / BPS;
+        if (minOut > minimum) minimum = minOut;
+    }
+
+    /// @notice Reverts unless a chunk order is bounded: fewer than MAX_CHUNKS later chunks, each non-zero and at least
+    /// the market's minimum (so dust orders can't make the keeper pay for fills), fills at least MIN_CHUNK_INTERVAL
+    /// apart, a deadline within MAX_ORDER_LIFETIME, a buy tolerance, and an LTV ceiling under liquidation.
+    function checkOrder(MarketParams calldata mp, ChunkParams calldata rest) external view {
+        uint256 n = rest.chunks;
+        if (
+            n == 0 || n >= MAX_CHUNKS || rest.minInterval < MIN_CHUNK_INTERVAL || rest.deadline <= block.timestamp
+                || rest.deadline > block.timestamp + MAX_ORDER_LIFETIME
+                || rest.maxOracleDeviationBps > MAX_BUY_TOLERANCE_BPS || rest.depositLoan > type(uint128).max
+                || rest.borrowAssets > type(uint128).max || (rest.depositLoan < n && rest.borrowAssets < n)
+                || (rest.depositLoan + rest.borrowAssets) / n < _guards[mp.id()].minChunk || rest.maxLtv == 0
+                || rest.maxLtv >= mp.lltv
+        ) revert BadOrder();
+    }
+
+    /// @notice The PreLiquidation contract accounts on `mp` should let trim: the listed one, if Morpho's
+    /// PreLiquidation factory made it for this market and oracle and it trims gently (starting at most MAX_TRIM_EARLY
+    /// before liquidation and no earlier than the fee's headroom, repaying at most MAX_TRIM_CLOSE of the debt per
+    /// step, paying at most MAX_TRIM_INCENTIVE). Zero otherwise, so a compromised admin can't list a harmful one.
+    function trimmerFor(MarketParams calldata mp) external view returns (address) {
+        Id id = mp.id();
+        address pl = preLiquidationOf[id];
+        if (
+            pl == address(0) || PRE_LIQUIDATION_FACTORY == address(0)
+                || !IPreLiquidationFactoryLike(PRE_LIQUIDATION_FACTORY).isPreLiquidation(pl)
+                || Id.unwrap(IPreLiquidationLike(pl).ID()) != Id.unwrap(id)
+        ) return address(0);
+        PreLiquidationParams memory p = IPreLiquidationLike(pl).preLiquidationParams();
+        bool gentle = p.preLltv + MAX_TRIM_EARLY >= mp.lltv && p.preLltv * BPS >= mp.lltv * FEE_BORROW_HEADROOM_BPS
+            && p.preLCF2 <= MAX_TRIM_CLOSE && p.preLIF2 <= MAX_TRIM_INCENTIVE && p.preLiquidationOracle == mp.oracle;
+        return gentle ? pl : address(0);
+    }
+
+    /// @notice `account`'s debt on `mp`, rounded up as Morpho rounds it, and its collateral's oracle value in loan
+    /// token (zero when the oracle can't price it).
+    function health(MarketParams calldata mp, address account) external view returns (uint256 debt, uint256 value) {
+        Id id = mp.id();
+        Position memory pos = MORPHO.position(id, account);
+        if (pos.borrowShares > 0) {
+            Market memory m = MORPHO.market(id);
+            debt = uint256(pos.borrowShares) * (uint256(m.totalBorrowAssets) + VIRTUAL_ASSETS)
+                / (uint256(m.totalBorrowShares) + VIRTUAL_SHARES) + 1;
+        }
+        try IOracle(mp.oracle).price() returns (uint256 price) {
+            value = uint256(pos.collateral) * price / ORACLE_PRICE_SCALE;
+        } catch {}
+    }
+
+    /// @notice Assets per borrow share on market `id`, scaled 1e36: what one share of debt is worth now (Morpho's
+    /// virtual shares and assets included). Only ever rises with interest; accounts charge their fee against it.
+    function borrowSharePrice(Id id) external view returns (uint256) {
+        Market memory m = MORPHO.market(id);
+        return (uint256(m.totalBorrowAssets) + VIRTUAL_ASSETS) * ORACLE_PRICE_SCALE
+            / (uint256(m.totalBorrowShares) + VIRTUAL_SHARES);
+    }
+
+    /// @notice Whether `next` is `owner_`'s account on the next skate9 version, named at least SUCCESSOR_DELAY ago.
+    function isSuccessorAccount(address next, address owner_) external view returns (bool) {
+        address f = successorFactory;
+        return f != address(0) && block.timestamp >= successorFrom && SkateAccountFactory(f).isAccount(next)
+            && SkateAccount(next).owner() == owner_;
+    }
+
+    /// @notice Whether `source` is `owner_`'s account on an older skate9 version.
+    function isPredecessorAccount(address source, address owner_) external view returns (bool) {
+        if (source.code.length == 0) return false;
+        try SkateAccount(source).FACTORY() returns (ISkateAccountFactory f) {
+            return isPredecessor[address(f)] && SkateAccountFactory(address(f)).isAccount(source)
+                && SkateAccount(source).owner() == owner_;
+        } catch {
+            return false;
+        }
+    }
+
     /* CHUNK ORDERS */
 
     /// @notice Accounts report when they gain their first live order or lose their last, so the keeper can list them.
@@ -127,20 +361,55 @@ contract SkateAccountFactory is ISkateAccountFactory {
         else _withOrders.remove(msg.sender);
     }
 
-    /// @notice Every account (the keeper scans them for trims).
-    function allAccounts() external view returns (address[] memory) {
-        return _accounts.values();
-    }
-
-    /// @notice Whether `next` is `owner_`'s account on the next skate9 version.
-    function isSuccessorAccount(address next, address owner_) external view returns (bool) {
-        address f = successorFactory;
-        return f != address(0) && SkateAccountFactory(f).isAccount(next) && SkateAccount(next).owner() == owner_;
-    }
-
     /// @notice Accounts with at least one live chunk order.
     function accountsWithOrders() external view returns (address[] memory) {
         return _withOrders.values();
+    }
+
+    /// @notice How many accounts exist (the keeper pages through them for trims).
+    function accountCount() external view returns (uint256) {
+        return _accounts.length();
+    }
+
+    /// @notice Up to `count` accounts from index `start`, in creation order.
+    function accountsPage(uint256 start, uint256 count) external view returns (address[] memory page) {
+        uint256 n = _accounts.length();
+        if (start >= n) return page;
+        if (count > n - start) count = n - start;
+        page = new address[](count);
+        for (uint256 i; i < count; ++i) {
+            page[i] = _accounts.at(start + i);
+        }
+    }
+
+    /* ADMIN */
+
+    /// @notice List or delist a market and set skate9's share of its interest. Delisting stops new opens and chunk
+    /// fills; existing positions can still be reduced, repaid and withdrawn. A fee change applies from each account's
+    /// next action on: interest before it is charged at the old rate.
+    function setMarket(MarketParams calldata mp, bool listed, uint16 fee) external onlyOwner {
+        if (fee > MAX_FEE_BPS) revert FeeTooHigh();
+        Id id = mp.id();
+        marketConfig[id] = MarketConfig({listed: listed, feeBps: fee});
+        emit MarketSet(id, listed, fee);
+    }
+
+    /// @notice Set a market's price guard. Every feed its oracle uses needs a max age within [MIN_PRICE_AGE,
+    /// MAX_PRICE_AGE], and unused feeds none; or all zero to switch the age check off (oracles that aren't
+    /// MorphoChainlinkOracleV2).
+    function setGuard(MarketParams calldata mp, Guard calldata g) external onlyOwner {
+        if (g.maxPremiumBps > MAX_PREMIUM_BPS) revert BadGuard();
+        bool any = (g.maxAge[0] | g.maxAge[1] | g.maxAge[2] | g.maxAge[3]) != 0;
+        if (any) {
+            for (uint256 i; i < 4; ++i) {
+                bool used = _feed(mp.oracle, i) != address(0);
+                uint32 a = g.maxAge[i];
+                if (used ? a < MIN_PRICE_AGE || a > MAX_PRICE_AGE : a != 0) revert BadGuard();
+            }
+        }
+        Id id = mp.id();
+        _guards[id] = g;
+        emit GuardSet(id, g.maxAge, g.maxPremiumBps, g.minChunk);
     }
 
     /// @notice List a market's PreLiquidation contract for gentle trims (zero to stop new authorizations). Accounts
@@ -158,26 +427,25 @@ contract SkateAccountFactory is ISkateAccountFactory {
         emit PreLiquidationSet(id, preLiquidation);
     }
 
-    /// @notice Name the next skate9 version's factory (zero: none).
+    /// @notice Name the next skate9 version's factory (zero: none). It counts SUCCESSOR_DELAY from now, so owners see
+    /// it coming before any account can hand a position to it.
     function setSuccessor(address factory) external onlyOwner {
         successorFactory = factory;
-        emit SuccessorSet(factory);
+        successorFrom = block.timestamp + SUCCESSOR_DELAY;
+        emit SuccessorSet(factory, successorFrom);
     }
 
+    /// @notice Allow or disallow moving positions in from an older skate9 factory's accounts.
+    function setPredecessor(address factory, bool allowed) external onlyOwner {
+        if (factory == address(0)) revert ZeroAddress();
+        isPredecessor[factory] = allowed;
+        emit PredecessorSet(factory, allowed);
+    }
+
+    /// @notice Zero stops chunk fills everywhere; owners can still cancel, and expired orders still end.
     function setKeeper(address keeper_) external onlyOwner {
         keeper = keeper_;
         emit KeeperSet(keeper_);
-    }
-
-    /* ADMIN */
-
-    /// @notice List or delist a market and set skate9's share of its interest. Delisting only stops new opens;
-    /// existing positions can still be reduced, repaid and withdrawn.
-    function setMarket(MarketParams calldata mp, bool listed, uint16 fee) external onlyOwner {
-        if (fee > MAX_FEE_BPS) revert FeeTooHigh();
-        Id id = mp.id();
-        marketConfig[id] = MarketConfig({listed: listed, feeBps: fee});
-        emit MarketSet(id, listed, fee);
     }
 
     /// @notice Allow or disallow a router (UniversalRouter, an aggregator's router, an RFQ settlement contract). Never
@@ -212,6 +480,24 @@ contract SkateAccountFactory is ISkateAccountFactory {
         emit OwnershipTransferred(owner, msg.sender);
         owner = msg.sender;
         pendingOwner = address(0);
+    }
+
+    /* INTERNALS */
+
+    /// @dev Addresses a route may never call or have approved (the caller is the account).
+    function _dangerous(address a, address tokenIn, address tokenOut) internal view returns (bool) {
+        return
+            a == msg.sender || a == address(MORPHO) || a == address(this) || a == PERMIT2 || a == tokenIn
+                || a == tokenOut;
+    }
+
+    /// @dev The oracle's i-th feed, in MorphoChainlinkOracleV2's order.
+    function _feed(address oracle, uint256 i) internal view returns (address) {
+        IChainlinkOracleLike o = IChainlinkOracleLike(oracle);
+        if (i == 0) return o.BASE_FEED_1();
+        if (i == 1) return o.BASE_FEED_2();
+        if (i == 2) return o.QUOTE_FEED_1();
+        return o.QUOTE_FEED_2();
     }
 
     function _salt(address user) private pure returns (bytes32) {

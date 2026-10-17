@@ -8,26 +8,54 @@ import {
     IMorpho,
     MarketParams,
     Id,
-    Market,
     Position,
     Authorization,
     Signature
 } from "../lib/bundler3/lib/morpho-blue/src/interfaces/IMorpho.sol";
-import {IOracle} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IOracle.sol";
 import {MarketParamsLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/MarketParamsLib.sol";
 
-/// @notice What an account needs from its factory: who it may swap through, which markets it may open, and the fee.
+/// @notice The chunks of a chunk order after the first: what the owner signs once, and the keeper fills within.
+struct ChunkParams {
+    /// Loan token pulled from the owner now and reserved for the later chunks.
+    uint256 depositLoan;
+    /// Loan token the later chunks borrow, in total.
+    uint256 borrowAssets;
+    /// How many chunks after the first.
+    uint16 chunks;
+    /// Oracle tolerance for the keeper's fills, in bps. Usually tighter than the owner's own.
+    uint16 maxOracleDeviationBps;
+    /// Least seconds between fills.
+    uint32 minInterval;
+    /// Unix seconds after which the order can only be ended.
+    uint40 deadline;
+    /// Highest LTV (WAD) a fill may leave the position at, below the market's LLTV: the owner's ceiling should the
+    /// price fall while the order fills.
+    uint64 maxLtv;
+}
+
+/// @notice What an account needs from its factory: its settings (routers, listed markets, the fee, the keeper, trims,
+/// versions) and the checks that read them. The factory's code is as fixed as the account's; only its settings change.
 interface ISkateAccountFactory {
-    function isRouter(address target) external view returns (bool);
-    function isSpender(address spender) external view returns (bool);
     function isListed(Id id) external view returns (bool);
     function feeBps(Id id) external view returns (uint16);
     function feeRecipient() external view returns (address);
     function keeper() external view returns (address);
     function setHasOrders(bool hasOrders) external;
-    function preLiquidationOf(Id id) external view returns (address);
-    function PRE_LIQUIDATION_FACTORY() external view returns (address);
     function isSuccessorAccount(address next, address owner) external view returns (bool);
+    function isPredecessorAccount(address source, address owner) external view returns (bool);
+    function checkBuy(MarketParams calldata mp, uint256 amountIn, uint256 tolerance, uint256 minOut)
+        external
+        view
+        returns (uint16 maxPremiumBps, uint256 minimum);
+    function checkRoute(address target, address spender, bool prefund, address tokenIn, address tokenOut) external view;
+    function swapBounds(MarketParams calldata mp, uint256 amountIn, bool selling, uint256 tolerance, uint256 minOut)
+        external
+        view
+        returns (uint256 fair, uint256 minimum);
+    function checkOrder(MarketParams calldata mp, ChunkParams calldata rest) external view;
+    function trimmerFor(MarketParams calldata mp) external view returns (address);
+    function health(MarketParams calldata mp, address account) external view returns (uint256 debt, uint256 value);
+    function borrowSharePrice(Id id) external view returns (uint256);
 }
 
 /// @notice Morpho PreLiquidation's parameters (lib/pre-liquidation, audited): trims start at `preLltv` and repay up
@@ -48,10 +76,6 @@ interface IPreLiquidationLike {
 
 interface IPreLiquidationFactoryLike {
     function isPreLiquidation(address) external view returns (bool);
-}
-
-interface IOwned {
-    function owner() external view returns (address);
 }
 
 /// @notice A Morpho authorization signed by its authorizer (setAuthorizationWithSig). An empty one (authorizer zero)
@@ -81,24 +105,32 @@ struct Swap {
 ///
 /// What it guarantees:
 ///   - Only the owner (directly, or through the factory's createAndCall) can open, reduce, repay or withdraw.
-///   - Every swap is checked on-chain: at least `minOut`, and at least the oracle value less the caller's tolerance.
-///     A route that pays too little, pays someone else, or isn't on the factory's allowlist reverts the whole action.
-///   - skate9 takes `feeBps` of the interest the position pays. It accrues against Morpho's borrow share price, and is
-///     collected by borrowing it (when the position has headroom) or from USDG proceeds. It never blocks an exit: a
-///     full close pays what it can from proceeds and waives the rest.
-///   - The account holds nothing between actions except the deposit reserved for a live chunk order. Leftovers go
-///     back to the owner at the end of each action.
+///   - Every swap is checked on-chain: at least `minOut`, and at least the oracle value less the caller's tolerance,
+///     which can't exceed 5% on a buy or 20% on a sale. A buy that fills far above the oracle value (a price that's
+///     behind the market) is refused too. A route that pays too little, pays someone else, touches this account's own
+///     Morpho position, or isn't on the factory's allowlist reverts the whole action.
+///   - A position only grows (an open with a swap, a chunk fill) on a listed market whose oracle feeds are fresh.
+///     Exits never need a fresh price, and a full close from the wallet needs no price at all.
+///   - skate9 takes `feeBps` of the interest the position pays, at the rate in force while it accrued. It accrues
+///     against Morpho's borrow share price, and is collected by borrowing it (when the position has headroom), from
+///     USDG proceeds, or, once no debt is left to borrow against, in collateral at the oracle price. Debt repaid
+///     straight on Morpho, outside the account, owes the fee until the account's next action. A fee that can't be
+///     delivered stays pending rather than blocking an action, and is waived if it can't be taken at a close.
+///   - The account holds nothing between actions except the deposit reserved for a live chunk order, which no other
+///     action can spend. Leftovers go back to the owner at the end of each action.
 ///   - Chunk orders: a large open can be split into chunks. The owner's transaction fills the first chunk and reserves
 ///     the rest of the deposit; the keeper fills the others, one per call, no sooner than `minInterval` apart and no
-///     later than the deadline, each checked against the oracle with the order's own tolerance. The owner can cancel
-///     at any time, and anyone can end an expired order; the unused deposit goes back to the owner.
+///     later than the deadline, each checked against the oracle with the order's own tolerance and leaving the
+///     position under the order's `maxLtv`. Orders are bounded (the factory's checkOrder). An order ends when the
+///     owner cancels, the position closes or disappears, or the market is delisted; anyone can end an expired one.
+///     The unused deposit goes back to the owner.
 ///   - Gentle trims: when a market has a Morpho PreLiquidation contract listed, the account lets it trim the position a
-///     little before Morpho's liquidation line, a slice at a time, for a small fee instead of the liquidation bonus.
-///     The account checks the contract itself (made by Morpho's PreLiquidation factory, for this market and oracle,
-///     starting at most 10 LTV points early, at most half the debt per step, at most a 3% fee) so a compromised
-///     admin can't list a harmful one. The owner can switch trims off per market.
+///     little before Morpho's liquidation line, a slice at a time, for a small fee instead of the liquidation bonus,
+///     if the factory's fixed checks find it gentle (trimmerFor). The owner can switch trims off per market.
 ///   - Moving in: `migrate` moves a Morpho position from the owner's wallet (or from the owner's account on an older
-///     skate9 version) into this account in one transaction, with a flash loan and no swap.
+///     skate9 version the factory recognizes) into this account in one transaction, with a flash loan and no swap.
+///   - Moving on: `authorizeSuccessor` lets the owner's account on the next skate9 version take positions over, once
+///     the factory has named it for its successor delay. The owner (or that account) can take the permission back.
 contract SkateAccount {
     using SafeERC20 for IERC20;
     using MarketParamsLib for MarketParams;
@@ -113,7 +145,8 @@ contract SkateAccount {
         uint256 depositLoan;
         /// Loan token borrowed and swapped into collateral.
         uint256 borrowAssets;
-        /// Least collateral the swap must return. Supplied up front, so the borrow is backed inside the callback.
+        /// Least collateral the swap must return. Supplied up front (at least the oracle floor), so the borrow is
+        /// backed inside the callback.
         uint256 minCollateralOut;
         /// How far below the oracle value the swap may fill, in bps.
         uint16 maxOracleDeviationBps;
@@ -130,6 +163,7 @@ contract SkateAccount {
         uint256 collateralToSell;
         /// Least loan token the swap must return. Must cover what the repay owes.
         uint256 minLoanOut;
+        /// How far below the oracle value the sale may fill, in bps.
         uint16 maxOracleDeviationBps;
         /// Send the remaining collateral to the owner afterwards (a full close that keeps the asset).
         bool withdrawRest;
@@ -148,22 +182,6 @@ contract SkateAccount {
         uint256 withdrawCollateral;
     }
 
-    /// @notice The chunks after the first: what the owner signs once, and the keeper fills within.
-    struct ChunkParams {
-        /// Loan token pulled from the owner now and reserved for the later chunks.
-        uint256 depositLoan;
-        /// Loan token the later chunks borrow, in total.
-        uint256 borrowAssets;
-        /// How many chunks after the first.
-        uint16 chunks;
-        /// Oracle tolerance for the keeper's fills, in bps. Usually tighter than the owner's own.
-        uint16 maxOracleDeviationBps;
-        /// Least seconds between fills.
-        uint32 minInterval;
-        /// Unix seconds after which the order can only be ended.
-        uint40 deadline;
-    }
-
     /// @notice A live chunk order: one per market.
     struct ChunkOrder {
         MarketParams market;
@@ -175,6 +193,13 @@ contract SkateAccount {
         uint32 minInterval;
         uint40 lastFill;
         uint40 deadline;
+        uint64 maxLtv;
+    }
+
+    /// @dev The position as the account last left it.
+    struct Held {
+        uint128 borrowShares;
+        uint128 collateral;
     }
 
     /// @dev A position being moved in, handed to Morpho's flash loan and back.
@@ -192,6 +217,7 @@ contract SkateAccount {
         uint256 amountIn; // open: loan token to swap; reduce: collateral to withdraw and sell (max = all)
         uint256 minOut;
         uint16 maxOracleDeviationBps;
+        uint16 maxPremiumBps; // open: how far above the oracle value the buy may fill (0: no check)
         Swap swap;
     }
 
@@ -200,19 +226,9 @@ contract SkateAccount {
     uint256 internal constant BPS = 10_000;
     uint256 internal constant ORACLE_PRICE_SCALE = 1e36;
     uint256 internal constant WAD = 1e18;
-    /// @dev Morpho's virtual shares and assets (SharesMathLib).
-    uint256 internal constant VIRTUAL_SHARES = 1e6;
-    uint256 internal constant VIRTUAL_ASSETS = 1;
-    /// @dev Fee is only collected by borrowing while the debt stays under this share of the position's max borrow, so
-    /// collecting it can never be what pushes a position into liquidation.
+    /// @dev Fee is only collected by borrowing while the debt stays under this share of the position's max borrow
+    /// (the factory's FEE_BORROW_HEADROOM_BPS), so collecting it never pushes a position into liquidation or a trim.
     uint256 internal constant FEE_BORROW_HEADROOM_BPS = 9_500;
-    /// @dev Bounds on a PreLiquidation contract the account will authorize: trims start at most 10 LTV points before
-    /// liquidation, repay at most half the debt per step, and pay the trimmer at most 3%.
-    uint256 internal constant MAX_TRIM_EARLY = 0.1e18;
-    uint256 internal constant MAX_TRIM_CLOSE = 0.5e18;
-    uint256 internal constant MAX_TRIM_INCENTIVE = 1.03e18;
-    /// @dev Canonical Permit2: never a valid router, since an approval to it would outlive the swap.
-    address internal constant PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
 
     IMorpho public immutable MORPHO;
     ISkateAccountFactory public immutable FACTORY;
@@ -229,17 +245,26 @@ contract SkateAccount {
     address public owner;
     /// @notice Morpho borrow share price (assets per share, scaled 1e36) when the fee was last brought up to date.
     mapping(Id => uint256) public feeCheckpoint;
+    /// @notice skate9's fee rate (bps of interest) in force since the checkpoint: interest accrued until the next one
+    /// is charged at it, whatever the factory's rate is by then.
+    mapping(Id => uint16) public feeRate;
     /// @notice Fee accrued and not yet collected, in loan token units.
     mapping(Id => uint256) public pendingFee;
-    /// @notice Tokens held for live chunk orders: never refunded or swept while an order needs them.
+    /// @dev Each position as the account's last action left it.
+    mapping(Id => Held) internal _held;
+    /// @notice Tokens held for live chunk orders: never refunded, swept or spent while an order needs them.
     mapping(address => uint256) public reserved;
     mapping(Id => ChunkOrder) internal _orders;
     /// @dev Markets with a live order.
     Id[] internal _orderIds;
+    /// @dev Every market this account has acted on.
+    Id[] internal _markets;
     /// @notice The PreLiquidation contract this account lets trim each market (zero when trims are off).
     mapping(Id => address) public trimmer;
     /// @notice Markets where the owner switched trims off.
     mapping(Id => bool) public trimsOff;
+    /// @notice The owner's account on the next skate9 version, while it may take positions over.
+    address public successor;
 
     /* EVENTS */
 
@@ -254,14 +279,17 @@ contract SkateAccount {
     event FeeAccrued(Id indexed id, uint256 amount);
     /// @param borrowed true when collected by borrowing it, false when paid from proceeds.
     event FeeCharged(Id indexed id, uint256 amount, bool borrowed);
+    /// @notice A fee owed with no debt left to borrow against, taken as `collateral` at the oracle price.
+    event FeeChargedInCollateral(Id indexed id, uint256 amount, uint256 collateral);
     event FeeWaived(Id indexed id, uint256 amount);
     event OrderPlaced(Id indexed id, uint256 chunks, uint256 depositLoan, uint256 borrowAssets, uint256 deadline);
     event ChunkFilled(Id indexed id, uint256 chunk, uint256 amountIn, uint256 collateralBought);
-    /// @param chunksLeft 0 when every chunk filled; otherwise it was cancelled or expired.
+    /// @param chunksLeft 0 when every chunk filled; otherwise it was cancelled, expired, closed or delisted.
     event OrderEnded(Id indexed id, uint256 chunksLeft, uint256 refunded);
     event Migrated(Id indexed id, address indexed source, uint256 collateral, uint256 debt);
     event TrimsSet(Id indexed id, address trimmer);
     event SuccessorAuthorized(address indexed next);
+    event SuccessorRevoked(address indexed next);
 
     /* ERRORS */
 
@@ -271,10 +299,9 @@ contract SkateAccount {
     error Reentrancy();
     error UnexpectedCallback();
     error MarketNotListed();
-    error RouterNotAllowed();
     error NothingToDo();
     error TooLittleReceived(uint256 received, uint256 minimum);
-    error BadDeviation();
+    error PriceBehind(uint256 received, uint256 oracleValue);
     error Expired();
     error NotKeeper();
     error OrderExists();
@@ -282,6 +309,9 @@ contract SkateAccount {
     error TooSoon();
     error NotExpired();
     error NotSuccessor();
+    error LtvTooHigh();
+    error PositionMoved();
+    error ReservedSpent();
 
     constructor(IMorpho morpho, ISkateAccountFactory factory) {
         MORPHO = morpho;
@@ -300,15 +330,23 @@ contract SkateAccount {
 
     /// @dev The factory only calls an account on behalf of its owner (createAndCall uses msg.sender's account).
     modifier onlyOwner() {
-        if (msg.sender != owner && msg.sender != address(FACTORY)) revert NotOwner();
+        _onlyOwner();
         _;
     }
 
     modifier lock() {
-        if (_lockState() != UNLOCKED) revert Reentrancy();
-        _setLock(LOCKED);
+        _lock();
         _;
         _setLock(UNLOCKED);
+    }
+
+    function _onlyOwner() internal view {
+        if (msg.sender != owner && msg.sender != address(FACTORY)) revert NotOwner();
+    }
+
+    function _lock() internal {
+        if (_lockState() != UNLOCKED) revert Reentrancy();
+        _setLock(LOCKED);
     }
 
     /* ACTIONS */
@@ -331,9 +369,7 @@ contract SkateAccount {
         MarketParams memory mp = first.market;
         Id id = mp.id();
         if (_orders[id].chunksLeft != 0) revert OrderExists();
-        if (rest.chunks == 0 || rest.borrowAssets + rest.depositLoan == 0) revert NothingToDo();
-        if (rest.maxOracleDeviationBps > BPS) revert BadDeviation();
-        if (rest.deadline <= block.timestamp) revert Expired();
+        FACTORY.checkOrder(mp, rest);
 
         // Reserve the later chunks' deposit first, so the first chunk's refund leaves it alone.
         if (rest.depositLoan > 0) {
@@ -349,18 +385,20 @@ contract SkateAccount {
             maxOracleDeviationBps: rest.maxOracleDeviationBps,
             minInterval: rest.minInterval,
             lastFill: uint40(block.timestamp),
-            deadline: rest.deadline
+            deadline: rest.deadline,
+            maxLtv: rest.maxLtv
         });
         _orderIds.push(id);
         if (_orderIds.length == 1) FACTORY.setHasOrders(true);
-        emit OrderPlaced(id, rest.chunks + 1, rest.depositLoan, rest.borrowAssets, rest.deadline);
+        emit OrderPlaced(id, uint256(rest.chunks) + 1, rest.depositLoan, rest.borrowAssets, rest.deadline);
 
         collateralBought = _open(first);
         emit ChunkFilled(id, 1, first.borrowAssets + first.depositLoan, collateralBought);
     }
 
-    /// @notice The keeper fills the next chunk of `id`'s order, through a route it picked. The order's tolerance and
-    /// the keeper's own minimum both apply; the last chunk takes whatever is left.
+    /// @notice The keeper fills the next chunk of `id`'s order, through a route it picked. The order's tolerance, the
+    /// keeper's own minimum and the order's LTV ceiling all apply; the last chunk takes whatever is left. On a market
+    /// that's been delisted, or a position that's gone (closed or liquidated), it ends the order instead.
     function fillChunk(Id id, uint256 minCollateralOut, Swap calldata swap)
         external
         lock
@@ -368,28 +406,36 @@ contract SkateAccount {
     {
         if (msg.sender != FACTORY.keeper()) revert NotKeeper();
         ChunkOrder storage o = _orders[id];
-        if (o.chunksLeft == 0) revert NoOrder();
+        uint256 left = o.chunksLeft;
+        if (left == 0) revert NoOrder();
         if (block.timestamp > o.deadline) revert Expired();
         if (block.timestamp < uint256(o.lastFill) + o.minInterval) revert TooSoon();
+        Position memory pos = MORPHO.position(id, address(this));
+        if (!FACTORY.isListed(id) || (pos.collateral == 0 && pos.borrowShares == 0)) {
+            _endOrder(id, left);
+            return 0;
+        }
 
-        uint256 loanIn = o.chunksLeft == 1 ? o.loanLeft : o.loanLeft / o.chunksLeft;
-        uint256 borrow = o.chunksLeft == 1 ? o.borrowLeft : o.borrowLeft / o.chunksLeft;
+        uint256 loanIn = left == 1 ? o.loanLeft : o.loanLeft / left;
+        uint256 borrow = left == 1 ? o.borrowLeft : o.borrowLeft / left;
         o.loanLeft -= uint128(loanIn);
         o.borrowLeft -= uint128(borrow);
-        o.chunksLeft -= 1;
+        o.chunksLeft = uint16(left - 1);
         o.lastFill = uint40(block.timestamp);
-        uint256 chunk = o.chunksTotal - o.chunksLeft;
+        uint256 chunk = o.chunksTotal - (left - 1);
         MarketParams memory mp = o.market;
         uint16 tolerance = o.maxOracleDeviationBps;
+        uint256 maxLtv = o.maxLtv;
         reserved[mp.loanToken] -= loanIn;
 
         _accrueFee(mp, id);
         collateralBought = _buy(mp, 0, loanIn, borrow, minCollateralOut, tolerance, swap);
         _collectFeeByBorrowing(mp, id);
+        (uint256 debt, uint256 value) = FACTORY.health(mp, address(this));
+        if (debt * WAD > value * maxLtv) revert LtvTooHigh();
         emit ChunkFilled(id, chunk, loanIn + borrow, collateralBought);
-        if (o.chunksLeft == 0) _endOrder(id, 0);
-        _refund(IERC20(mp.loanToken));
-        _refund(IERC20(mp.collateralToken));
+        if (left == 1) _endOrder(id, 0);
+        _finish(mp, id);
     }
 
     /// @notice Stop `id`'s order. What's filled stays; the unused deposit goes back to the owner.
@@ -405,10 +451,6 @@ contract SkateAccount {
         _endOrder(id, _orders[id].chunksLeft);
     }
 
-    function orderOf(Id id) external view returns (ChunkOrder memory) {
-        return _orders[id];
-    }
-
     /// @notice Every live order, for the keeper and the app.
     function liveOrders() external view returns (Id[] memory ids, ChunkOrder[] memory orders) {
         ids = _orderIds;
@@ -416,6 +458,11 @@ contract SkateAccount {
         for (uint256 i; i < ids.length; ++i) {
             orders[i] = _orders[ids[i]];
         }
+    }
+
+    /// @notice Every market this account has acted on.
+    function markets() external view returns (Id[] memory) {
+        return _markets;
     }
 
     function _endOrder(Id id, uint256 chunksLeft) internal {
@@ -441,13 +488,12 @@ contract SkateAccount {
         if (block.timestamp > p.deadline) revert Expired();
         MarketParams memory mp = p.market;
         Id id = mp.id();
-        if (!FACTORY.isListed(id)) revert MarketNotListed();
         _accrueFee(mp, id);
 
-        IERC20 collateral = IERC20(mp.collateralToken);
-        IERC20 loan = IERC20(mp.loanToken);
-        if (p.depositCollateral > 0) collateral.safeTransferFrom(owner, address(this), p.depositCollateral);
-        if (p.depositLoan > 0) loan.safeTransferFrom(owner, address(this), p.depositLoan);
+        if (p.depositCollateral > 0) {
+            IERC20(mp.collateralToken).safeTransferFrom(owner, address(this), p.depositCollateral);
+        }
+        if (p.depositLoan > 0) IERC20(mp.loanToken).safeTransferFrom(owner, address(this), p.depositLoan);
 
         collateralBought = _buy(
             mp, p.depositCollateral, p.depositLoan, p.borrowAssets, p.minCollateralOut, p.maxOracleDeviationBps, p.swap
@@ -456,12 +502,12 @@ contract SkateAccount {
         _collectFeeByBorrowing(mp, id);
         _syncTrims(mp, id);
         emit Opened(id, p.depositCollateral, p.depositLoan, p.borrowAssets, collateralBought);
-        _refund(loan);
-        _refund(collateral);
+        _finish(mp, id);
     }
 
     /// @dev With `depositCollateral` and `loanIn` already in the account: supplyCollateral(deposit + minOut)
-    /// { borrow -> swap to collateral } -> supply the surplus. Returns the collateral bought.
+    /// { borrow -> swap to collateral } -> supply the surplus. Returns the collateral bought. Only buying needs the
+    /// factory's go-ahead (listed market, fresh price); adding collateral alone always works.
     function _buy(
         MarketParams memory mp,
         uint256 depositCollateral,
@@ -477,6 +523,10 @@ contract SkateAccount {
             _supply(mp, depositCollateral, "");
             return 0;
         }
+        // Supply at least the oracle floor up front: the borrow inside the callback then never leaves the position
+        // deeper while the route runs than the tolerance allows, whoever picked `minOut`.
+        uint16 premium;
+        (premium, minOut) = FACTORY.checkBuy(mp, amountIn, tolerance, minOut);
         IERC20 collateral = IERC20(mp.collateralToken);
         uint256 before = collateral.balanceOf(address(this)) - depositCollateral;
         bytes memory data = abi.encode(
@@ -486,6 +536,7 @@ contract SkateAccount {
                 amountIn: amountIn,
                 minOut: minOut,
                 maxOracleDeviationBps: tolerance,
+                maxPremiumBps: premium,
                 swap: swap
             })
         );
@@ -498,12 +549,15 @@ contract SkateAccount {
     }
 
     /// @notice Reduce or close a position in one call:
-    ///   repay(shares) { withdraw collateral -> swap to loan token } -> pay fee -> [withdraw rest] -> refund.
+    ///   collect fee -> repay(shares) { withdraw collateral -> swap to loan token } -> pay fee -> [withdraw rest]
+    ///   -> refund.
     function reduce(ReduceParams calldata p) external onlyOwner lock returns (uint256 assetsRepaid) {
         if (block.timestamp > p.deadline) revert Expired();
         MarketParams memory mp = p.market;
         Id id = mp.id();
         _accrueFee(mp, id);
+        // The fee joins the debt first where there's headroom, so the repay below covers it.
+        _collectFeeByBorrowing(mp, id);
 
         Position memory pos = MORPHO.position(id, address(this));
         uint256 shares = p.repayShares == type(uint256).max ? pos.borrowShares : p.repayShares;
@@ -518,6 +572,7 @@ contract SkateAccount {
                 amountIn: p.collateralToSell,
                 minOut: p.minLoanOut,
                 maxOracleDeviationBps: p.maxOracleDeviationBps,
+                maxPremiumBps: 0,
                 swap: p.swap
             })
         );
@@ -531,19 +586,20 @@ contract SkateAccount {
         // Closing stops any chunk order on this market.
         bool closing = p.withdrawRest || p.collateralToSell == type(uint256).max;
         if (closing && _orders[id].chunksLeft != 0) _endOrder(id, _orders[id].chunksLeft);
-        _settleFee(mp, id, loan, p.withdrawRest);
+        _settleFee(mp, id, loan);
         if (p.withdrawRest) _withdrawAll(mp, id);
 
         emit Reduced(id, shares, assetsRepaid, sold, received);
-        _refund(loan);
-        _refund(IERC20(mp.collateralToken));
+        _finish(mp, id);
     }
 
-    /// @notice Repay from the wallet and/or withdraw collateral, with no swap.
+    /// @notice Repay from the wallet and/or withdraw collateral, with no swap. A full close (all collateral) with
+    /// enough pulled to cover the fee needs no price, so it works even while the oracle is down.
     function repay(RepayParams calldata p) external onlyOwner lock returns (uint256 assetsRepaid) {
         MarketParams memory mp = p.market;
         Id id = mp.id();
         _accrueFee(mp, id);
+        _collectFeeByBorrowing(mp, id);
 
         IERC20 loan = IERC20(mp.loanToken);
         uint256 shares;
@@ -562,7 +618,9 @@ contract SkateAccount {
         }
 
         bool closing = p.withdrawCollateral == type(uint256).max;
-        _settleFee(mp, id, loan, closing);
+        // Closing stops any chunk order on this market, as in reduce.
+        if (closing && _orders[id].chunksLeft != 0) _endOrder(id, _orders[id].chunksLeft);
+        _settleFee(mp, id, loan);
 
         uint256 withdrawn;
         if (closing) {
@@ -573,39 +631,37 @@ contract SkateAccount {
         }
 
         emit Repaid(id, shares, assetsRepaid, withdrawn);
-        _refund(loan);
+        _finish(mp, id);
     }
 
     /* MOVING IN */
 
     /// @notice Move `source`'s whole position in market `mp` into this account, in one transaction and without a
     /// swap: flash-borrow the debt, repay it for `source`, take its collateral, supply it here and borrow the debt
-    /// back. `source` is the owner's wallet, or the owner's account on an older skate9 version; it must have authorized
-    /// this account on Morpho, which `allow` can do by signature (and `revoke` undo in the same transaction).
-    /// skate9's fee only applies to interest from now on.
+    /// back. `source` is the owner's wallet, or the owner's account on an older skate9 version the factory recognizes;
+    /// it must have authorized this account on Morpho, which `allow` can do by signature (and `revoke` undo in the same
+    /// transaction). skate9's fee only applies to interest from now on.
     function migrate(
         MarketParams calldata mp,
         address source,
         SignedAuthorization calldata allow,
         SignedAuthorization calldata revoke
     ) external onlyOwner lock {
-        if (source != owner && IOwned(source).owner() != owner) revert NotOwner();
-        if (allow.authorization.authorizer != address(0)) {
-            MORPHO.setAuthorizationWithSig(allow.authorization, allow.signature);
+        if (source != owner && !FACTORY.isPredecessorAccount(source, owner)) {
+            revert NotOwner();
         }
         Id id = mp.id();
+        if (!FACTORY.isListed(id)) revert MarketNotListed();
+        _applySignature(allow);
         _accrueFee(mp, id);
 
         Position memory src = MORPHO.position(id, source);
         if (src.collateral == 0 && src.borrowShares == 0) revert NothingToDo();
-        uint256 debt;
-        if (src.borrowShares == 0) {
+        (uint256 debt,) = FACTORY.health(mp, source);
+        if (debt == 0) {
             MORPHO.withdrawCollateral(mp, src.collateral, source, address(this));
             _supply(mp, src.collateral, "");
         } else {
-            Market memory m = MORPHO.market(id);
-            debt = uint256(src.borrowShares) * (uint256(m.totalBorrowAssets) + VIRTUAL_ASSETS)
-                / (uint256(m.totalBorrowShares) + VIRTUAL_SHARES) + 1;
             IERC20(mp.loanToken).forceApprove(address(MORPHO), type(uint256).max);
             _setLock(AWAITING_CALLBACK);
             MORPHO.flashLoan(
@@ -615,28 +671,56 @@ contract SkateAccount {
             );
             IERC20(mp.loanToken).forceApprove(address(MORPHO), 0);
         }
-        if (revoke.authorization.authorizer != address(0)) {
-            MORPHO.setAuthorizationWithSig(revoke.authorization, revoke.signature);
-        }
+        _applySignature(revoke);
         _syncTrims(mp, id);
         emit Migrated(id, source, src.collateral, debt);
-        _refund(IERC20(mp.loanToken));
-        _refund(IERC20(mp.collateralToken));
+        _finish(mp, id);
     }
 
     /// @notice Let the owner's account on the next skate9 version move this account's positions in (with its
-    /// `migrate`). The factory names the next version; the owner decides when. Fees owed are settled first where the
-    /// position has headroom, and live chunk orders end.
-    function authorizeSuccessor(address next, MarketParams[] calldata markets) external onlyOwner lock {
+    /// `migrate`). The factory names the next version; the owner decides when. Fees owed on every market are brought
+    /// up to date and collected where the position has headroom, and every live chunk order ends.
+    function authorizeSuccessor(address next) external onlyOwner lock {
         if (!FACTORY.isSuccessorAccount(next, owner)) revert NotSuccessor();
-        for (uint256 i; i < markets.length; ++i) {
-            Id id = markets[i].id();
-            _accrueFee(markets[i], id);
-            _collectFeeByBorrowing(markets[i], id);
-            if (_orders[id].chunksLeft != 0) _endOrder(id, _orders[id].chunksLeft);
+        for (uint256 i; i < _markets.length; ++i) {
+            Id id = _markets[i];
+            MarketParams memory mp = MORPHO.idToMarketParams(id);
+            _accrueFee(mp, id);
+            _collectFeeByBorrowing(mp, id);
+            _hold(id);
         }
-        MORPHO.setAuthorization(next, true);
+        while (_orderIds.length != 0) {
+            Id id = _orderIds[_orderIds.length - 1];
+            _endOrder(id, _orders[id].chunksLeft);
+        }
+        address previous = successor;
+        if (previous != address(0) && previous != next) MORPHO.setAuthorization(previous, false);
+        successor = next;
+        if (!MORPHO.isAuthorized(address(this), next)) MORPHO.setAuthorization(next, true);
         emit SuccessorAuthorized(next);
+    }
+
+    /// @notice Take the successor's permission back: the owner changing their mind, or the successor itself once it
+    /// has moved the positions in.
+    function revokeSuccessor() external lock {
+        address next = successor;
+        if (msg.sender != owner && msg.sender != address(FACTORY) && msg.sender != next) revert NotOwner();
+        if (next == address(0)) revert NothingToDo();
+        successor = address(0);
+        MORPHO.setAuthorization(next, false);
+        emit SuccessorRevoked(next);
+    }
+
+    /* FEE CHECKPOINT */
+
+    /// @notice Bring skate9's fee on a market this account has used up to date, and record the position as it stands.
+    /// Anyone may call it: skate9's keeper does as soon as it sees the debt repaid outside the account, so the fee
+    /// stops counting the repaid debt then. It only ever moves the checkpoint; nothing is transferred.
+    function checkpoint(MarketParams calldata mp) external lock {
+        Id id = mp.id();
+        if (feeCheckpoint[id] == 0) revert NothingToDo();
+        _accrueFee(mp, id);
+        _hold(id);
     }
 
     /* GENTLE TRIMS */
@@ -648,26 +732,22 @@ contract SkateAccount {
         _syncTrims(mp, id);
     }
 
-    /// @dev Authorize the market's listed PreLiquidation contract (and revoke a previous one), unless the owner
-    /// switched trims off or the contract fails the account's own checks.
+    /// @notice Bring a market's trim permission in line with skate9's listing and the owner's choice, e.g. after a
+    /// delist. Anyone may call it: it only ever applies those two and the factory's fixed checks.
+    function syncTrims(MarketParams calldata mp) external lock {
+        _syncTrims(mp, mp.id());
+    }
+
+    /// @dev Authorize the trim contract the factory vets for this market (and revoke a previous one), unless the owner
+    /// switched trims off.
     function _syncTrims(MarketParams memory mp, Id id) internal {
-        address want = trimsOff[id] ? address(0) : FACTORY.preLiquidationOf(id);
-        if (want != address(0) && !_safeTrimmer(want, mp, id)) want = address(0);
+        address want = trimsOff[id] ? address(0) : FACTORY.trimmerFor(mp);
         address current = trimmer[id];
         if (want == current) return;
         if (current != address(0)) MORPHO.setAuthorization(current, false);
         if (want != address(0)) MORPHO.setAuthorization(want, true);
         trimmer[id] = want;
         emit TrimsSet(id, want);
-    }
-
-    function _safeTrimmer(address pl, MarketParams memory mp, Id id) internal view returns (bool) {
-        address plFactory = FACTORY.PRE_LIQUIDATION_FACTORY();
-        if (plFactory == address(0) || !IPreLiquidationFactoryLike(plFactory).isPreLiquidation(pl)) return false;
-        if (Id.unwrap(IPreLiquidationLike(pl).ID()) != Id.unwrap(id)) return false;
-        PreLiquidationParams memory p = IPreLiquidationLike(pl).preLiquidationParams();
-        return p.preLltv + MAX_TRIM_EARLY >= mp.lltv && p.preLCF2 <= MAX_TRIM_CLOSE && p.preLIF2 <= MAX_TRIM_INCENTIVE
-            && p.preLiquidationOracle == mp.oracle;
     }
 
     /// @notice Send this account's whole balance of `token` to the owner (anything sent here by mistake).
@@ -713,69 +793,83 @@ contract SkateAccount {
 
     /* FEE */
 
-    /// @notice Assets per borrow share, scaled 1e36: what one share of debt is worth now. Only ever rises with
-    /// interest.
-    function borrowSharePrice(Id id) public view returns (uint256) {
-        Market memory m = MORPHO.market(id);
-        return (uint256(m.totalBorrowAssets) + VIRTUAL_ASSETS) * ORACLE_PRICE_SCALE
-            / (uint256(m.totalBorrowShares) + VIRTUAL_SHARES);
-    }
-
-    /// @dev Accrue Morpho interest, then add feeBps of the interest this position paid since the last checkpoint.
-    /// Shares only change inside this account's own actions (which checkpoint first) or through liquidations and third
-    /// party repayments, which only lower them, so shares × price change never overcharges.
+    /// @dev Accrue Morpho interest, then add the checkpoint's fee rate of the interest the position paid since the
+    /// checkpoint, and start a new one at the factory's current rate. Without the account acting, debt only falls
+    /// through a trim or liquidation (which take collateral too: interest is charged on the debt left) or a repayment
+    /// made straight on Morpho (collateral untouched: interest is charged on the debt the account last left, as if the
+    /// repayment had come through it now). A position that's gone entirely has its pending fee waived.
     function _accrueFee(MarketParams memory mp, Id id) internal {
         MORPHO.accrueInterest(mp);
-        uint256 price = borrowSharePrice(id);
+        uint256 price = FACTORY.borrowSharePrice(id);
         uint256 last = feeCheckpoint[id];
-        if (last != 0 && price > last) {
-            uint256 shares = MORPHO.position(id, address(this)).borrowShares;
-            uint256 interest = shares * (price - last) / ORACLE_PRICE_SCALE;
-            uint256 fee = interest * FACTORY.feeBps(id) / BPS;
+        Position memory pos = MORPHO.position(id, address(this));
+        if (pos.borrowShares == 0 && pos.collateral == 0) {
+            // The position is gone (a liquidation took it all, bad debt included): nothing is left to charge.
+            uint256 waived = pendingFee[id];
+            if (waived > 0) {
+                pendingFee[id] = 0;
+                emit FeeWaived(id, waived);
+            }
+        }
+        if (last == 0) {
+            _markets.push(id);
+        } else if (price > last) {
+            Held memory h = _held[id];
+            uint256 shares =
+                pos.collateral >= h.collateral && h.borrowShares > pos.borrowShares ? h.borrowShares : pos.borrowShares;
+            uint256 fee = shares * (price - last) / ORACLE_PRICE_SCALE * feeRate[id] / BPS;
             if (fee > 0) {
                 pendingFee[id] += fee;
                 emit FeeAccrued(id, fee);
             }
         }
         feeCheckpoint[id] = price;
+        feeRate[id] = FACTORY.feeBps(id);
     }
 
-    /// @dev Borrow the pending fee straight to the fee recipient, but only while the position stays under
-    /// FEE_BORROW_HEADROOM_BPS of its max borrow. Otherwise it stays pending.
+    /// @dev Borrow the pending fee straight to the fee recipient, but only while the position has debt and stays
+    /// under FEE_BORROW_HEADROOM_BPS of its max borrow, and only if the borrow goes through (an oracle that can't price
+    /// the position, or a recipient that can't receive, leaves it pending rather than blocking the action).
     function _collectFeeByBorrowing(MarketParams memory mp, Id id) internal {
         uint256 fee = pendingFee[id];
         if (fee == 0) return;
-        Position memory pos = MORPHO.position(id, address(this));
-        Market memory m = MORPHO.market(id);
-        uint256 debt = uint256(pos.borrowShares) * (uint256(m.totalBorrowAssets) + VIRTUAL_ASSETS)
-            / (uint256(m.totalBorrowShares) + VIRTUAL_SHARES) + 1;
-        uint256 maxBorrow = uint256(pos.collateral) * IOracle(mp.oracle).price() / ORACLE_PRICE_SCALE * mp.lltv / WAD;
-        if ((debt + fee) * BPS > maxBorrow * FEE_BORROW_HEADROOM_BPS) return;
-        if (uint256(m.totalSupplyAssets) - uint256(m.totalBorrowAssets) < fee) return;
-        pendingFee[id] = 0;
-        MORPHO.borrow(mp, fee, 0, address(this), FACTORY.feeRecipient());
-        emit FeeCharged(id, fee, true);
+        (uint256 debt, uint256 value) = FACTORY.health(mp, address(this));
+        if (debt == 0 || (debt + fee) * BPS * WAD > value * mp.lltv * FEE_BORROW_HEADROOM_BPS) return;
+        try MORPHO.borrow(mp, fee, 0, address(this), FACTORY.feeRecipient()) {
+            pendingFee[id] = 0;
+            emit FeeCharged(id, fee, true);
+        } catch {}
     }
 
-    /// @dev After a repay: pay the pending fee from loan token in hand, then borrow what's left of it. On a full close
-    /// there is nothing to borrow against, so the remainder is waived rather than blocking the exit.
-    function _settleFee(MarketParams memory mp, Id id, IERC20 loan, bool closing) internal {
+    /// @dev After a repay: pay the pending fee from loan token in hand, then borrow what's left of it. With no debt
+    /// left to borrow against, take it in collateral at the oracle price instead, or waive it if that can't be done
+    /// (no price, a recipient that can't receive) rather than block the exit.
+    function _settleFee(MarketParams memory mp, Id id, IERC20 loan) internal {
         uint256 fee = pendingFee[id];
         if (fee == 0) return;
         uint256 pay = _free(loan);
         if (pay > fee) pay = fee;
-        if (pay > 0) {
-            pendingFee[id] = fee - pay;
-            loan.safeTransfer(FACTORY.feeRecipient(), pay);
+        if (pay > 0 && _tryTransfer(loan, FACTORY.feeRecipient(), pay)) {
+            fee -= pay;
+            pendingFee[id] = fee;
             emit FeeCharged(id, pay, false);
         }
-        if (pendingFee[id] == 0) return;
-        if (closing) {
-            emit FeeWaived(id, pendingFee[id]);
-            pendingFee[id] = 0;
-        } else {
+        if (fee == 0) return;
+        (uint256 debt, uint256 value) = FACTORY.health(mp, address(this));
+        if (debt > 0) {
             _collectFeeByBorrowing(mp, id);
+            return;
         }
+        pendingFee[id] = 0;
+        if (value > 0) {
+            uint256 collateral = MORPHO.position(id, address(this)).collateral;
+            uint256 take = fee >= value ? collateral : (collateral * fee + value - 1) / value;
+            try MORPHO.withdrawCollateral(mp, take, address(this), FACTORY.feeRecipient()) {
+                emit FeeChargedInCollateral(id, fee, take);
+                return;
+            } catch {}
+        }
+        emit FeeWaived(id, fee);
     }
 
     /* INTERNALS */
@@ -791,19 +885,21 @@ contract SkateAccount {
         if (rest > 0) MORPHO.withdrawCollateral(mp, rest, address(this), owner);
     }
 
-    /// @dev Run the route, then check what arrived: at least `minOut`, and at least the oracle value of the input less
-    /// the tolerance. `sellingCollateral` gives the direction for the oracle check.
-    function _swap(Callback memory c, address tokenIn, address tokenOut, uint256 amountIn, bool sellingCollateral)
+    /// @dev Run the route, then check what arrived: at least `minOut`, at least the oracle value of the input less
+    /// the tolerance (both from the factory, read before the route runs), and on a buy no more than the premium above
+    /// it. The route may not touch this account's own Morpho position, e.g. by running a trim while the borrow is in
+    /// flight.
+    function _swap(Callback memory c, address tokenIn, address tokenOut, uint256 amountIn, bool selling)
         internal
         returns (uint256 out)
     {
         Swap memory s = c.swap;
-        if (!FACTORY.isRouter(s.target) || _dangerous(s.target, tokenIn, tokenOut)) revert RouterNotAllowed();
-        if (!s.prefund && (!FACTORY.isSpender(s.spender) || _dangerous(s.spender, tokenIn, tokenOut))) {
-            revert RouterNotAllowed();
-        }
-        if (c.maxOracleDeviationBps > BPS) revert BadDeviation();
+        FACTORY.checkRoute(s.target, s.spender, s.prefund, tokenIn, tokenOut);
+        (uint256 fair, uint256 minimum) =
+            FACTORY.swapBounds(c.market, amountIn, selling, c.maxOracleDeviationBps, c.minOut);
 
+        Id id = c.market.id();
+        Position memory p0 = MORPHO.position(id, address(this));
         uint256 before = IERC20(tokenOut).balanceOf(address(this));
         if (s.prefund) IERC20(tokenIn).safeTransfer(s.target, amountIn);
         else IERC20(tokenIn).forceApprove(s.spender, amountIn);
@@ -815,32 +911,54 @@ contract SkateAccount {
             }
         }
         if (!s.prefund) IERC20(tokenIn).forceApprove(s.spender, 0);
+        Position memory p1 = MORPHO.position(id, address(this));
+        if (p1.collateral != p0.collateral || p1.borrowShares != p0.borrowShares) revert PositionMoved();
 
         out = IERC20(tokenOut).balanceOf(address(this)) - before;
-        uint256 price = IOracle(c.market.oracle).price();
-        uint256 fair = sellingCollateral ? amountIn * price / ORACLE_PRICE_SCALE : amountIn * ORACLE_PRICE_SCALE / price;
-        uint256 floor = fair * (BPS - c.maxOracleDeviationBps) / BPS;
-        uint256 minimum = c.minOut > floor ? c.minOut : floor;
         if (out < minimum) revert TooLittleReceived(out, minimum);
+        if (c.maxPremiumBps > 0 && out * BPS > fair * (BPS + c.maxPremiumBps)) revert PriceBehind(out, fair);
         emit Swapped(s.target, tokenIn, amountIn, tokenOut, out);
     }
 
-    /// @dev Addresses a route may never call or be approved: this account, Morpho, the factory, Permit2, the tokens.
-    function _dangerous(address a, address tokenIn, address tokenOut) internal view returns (bool) {
-        return a == address(this) || a == address(MORPHO) || a == address(FACTORY) || a == PERMIT2 || a == tokenIn
-            || a == tokenOut;
+    /// @dev Apply a signed Morpho authorization unless it's empty or already in effect (someone else may have
+    /// submitted the signature first), so a front-run can't make the move revert.
+    function _applySignature(SignedAuthorization calldata s) internal {
+        Authorization calldata a = s.authorization;
+        if (a.authorizer != address(0) && MORPHO.isAuthorized(a.authorizer, a.authorized) != a.isAuthorized) {
+            MORPHO.setAuthorizationWithSig(a, s.signature);
+        }
     }
 
-    /// @dev This account's balance of `token` that no live order has reserved.
+    /// @dev Record the position as this action leaves it (for the fee), and refund what's left in the account.
+    function _finish(MarketParams memory mp, Id id) internal {
+        _hold(id);
+        _refund(IERC20(mp.loanToken));
+        _refund(IERC20(mp.collateralToken));
+    }
+
+    function _hold(Id id) internal {
+        Position memory pos = MORPHO.position(id, address(this));
+        _held[id] = Held(pos.borrowShares, pos.collateral);
+    }
+
+    /// @dev This account's balance of `token` that no live order has reserved. Reverts if an action spent reserved
+    /// tokens, so no action can.
     function _free(IERC20 token) internal view returns (uint256) {
         uint256 bal = token.balanceOf(address(this));
         uint256 held = reserved[address(token)];
-        return bal > held ? bal - held : 0;
+        if (bal < held) revert ReservedSpent();
+        return bal - held;
     }
 
     function _refund(IERC20 token) internal {
         uint256 bal = _free(token);
         if (bal > 0) token.safeTransfer(owner, bal);
+    }
+
+    /// @dev A transfer that reports failure instead of reverting (a frozen fee recipient mustn't block an exit).
+    function _tryTransfer(IERC20 token, address to, uint256 amount) internal returns (bool) {
+        (bool ok, bytes memory ret) = address(token).call(abi.encodeCall(IERC20.transfer, (to, amount)));
+        return ok && (ret.length == 0 || abi.decode(ret, (bool)));
     }
 
     function _enterCallback() internal {
