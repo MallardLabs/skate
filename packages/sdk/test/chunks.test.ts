@@ -37,6 +37,7 @@ const deployment: SkateDeployment = {
   marketMaker: null,
   usdg: USDG,
   accounts: { factory: ZERO, implementation: ZERO },
+  previousAccounts: null,
   markets: [market],
 };
 

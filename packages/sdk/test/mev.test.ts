@@ -78,6 +78,8 @@ function snapshot(market: SkateMarket, usd: number, over: Partial<MarketSnapshot
     priceUsd: usd,
     priceUpdatedAt: Number(NOW),
     priceStale: false,
+    openCheck: null,
+    guard: null,
     swapFeeBps: 5,
     poolPrice: oraclePrice,
     poolDeviationBps: 0,
@@ -254,12 +256,15 @@ describe("quote poisoning and inconsistent quotes", () => {
     ).rejects.toBeInstanceOf(PriceDeviationError);
   });
 
-  it("anchors a USDG top-up that buys no extra leverage to the oracle (it used to rely on the per-unit floor alone)", async () => {
+  it("holds a USDG top-up that buys no extra leverage to its quote, not just the oracle limit", async () => {
     // Already at 3x; adding USDG at a 2x target buys collateral with the USDG only. The planned target is 0, so the
-    // minimum comes entirely from the oracle limit.
-    const plan = await planIncrease({ snap, position, addLoan: 1_000n * 10n ** 6n, targetLeverage: 2, quoter: pricedQuoter(market, snap.oraclePrice, 0) });
+    // minimum is the quote less slippage (audit SK-04: it used to be the 1.8% oracle limit alone).
+    const quoter = pricedQuoter(market, snap.oraclePrice, 0);
+    const plan = await planIncrease({ snap, position, addLoan: 1_000n * 10n ** 6n, targetLeverage: 2, quoter });
     expect(plan.args.borrowAssets).toBe(0n);
-    expect(plan.args.minCollateralOut).toBe(oracleMinOut(1_000n * 10n ** 6n, snap.oraclePrice, "buyCollateral", 180));
+    const out = await quoter.quote(market.pool, market.loan.address, 1_000n * 10n ** 6n);
+    expect(plan.args.minCollateralOut).toBe((out * 9_970n) / 10_000n);
+    expect(plan.args.minCollateralOut).toBeGreaterThan(oracleMinOut(1_000n * 10n ** 6n, snap.oraclePrice, "buyCollateral", 180));
     expectBounded(snap, "buyCollateral", buys(plan), plan.args.minCollateralOut, plan.args.minPriceX36, plan.preview.maxLossBps, {});
   });
 

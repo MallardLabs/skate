@@ -41,6 +41,7 @@ const deployment = {
   marketMaker: null,
   usdg: USDG,
   accounts: null,
+  previousAccounts: null,
   markets: [market],
 } satisfies SkateDeployment;
 
@@ -68,6 +69,8 @@ const snap: MarketSnapshot = {
   priceUpdatedAt: Number(NOW),
   // The repay ignores the price entirely, stale or not.
   priceStale: true,
+  openCheck: null,
+  guard: null,
   swapFeeBps: 8,
   // A pool 5% below the rate would refuse a swap close; the repay doesn't care.
   poolPrice: usdToOraclePrice(market, 0.96),

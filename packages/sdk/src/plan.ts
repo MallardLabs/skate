@@ -56,11 +56,15 @@ export interface ProtectionOptions {
   maxEquityLossBps?: number;
   /** Seconds from the snapshot's block time until the swap expires (default 600). */
   deadlineSeconds?: number;
-  /** Price age in seconds past which the price counts as stale. Default: the snapshot's `priceStale` (30 min). */
+  /**
+   * Price age in seconds past which the price counts as stale. Default: the account factory's price guard (the
+   * snapshot's `openCheck`, the same check the account runs on-chain), or the 30-minute `priceStale` without one.
+   */
   maxStalenessSeconds?: number;
   /**
-   * Refuse to plan on a stale price (StalePriceError). Default: increases refuse; decreases and closes don't, since
-   * they cut risk and keep the oracle limits. false allows increases; true also refuses decreases and closes.
+   * Refuse to plan on a stale or paused price (StalePriceError). Default: increases refuse (the account would revert
+   * anyway); decreases and closes don't, since they cut risk and keep the oracle limits. false allows increases;
+   * true also refuses decreases and closes.
    */
   refuseWhenStale?: boolean;
 }
@@ -101,8 +105,14 @@ function protection(snap: MarketSnapshot, o: ProtectionOptions, action: "increas
 
   if (o.refuseWhenStale ?? action === "increase") {
     const age = Math.max(0, Number(snap.timestamp) - snap.priceUpdatedAt);
-    const stale = o.maxStalenessSeconds === undefined ? snap.priceStale : age > o.maxStalenessSeconds;
-    if (stale) throw new StalePriceError(snap.market.symbol, age, o.maxStalenessSeconds ?? FEED_STALE_AFTER_S, action);
+    const check = snap.openCheck ?? null;
+    const blocked =
+      o.maxStalenessSeconds !== undefined ? age > o.maxStalenessSeconds : check !== null ? check !== "ok" : snap.priceStale;
+    if (blocked) {
+      if (check === "unlisted") throw new Error(`${snap.market.symbol} isn't open for new positions.`);
+      const maxAge = o.maxStalenessSeconds ?? (snap.guard?.maxAge[0] || FEED_STALE_AFTER_S);
+      throw new StalePriceError(snap.market.symbol, age, maxAge, action, check === "paused" ? "paused" : "stale");
+    }
   }
 
   const swapLossBps = maxDeviationBps + slippageBps;
@@ -133,6 +143,16 @@ function swapBounds(snap: MarketSnapshot, direction: Direction, amountIn: bigint
     throw new PriceDeviationError(shortfallBps(fair, expectedOut, "received"), limitBps);
   }
   return { minOut: max(planned, oracleMin), minPriceX36: oracleFloorX36(snap.oraclePrice, direction, limitBps) };
+}
+
+/**
+ * The value, in loan token, an increase must buy so the whole position lands on `leverageBps` after pool fees:
+ * X·P = (L·eq − V0)(1−f) / (1 − f + L·f), all in bps, where V0 is the collateral's value before the swap. Zero when
+ * the position is already there. contracts/test/vectors pins it for the contract tests' planner mirror.
+ */
+export function increaseSwapValue(leverageBps: bigint, equity: bigint, collateralValue: bigint, feeBps: bigint): bigint {
+  const num = (leverageBps * equity) / BPS - collateralValue;
+  return num > 0n ? (num * (BPS - feeBps) * BPS) / ((BPS - feeBps) * BPS + leverageBps * feeBps) : 0n;
 }
 
 /** Pool LP fee in bps, used to size swaps so the position lands on the target leverage. */
@@ -184,10 +204,8 @@ export async function planIncrease(
   const eq = V0 - position.debt + addU;
   if (eq <= 0n) throw new Error("Position has no equity");
 
-  // X·P = (L·eq − V0)(1−f) / (1 − f + L·f), all in bps.
-  const num = (L * eq) / BPS - V0;
-  if (num <= 0n && addU === 0n) throw new Error("Target leverage is not above the current leverage");
-  const extraValue = num > 0n ? (num * (BPS - fee) * BPS) / ((BPS - fee) * BPS + L * fee) : 0n;
+  if ((L * eq) / BPS <= V0 && addU === 0n) throw new Error("Target leverage is not above the current leverage");
+  const extraValue = increaseSwapValue(L, eq, V0, fee);
   // The collateral the swap must deliver, sized at the oracle price.
   const target = mulDivDown(extraValue, ORACLE_PRICE_SCALE, snap.oraclePrice);
 
@@ -206,9 +224,11 @@ export async function planIncrease(
   const amountIn = borrowAssets + addU;
 
   const out = await quoter.quote(m.pool, m.loan.address, amountIn);
-  // Minimum output: the target, raised to the oracle limit on all the USDG sold. Also what's supplied up front.
+  // Minimum output: the target (or, when USDG equity over-covers it, the quote less slippage), raised to the oracle
+  // limit on all the USDG sold. Also what's supplied up front.
   const maxLossBps = guard.lossLimitBps(amountIn, eq);
-  const { minOut: minCollateralOut, minPriceX36 } = swapBounds(snap, "buyCollateral", amountIn, target, out, maxLossBps);
+  const planned = max(target, trim(out, guard.slip));
+  const { minOut: minCollateralOut, minPriceX36 } = swapBounds(snap, "buyCollateral", amountIn, planned, out, maxLossBps);
   const collateral = baseCollateral + out;
   const debt = position.debt + borrowAssets;
 
@@ -475,12 +495,18 @@ export function planRepayClose(p: { snap: MarketSnapshot; position: UserPosition
  * collateral, so leverage drops. Shares are sized a little under the USDG pulled, so interest accrued before inclusion
  * is covered; the rest comes back. `repayAssets` at or above the debt clears it all (the collateral still stays).
  */
-export function planRepay(p: { snap: MarketSnapshot; position: UserPosition; repayAssets: bigint }): RepayPlan {
+export function planRepay(p: {
+  snap: MarketSnapshot;
+  position: UserPosition;
+  repayAssets: bigint;
+  /** skate9's fee owed by an account-held position: the account adds it to the debt first, so "all" covers it. */
+  feeOwed?: bigint;
+}): RepayPlan {
   const { snap, position, repayAssets } = p;
   if (repayAssets <= 0n) throw new Error("Nothing to repay");
   if (position.borrowShares === 0n) throw new Error("No debt to repay");
   const all = repayAssets >= position.debt;
-  const pull = all ? bump(position.debt, ACCRUAL_BUFFER_BPS) : repayAssets;
+  const pull = all ? bump(position.debt + (p.feeOwed ?? 0n), ACCRUAL_BUFFER_BPS) : repayAssets;
   const repayShares = all
     ? maxUint256
     : toSharesDown(trim(repayAssets, ACCRUAL_BUFFER_BPS), snap.state.totalBorrowAssets, snap.state.totalBorrowShares);

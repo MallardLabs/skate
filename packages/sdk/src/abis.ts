@@ -119,6 +119,22 @@ export const morphoErrors: Record<string, string> = {
 /** SkateAccount's route step: an allowlisted router, whether it's paid up front, and the call. */
 const SWAP = "(address target, address spender, bool prefund, bytes data)";
 
+/** Errors the account factory's checks raise inside account calls (they reach the app through the account). */
+const FACTORY_ERRORS = [
+  "error MarketNotListed()",
+  "error StalePrice(address feed)",
+  "error PricePaused()",
+  "error RouterNotAllowed()",
+  "error BadDeviation()",
+  "error OracleUnavailable()",
+  "error BadOrder()",
+  "error BadGuard()",
+] as const;
+
+/** A chunk order's later chunks (SkateAccount ChunkParams). */
+const CHUNK_PARAMS =
+  "(uint256 depositLoan, uint256 borrowAssets, uint16 chunks, uint16 maxOracleDeviationBps, uint32 minInterval, uint40 deadline, uint64 maxLtv)";
+
 /** SkateAccount: a wallet's own contract that holds its Morpho positions (contracts/src/SkateAccount.sol). */
 export const accountAbi = parseAbi([
   `function open((${MP} market, uint256 depositCollateral, uint256 depositLoan, uint256 borrowAssets, uint256 minCollateralOut, uint16 maxOracleDeviationBps, uint256 deadline, ${SWAP} swap) p) returns (uint256 collateralBought)`,
@@ -128,33 +144,42 @@ export const accountAbi = parseAbi([
   "struct MorphoSignature { uint8 v; bytes32 r; bytes32 s; }",
   "struct SignedAuthorization { MorphoAuthorization authorization; MorphoSignature signature; }",
   `function migrate(${MP} mp, address source, SignedAuthorization allow, SignedAuthorization revoke)`,
-  `function authorizeSuccessor(address next, ${MP}[] markets)`,
+  "function authorizeSuccessor(address next)",
+  "function revokeSuccessor()",
+  "function successor() view returns (address)",
   `function setTrims(${MP} mp, bool on)`,
+  `function syncTrims(${MP} mp)`,
+  `function checkpoint(${MP} mp)`,
   "function trimmer(bytes32 id) view returns (address)",
   "function trimsOff(bytes32 id) view returns (bool)",
-  `function openChunked((${MP} market, uint256 depositCollateral, uint256 depositLoan, uint256 borrowAssets, uint256 minCollateralOut, uint16 maxOracleDeviationBps, uint256 deadline, ${SWAP} swap) first, (uint256 depositLoan, uint256 borrowAssets, uint16 chunks, uint16 maxOracleDeviationBps, uint32 minInterval, uint40 deadline) rest) returns (uint256 collateralBought)`,
+  `function openChunked((${MP} market, uint256 depositCollateral, uint256 depositLoan, uint256 borrowAssets, uint256 minCollateralOut, uint16 maxOracleDeviationBps, uint256 deadline, ${SWAP} swap) first, ${CHUNK_PARAMS} rest) returns (uint256 collateralBought)`,
   `function fillChunk(bytes32 id, uint256 minCollateralOut, ${SWAP} swap) returns (uint256 collateralBought)`,
   "function cancelOrder(bytes32 id)",
   "function expireOrder(bytes32 id)",
-  `function liveOrders() view returns (bytes32[] ids, (${MP} market, uint128 loanLeft, uint128 borrowLeft, uint16 chunksLeft, uint16 chunksTotal, uint16 maxOracleDeviationBps, uint32 minInterval, uint40 lastFill, uint40 deadline)[] orders)`,
+  `function liveOrders() view returns (bytes32[] ids, (${MP} market, uint128 loanLeft, uint128 borrowLeft, uint16 chunksLeft, uint16 chunksTotal, uint16 maxOracleDeviationBps, uint32 minInterval, uint40 lastFill, uint40 deadline, uint64 maxLtv)[] orders)`,
+  "function markets() view returns (bytes32[])",
   "function reserved(address token) view returns (uint256)",
   "function sweep(address token)",
   "function owner() view returns (address)",
+  "function FACTORY() view returns (address)",
   "function pendingFee(bytes32 id) view returns (uint256)",
   "function feeCheckpoint(bytes32 id) view returns (uint256)",
-  "function borrowSharePrice(bytes32 id) view returns (uint256)",
+  "function feeRate(bytes32 id) view returns (uint16)",
   "event Opened(bytes32 indexed id, uint256 depositCollateral, uint256 depositLoan, uint256 borrowed, uint256 collateralBought)",
   "event Reduced(bytes32 indexed id, uint256 sharesRepaid, uint256 assetsRepaid, uint256 collateralSold, uint256 loanReceived)",
   "event Repaid(bytes32 indexed id, uint256 sharesRepaid, uint256 assetsRepaid, uint256 collateralWithdrawn)",
   "event Swapped(address indexed target, address tokenIn, uint256 amountIn, address tokenOut, uint256 amountOut)",
   "event FeeAccrued(bytes32 indexed id, uint256 amount)",
   "event FeeCharged(bytes32 indexed id, uint256 amount, bool borrowed)",
+  "event FeeChargedInCollateral(bytes32 indexed id, uint256 amount, uint256 collateral)",
   "event FeeWaived(bytes32 indexed id, uint256 amount)",
   "event OrderPlaced(bytes32 indexed id, uint256 chunks, uint256 depositLoan, uint256 borrowAssets, uint256 deadline)",
   "event ChunkFilled(bytes32 indexed id, uint256 chunk, uint256 amountIn, uint256 collateralBought)",
   "event OrderEnded(bytes32 indexed id, uint256 chunksLeft, uint256 refunded)",
   "event Migrated(bytes32 indexed id, address indexed source, uint256 collateral, uint256 debt)",
   "event TrimsSet(bytes32 indexed id, address trimmer)",
+  "event SuccessorAuthorized(address indexed next)",
+  "event SuccessorRevoked(address indexed next)",
   "error NotSuccessor()",
   "error NotKeeper()",
   "error OrderExists()",
@@ -162,31 +187,56 @@ export const accountAbi = parseAbi([
   "error TooSoon()",
   "error NotExpired()",
   "error NotOwner()",
-  "error MarketNotListed()",
-  "error RouterNotAllowed()",
   "error NothingToDo()",
   "error TooLittleReceived(uint256 received, uint256 minimum)",
-  "error BadDeviation()",
+  "error PriceBehind(uint256 received, uint256 oracleValue)",
+  "error LtvTooHigh()",
+  "error PositionMoved()",
+  "error ReservedSpent()",
   "error Expired()",
   "error Reentrancy()",
+  ...FACTORY_ERRORS,
 ]);
 
-/** SkateAccountFactory: deploys accounts and holds the listed markets, fees and router allowlist. */
+/**
+ * The previous account version (v4), for moving its positions into the current one: its successor call took the
+ * markets to settle as a list.
+ */
+export const previousAccountAbi = parseAbi([
+  `function authorizeSuccessor(address next, ${MP}[] markets)`,
+  "function owner() view returns (address)",
+  "function pendingFee(bytes32 id) view returns (uint256)",
+  "error NotSuccessor()",
+  "error NotOwner()",
+]);
+
+/** SkateAccountFactory: deploys accounts and holds the listed markets, fees, price guards and router allowlist. */
 export const accountFactoryAbi = parseAbi([
   "function accountOf(address user) view returns (address)",
   "function createAccount(address user) returns (address)",
   "function createAndCall(bytes data) returns (address account, bytes result)",
   "function marketConfig(bytes32 id) view returns (bool listed, uint16 feeBps)",
   "function feeBps(bytes32 id) view returns (uint16)",
+  "function isListed(bytes32 id) view returns (bool)",
+  "function guardOf(bytes32 id) view returns ((uint32[4] maxAge, uint16 maxPremiumBps, uint128 minChunk))",
+  `function checkOpen(${MP} mp) view returns (uint16 maxPremiumBps)`,
+  `function trimmerFor(${MP} mp) view returns (address)`,
   "function isRouter(address target) view returns (bool)",
   "function isSpender(address spender) view returns (bool)",
   "function feeRecipient() view returns (address)",
   "function keeper() view returns (address)",
   "function accountsWithOrders() view returns (address[])",
-  "function allAccounts() view returns (address[])",
+  "function accountCount() view returns (uint256)",
+  "function accountsPage(uint256 start, uint256 count) view returns (address[])",
+  "function isAccount(address account) view returns (bool)",
   "function preLiquidationOf(bytes32 id) view returns (address)",
   "function PRE_LIQUIDATION_FACTORY() view returns (address)",
+  "function successorFactory() view returns (address)",
+  "function successorFrom() view returns (uint256)",
+  "function isSuccessorAccount(address next, address owner) view returns (bool)",
+  "function isPredecessor(address factory) view returns (bool)",
   "event AccountCreated(address indexed owner, address indexed account)",
+  ...FACTORY_ERRORS,
 ]);
 
 /** Morpho PreLiquidation (lib/pre-liquidation): what skate9's gentle trims run through, one contract per market. */

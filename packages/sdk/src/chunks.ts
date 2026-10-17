@@ -30,7 +30,7 @@ import {
 
 /** Offer chunks when they save at least this share of what's swapped (Pen: "Offered when chunks save at least 0.2%"). */
 export const CHUNK_MIN_SAVING_BPS = 20;
-/** Most chunks in one order. */
+/** Most chunks in one order (SkateAccountFactory.MAX_CHUNKS). */
 export const MAX_CHUNKS = 120;
 /**
  * Chunk counts beyond what an order needs to fill buy a better price, but cost time. Past this many, more chunks are
@@ -39,10 +39,18 @@ export const MAX_CHUNKS = 120;
 export const COMFORT_CHUNKS = 20;
 /** Aim for chunks this far below the oracle beyond the pool fee, in bps. */
 export const CHUNK_TARGET_IMPACT_BPS = 10;
-/** Least seconds between fills; the keeper runs every minute. */
+/** Least seconds between fills; the keeper runs every minute (the account allows 30 at least). */
 export const CHUNK_MIN_INTERVAL_S = 50;
-/** An order left unfilled this long can only be ended (covers a weekend of frozen stock prices). */
+/** An order left unfilled this long can only be ended (covers a weekend of frozen stock prices; the account allows a
+ * week at most). */
 export const CHUNK_ORDER_LIFETIME_S = 3 * 24 * 60 * 60;
+/**
+ * The order's LTV ceiling: a fill may leave the position at most this far (WAD) above the LTV the plan lands on, so a
+ * price drop while the order fills stops it rather than piling on leverage. Never past CHUNK_LTV_MARGIN under the
+ * point trims start (or under Morpho's liquidation line without trims).
+ */
+export const CHUNK_LTV_HEADROOM = 25_000_000_000_000_000n; // 2.5 LTV points
+export const CHUNK_LTV_MARGIN = 5_000_000_000_000_000n; // 0.5 LTV points
 
 /** The later chunks: what the account reserves and the keeper fills (SkateAccount.ChunkParams). */
 export interface ChunkParams {
@@ -52,6 +60,8 @@ export interface ChunkParams {
   maxOracleDeviationBps: number;
   minInterval: number;
   deadline: bigint;
+  /** Highest LTV (WAD) a keeper fill may leave the position at. */
+  maxLtv: bigint;
 }
 
 export interface ChunkPlan {
@@ -86,7 +96,8 @@ export interface ChunkPlan {
  * Plan an open or increase to `targetLeverage` in chunks, alongside what one trade would do. Returns null when there
  * is nothing to buy. The chunk count scales with the order: enough that every chunk fills inside the oracle limit (with
  * room for slippage), and up to COMFORT_CHUNKS more to bring each chunk's price impact near CHUNK_TARGET_IMPACT_BPS.
- * At most MAX_CHUNKS (about two hours at a chunk a minute). Refuses (PriceDeviationError) only past that.
+ * At most MAX_CHUNKS (about two hours at a chunk a minute), and never below the market's minimum chunk size (null when
+ * the order is too small for two chunks). Refuses (PriceDeviationError) only past that.
  */
 export async function planChunks(p: {
   snap: MarketSnapshot;
@@ -132,15 +143,19 @@ export async function planChunks(p: {
   const room = Math.max(maxDev - Number(slip) - snap.swapFeeBps - 15, 10);
   const needed = Math.ceil(impact / room);
   const wanted = Math.min(Math.ceil(impact / CHUNK_TARGET_IMPACT_BPS), COMFORT_CHUNKS);
-  let chunks = Math.min(MAX_CHUNKS, Math.max(2, needed, wanted));
+  // The account refuses chunks under the market's minimum, which caps how finely an order can be split.
+  const minChunk = snap.guard?.minChunk ?? 0n;
+  const cap = minChunk > 0n ? Number(totalIn / minChunk < BigInt(MAX_CHUNKS) ? totalIn / minChunk : BigInt(MAX_CHUNKS)) : MAX_CHUNKS;
+  if (cap < 2) return null;
+  let chunks = Math.min(cap, Math.max(2, needed, wanted));
 
   // Check the count against a real quote, and add chunks if impact doesn't scale down as cleanly as assumed.
   let perIn = totalIn / BigInt(chunks);
   let perOut = await quoter.quote(m.pool, m.loan.address, perIn);
   let chunkDeviationBps = shortfallBps(fair(perIn), perOut, "received");
-  for (let tries = 0; chunkDeviationBps + Number(slip) > maxDev && chunks < MAX_CHUNKS && tries < 4; tries++) {
+  for (let tries = 0; chunkDeviationBps + Number(slip) > maxDev && chunks < cap && tries < 4; tries++) {
     const over = Math.max(chunkDeviationBps - snap.swapFeeBps, 1) / room;
-    chunks = Math.min(MAX_CHUNKS, Math.ceil(chunks * over * 1.1) + 1);
+    chunks = Math.min(cap, Math.ceil(chunks * over * 1.1) + 1);
     perIn = totalIn / BigInt(chunks);
     perOut = await quoter.quote(m.pool, m.loan.address, perIn);
     chunkDeviationBps = shortfallBps(fair(perIn), perOut, "received");
@@ -163,6 +178,13 @@ export async function planChunks(p: {
 
   const collateral = baseCollateral + chunkedOut;
   const debt = position.debt + totalBorrow;
+  const metrics = positionMetrics(m, { collateral, debt }, snap.oraclePrice);
+  // The order's ceiling: some room above where the plan lands, but clear of trims (or liquidation).
+  const line = snap.trims ? snap.trims.preLltv : m.params.lltv;
+  const landing = BigInt(Math.ceil(metrics.ltv * 1e6)) * 10n ** 12n;
+  const ceiling = line - CHUNK_LTV_MARGIN;
+  const maxLtv = landing + CHUNK_LTV_HEADROOM < ceiling ? landing + CHUNK_LTV_HEADROOM : ceiling;
+  if (maxLtv <= landing) throw new Error("Too close to the trim line to split into chunks");
   return {
     chunks,
     first: {
@@ -182,6 +204,7 @@ export async function planChunks(p: {
       maxOracleDeviationBps: Math.min(maxDev, chunkDeviationBps + Number(slip) + 20),
       minInterval: CHUNK_MIN_INTERVAL_S,
       deadline: snap.timestamp + BigInt(CHUNK_ORDER_LIFETIME_S),
+      maxLtv,
     },
     totalIn,
     singleOut,
@@ -192,7 +215,7 @@ export async function planChunks(p: {
     singleRefused,
     offer: singleRefused || saving * BPS >= totalIn * BigInt(CHUNK_MIN_SAVING_BPS),
     minutes: chunks - 1,
-    preview: { collateral, debt, metrics: positionMetrics(m, { collateral, debt }, snap.oraclePrice) },
+    preview: { collateral, debt, metrics },
   };
 }
 
@@ -224,6 +247,7 @@ export function accountOpenChunkedTx(ctx: AccountContext, plan: ChunkPlan, leg?:
         maxOracleDeviationBps: plan.rest.maxOracleDeviationBps,
         minInterval: plan.rest.minInterval,
         deadline: Number(plan.rest.deadline),
+        maxLtv: plan.rest.maxLtv,
       },
     ],
   });
@@ -249,6 +273,8 @@ export interface ChunkOrder {
   /** Unix seconds of the last fill (the first chunk's, at placement). */
   lastFill: number;
   deadline: number;
+  /** Highest LTV (WAD) a fill may leave the position at; 0 on an older account version without the ceiling. */
+  maxLtv: bigint;
 }
 
 /** The account's live orders, for markets this deployment knows. Empty for an undeployed account. */
@@ -271,6 +297,7 @@ export async function readOrders(client: PublicClient, d: SkateDeployment, accou
       minInterval: Number(o.minInterval),
       lastFill: Number(o.lastFill),
       deadline: Number(o.deadline),
+      maxLtv: o.maxLtv,
     });
   });
   return out;

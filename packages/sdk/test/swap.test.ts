@@ -53,6 +53,8 @@ function snapshot(): MarketSnapshot {
     priceUsd: 180,
     priceUpdatedAt: 1_790_000_000,
     priceStale: false,
+    openCheck: null,
+    guard: null,
     swapFeeBps: 5,
     poolPrice: PRICE,
     poolDeviationBps: 0,

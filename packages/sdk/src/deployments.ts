@@ -55,6 +55,9 @@ export interface RawDeployment {
   /** SkateAccountFactory and its account implementation; null before script/DeployAccounts.s.sol has run. */
   accountFactory?: string | null;
   accountImplementation?: string | null;
+  /** The account version `accountFactory` replaced, whose accounts' positions can move in (null if none). */
+  previousAccountFactory?: string | null;
+  previousAccountImplementation?: string | null;
   markets: RawMarket[];
 }
 
@@ -111,6 +114,11 @@ export interface SkateDeployment {
    * account.ts). Null on deployments without one, where the wallet itself is the Morpho borrower.
    */
   accounts: { factory: Address; implementation: Address } | null;
+  /**
+   * The skate9 account version `accounts` replaced. Its owners move their positions into the new account: the old
+   * account authorizes the new one (authorizeSuccessor), then the new one migrates each market in. Null if none.
+   */
+  previousAccounts: { factory: Address; implementation: Address } | null;
   markets: SkateMarket[];
 }
 
@@ -160,6 +168,10 @@ function toDeployment(r: RawDeployment): SkateDeployment {
     accounts:
       r.accountFactory && r.accountImplementation
         ? { factory: a(r.accountFactory), implementation: a(r.accountImplementation) }
+        : null,
+    previousAccounts:
+      r.previousAccountFactory && r.previousAccountImplementation
+        ? { factory: a(r.previousAccountFactory), implementation: a(r.previousAccountImplementation) }
         : null,
     markets: r.markets.map((m) => toMarket(r, m)),
   };

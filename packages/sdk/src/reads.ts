@@ -1,12 +1,34 @@
-import type { Address, PublicClient } from "viem";
+import { BaseError, ContractFunctionRevertedError, type Address, type PublicClient } from "viem";
 import { accountFactoryAbi, feedAbi, irmAbi, morphoAbi, oracleAbi, preLiquidationAbi, tokenAbi } from "./abis";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { accrue, rateToApy, supplyApy, toAssetsUp, utilization, type MarketState } from "./math";
 import { oraclePriceToUsd } from "./position";
 import { priceDeviationBps, readPoolSqrtPrice, sqrtPriceToOraclePrice } from "./swap";
 
-/** A collateral price older than this is "frozen": tokenized stocks outside US market hours, or a lagging feed. */
+/**
+ * A collateral price older than this looks "frozen": tokenized stocks outside US market hours, or a lagging feed. Only
+ * a hint for the app's notices: whether a position may grow is the account factory's on-chain price guard
+ * (`openCheck`), which allows each feed its own heartbeat (a day, or 100 hours for a stock over a long weekend).
+ */
 export const FEED_STALE_AFTER_S = 30 * 60;
+
+/**
+ * Whether a position may grow on a market right now, per the account factory's `checkOpen` (the same check every open
+ * and chunk fill runs on-chain): "ok"; "stale" when a feed is past its max age; "paused" when the collateral's issuer
+ * paused its price (a corporate action); "unlisted" when skate9 has delisted the market. Null when the deployment has
+ * no price guard to ask.
+ */
+export type OpenCheck = "ok" | "stale" | "paused" | "unlisted";
+
+/** A market's price guard and chunk minimum, as the account factory holds them. */
+export interface MarketGuard {
+  /** Max age in seconds of each oracle feed (BASE_FEED_1, BASE_FEED_2, QUOTE_FEED_1, QUOTE_FEED_2); 0 for unused. */
+  maxAge: readonly [number, number, number, number];
+  /** How far above the oracle value a buy may fill, in bps (0: no check). */
+  maxPremiumBps: number;
+  /** Least loan token per chunk of a chunk order. */
+  minChunk: bigint;
+}
 
 export interface MarketSnapshot {
   market: SkateMarket;
@@ -25,8 +47,12 @@ export interface MarketSnapshot {
   priceUsd: number;
   /** Collateral feed's last publish time (unix seconds). */
   priceUpdatedAt: number;
-  /** True when the collateral price is older than FEED_STALE_AFTER_S (e.g. stock market closed). */
+  /** True when the collateral price is older than FEED_STALE_AFTER_S (e.g. stock market closed): a notice hint. */
   priceStale: boolean;
+  /** Whether a position may grow right now (the factory's on-chain price guard), or null where there is none. */
+  openCheck: OpenCheck | null;
+  /** The market's price guard and chunk minimum, or null without one. */
+  guard: MarketGuard | null;
   /** The Uniswap pool's LP fee, in bps. */
   swapFeeBps: number;
   /** The pool's current price in the oracle's units (0 if the pool doesn't exist). */
@@ -52,9 +78,40 @@ export interface TrimParams {
 
 const ZERO = "0x0000000000000000000000000000000000000000";
 
+/** Ask the factory whether a position may grow on `market` now; null when this factory has no price guard. */
+async function readOpenCheck(client: PublicClient, d: SkateDeployment, market: SkateMarket): Promise<OpenCheck | null> {
+  if (!d.accounts) return null;
+  try {
+    await client.readContract({ address: d.accounts.factory, abi: accountFactoryAbi, functionName: "checkOpen", args: [market.params] });
+    return "ok";
+  } catch (err) {
+    const reverted = err instanceof BaseError ? err.walk((e) => e instanceof ContractFunctionRevertedError) : null;
+    const name = reverted instanceof ContractFunctionRevertedError ? reverted.data?.errorName : undefined;
+    if (name === "StalePrice") return "stale";
+    if (name === "PricePaused") return "paused";
+    if (name === "MarketNotListed") return "unlisted";
+    return null;
+  }
+}
+
+async function readGuard(client: PublicClient, d: SkateDeployment, market: SkateMarket): Promise<MarketGuard | null> {
+  if (!d.accounts) return null;
+  const g = await client.readContract({ address: d.accounts.factory, abi: accountFactoryAbi, functionName: "guardOf", args: [market.id] });
+  return {
+    maxAge: [g.maxAge[0], g.maxAge[1], g.maxAge[2], g.maxAge[3]],
+    maxPremiumBps: g.maxPremiumBps,
+    minChunk: g.minChunk,
+  };
+}
+
 async function readTrims(client: PublicClient, d: SkateDeployment, market: SkateMarket): Promise<TrimParams | null> {
   if (!d.accounts) return null;
-  const address = await client.readContract({ address: d.accounts.factory, abi: accountFactoryAbi, functionName: "preLiquidationOf", args: [market.id] });
+  const factory = d.accounts.factory;
+  // What accounts actually authorize: the listed contract, if it passes the factory's checks (older factories only
+  // list it).
+  const address = await client
+    .readContract({ address: factory, abi: accountFactoryAbi, functionName: "trimmerFor", args: [market.params] })
+    .catch(() => client.readContract({ address: factory, abi: accountFactoryAbi, functionName: "preLiquidationOf", args: [market.id] }));
   if (address === ZERO) return null;
   const p = await client.readContract({ address, abi: preLiquidationAbi, functionName: "preLiquidationParams" });
   return { address, preLltv: p.preLltv, preLCF1: p.preLCF1, preLCF2: p.preLCF2, preLIF1: p.preLIF1, preLIF2: p.preLIF2 };
@@ -74,7 +131,7 @@ export async function readMarketSnapshot(
   d: SkateDeployment,
   market: SkateMarket,
 ): Promise<MarketSnapshot> {
-  const [block, raw, oraclePrice, feed, sqrtPriceX96, skateFeeBps, trims] = await Promise.all([
+  const [block, raw, oraclePrice, feed, sqrtPriceX96, skateFeeBps, trims, openCheck, guard] = await Promise.all([
     client.getBlock(),
     client.readContract({ address: d.morpho, abi: morphoAbi, functionName: "market", args: [market.id] }),
     client.readContract({ address: market.params.oracle, abi: oracleAbi, functionName: "price" }),
@@ -84,6 +141,8 @@ export async function readMarketSnapshot(
       ? client.readContract({ address: d.accounts.factory, abi: accountFactoryAbi, functionName: "feeBps", args: [market.id] })
       : Promise.resolve(0),
     readTrims(client, d, market).catch(() => null),
+    readOpenCheck(client, d, market),
+    readGuard(client, d, market).catch(() => null),
   ]);
   const poolPrice = sqrtPriceToOraclePrice(market, sqrtPriceX96);
   const stored = marketTuple(raw);
@@ -108,6 +167,8 @@ export async function readMarketSnapshot(
     priceUsd: oraclePriceToUsd(market, oraclePrice),
     priceUpdatedAt: Number(feed[3]),
     priceStale: Number(block.timestamp - feed[3]) > FEED_STALE_AFTER_S,
+    openCheck,
+    guard,
     swapFeeBps: market.pool.fee / 100,
     poolPrice,
     poolDeviationBps: priceDeviationBps(poolPrice, oraclePrice),

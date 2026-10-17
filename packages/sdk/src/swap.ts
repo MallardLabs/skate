@@ -40,6 +40,12 @@ export const DEFAULT_SLIPPAGE_BPS = 30;
 export const DEFAULT_MAX_ORACLE_DEVIATION_BPS = 150;
 /** Default lifetime of a signed swap: long enough to confirm in a wallet, short enough not to be held for later. */
 export const DEFAULT_DEADLINE_SECONDS = 600;
+/**
+ * The most a skate9 account lets a swap fill below the oracle value, whatever it's asked (SkateAccountFactory):
+ * buying collateral, and selling it (an exit, wide enough for a weekend price gap).
+ */
+export const MAX_BUY_TOLERANCE_BPS = 500;
+export const MAX_SELL_TOLERANCE_BPS = 2_000;
 
 const POOL_KEY_COMPONENTS = [
   { name: "currency0", type: "address" },
@@ -233,17 +239,24 @@ export function shortfallBps(fair: bigint, actual: bigint, side: "received" | "p
   return worse > 0n ? Number((worse * BPS) / fair) : 0;
 }
 
-/** Thrown at planning time when the collateral price is older than allowed (see `refuseWhenStale`). */
+/**
+ * Thrown at planning time when the price can't be used to add leverage (see `refuseWhenStale`): a feed past its max
+ * age, or (`paused`) the collateral's issuer pausing its price for a corporate action.
+ */
 export class StalePriceError extends Error {
   constructor(
     readonly symbol: string,
     readonly ageSeconds: number,
     readonly maxSeconds: number,
     action: "increase" | "reduce" = "increase",
+    readonly reason: "stale" | "paused" = "stale",
   ) {
     super(
-      `${symbol} price hasn't updated for ${fmtAge(ageSeconds)}. ` +
-        (action === "increase" ? "Adding leverage resumes when it does." : "Try again when it does."),
+      reason === "paused"
+        ? `${symbol} price is paused by its issuer. ` +
+            (action === "increase" ? "Adding leverage resumes when it's back." : "Try again when it's back.")
+        : `${symbol} price hasn't updated for ${fmtAge(ageSeconds)}. ` +
+            (action === "increase" ? "Adding leverage resumes when it does." : "Try again when it does."),
     );
     this.name = "StalePriceError";
   }

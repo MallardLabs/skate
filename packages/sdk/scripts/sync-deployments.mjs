@@ -61,6 +61,8 @@ for (const file of readdirSync(srcDir).filter((f) => /^\d+\.json$/.test(f))) {
     keeper: d.keeper,
     accountFactory: d.accountFactory ?? null,
     accountImplementation: d.accountImplementation ?? null,
+    previousAccountFactory: d.previousAccountFactory ?? null,
+    previousAccountImplementation: d.previousAccountImplementation ?? null,
     markets,
   });
 }
