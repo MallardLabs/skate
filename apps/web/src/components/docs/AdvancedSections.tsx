@@ -1,5 +1,4 @@
 import {
-  FEED_STALE_AFTER_S,
   leverageLimits,
   oracleAmountOut,
   worstCaseEquityLossBps,
@@ -613,13 +612,14 @@ const MEV_GUARDS = [
   ["Deadline", "10 minutes. A held-back transaction can't land later."],
   ["Pool key", "Only the market's own pool: the right tokens and no hooks."],
   ["Equity cap", `Every increase is capped at ${MAX_EQUITY_LOSS_BPS / 100}% of equity. Exits aren't, so you can always leave.`],
+  ["Hard caps", "Your account never lets a buy fill more than 5% under the oracle, or a sale more than 20%, whatever it's asked."],
   [
     "Lagging feeds",
-    `If a feed falls more than ${FEED_STALE_AFTER_S / 60} minutes behind during market hours, increases wait. Reducing and closing still work.`,
+    "Each feed has a max age, checked on-chain: a day for crypto, USDG and syrupUSDG, 100 hours for stocks. Past it, increases wait. Reducing and closing still work.",
   ],
   [
     "Weekends",
-    "Stock markets keep lending while stocks are closed. Morpho prices on the last close and never checks its age, so skate9 accepts a price as old as that close. The risk is a gap at the open.",
+    "Stock markets keep lending while stocks are closed. Morpho prices on the last close, and a stock's 100 hours cover a long weekend, so skate9 accepts it too. The risk is a gap at the open.",
   ],
   ["Liquidation", "Pools can't liquidate you. Morpho prices with the oracle."],
   ["Ordering", "Robinhood Chain's sequencer is first come, first served, with no public mempool."],

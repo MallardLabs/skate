@@ -6,6 +6,7 @@ import {
   oracleFloorX36,
   readMarketSnapshot,
   readOrders,
+  readPosition,
   uniswapLeg,
   uniswapQuoter,
   accountAbi,
@@ -22,9 +23,11 @@ import { normalizePrivateKey } from '../keeper/run';
 
 /**
  * Chunk filler: every minute, after the price keeper has pulled the pools back to the oracle, fill the next chunk of
- * every live order whose wait is over, whose market's price is fresh and whose pool has recovered. Each fill is
- * bounded on-chain by the order's own oracle tolerance (SkateAccount.fillChunk); this side only picks when and how.
- * Orders past their deadline are ended, which returns the unused deposit to the owner.
+ * every live order whose wait is over, whose market's price passes the factory's guard, whose pool has recovered and
+ * whose fill stays under the order's LTV ceiling. Each fill is bounded on-chain by the order's own oracle tolerance
+ * and ceiling (SkateAccount.fillChunk); this side only picks when and how. Orders past their deadline are ended, and
+ * so are orders on a delisted market or a position that's gone (the fill ends them), which returns the unused deposit
+ * to the owner. A run stops sending after RUN_BUDGET_MS so the next minute's trims aren't held up.
  */
 
 const CHAIN_ID = robinhoodTestnet.id;
@@ -33,6 +36,10 @@ const RECOVERED_BPS = 15;
 /** Slippage allowed against the keeper's own quote. */
 const SLIPPAGE_BPS = 30n;
 const RECEIPT_TIMEOUT_MS = 20_000;
+/** Stop sending fills this long into a run; the rest wait for the next minute. */
+const RUN_BUDGET_MS = 30_000;
+const WAD = 10n ** 18n;
+const ORACLE_PRICE_SCALE = 10n ** 36n;
 
 export interface ChunkAction {
   account: Address;
@@ -57,6 +64,7 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
   const now = Number(block.timestamp);
   const quoter = uniswapQuoter(client, d);
   const actions: ChunkAction[] = [];
+  const started = Date.now();
 
   const send = async (to: Address, data: Hex): Promise<Hex> => {
     const gas = ((await client.estimateGas({ account: keeper.address, to, data })) * 13n) / 10n;
@@ -78,6 +86,10 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
       const symbol = o.market.symbol;
       const chunk = `${o.chunksTotal - o.chunksLeft + 1}/${o.chunksTotal}`;
       try {
+        if (Date.now() - started > RUN_BUDGET_MS) {
+          actions.push({ account, symbol, action: 'waiting', chunk, reason: 'next run' });
+          continue;
+        }
         if (now > o.deadline) {
           const txHash = await send(account, encodeFunctionData({ abi: accountAbi, functionName: 'expireOrder', args: [o.market.id] }));
           actions.push({ account, symbol, action: 'expired', chunk, txHash });
@@ -88,8 +100,17 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
           continue;
         }
         const snap = await readMarketSnapshot(client as PublicClient, d, o.market);
-        if (snap.priceStale) {
-          actions.push({ account, symbol, action: 'waiting', chunk, reason: 'price frozen' });
+        const position = await readPosition(client as PublicClient, d, snap, account);
+        // A delisted market or a position that's gone: the fill ends the order and refunds the deposit.
+        if (snap.openCheck === 'unlisted' || (position.collateral === 0n && position.borrowShares === 0n)) {
+          const tx = fillChunkTx(account, o.market, 0n, uniswapLeg(d, o.market, o.market.loan.address, account, { minAmountOut: 1n, minPriceX36: 1n, deadline: block.timestamp + 300n }));
+          const txHash = await send(tx.to, tx.data);
+          actions.push({ account, symbol, action: 'expired', chunk, txHash, reason: 'order ended' });
+          continue;
+        }
+        const blocked = snap.openCheck !== null ? snap.openCheck !== 'ok' : snap.priceStale;
+        if (blocked) {
+          actions.push({ account, symbol, action: 'waiting', chunk, reason: snap.openCheck === 'paused' ? 'price paused' : 'price frozen' });
           continue;
         }
         if (snap.poolDeviationBps > RECOVERED_BPS) {
@@ -107,6 +128,15 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
         }
         const planned = (quoted * (10_000n - SLIPPAGE_BPS)) / 10_000n;
         const minOut = planned > floor ? planned : floor;
+        // The order's LTV ceiling, at the expected fill: past it the account would refuse (the price fell since the
+        // order was placed), so wait for it to recover or the order to expire.
+        if (o.maxLtv > 0n) {
+          const value = ((position.collateral + quoted) * snap.oraclePrice) / ORACLE_PRICE_SCALE;
+          if ((position.debt + borrow) * WAD > value * o.maxLtv) {
+            actions.push({ account, symbol, action: 'waiting', chunk, reason: 'over the LTV ceiling' });
+            continue;
+          }
+        }
         const leg = uniswapLeg(d, o.market, o.market.loan.address, account, {
           minAmountOut: minOut,
           minPriceX36: oracleFloorX36(snap.oraclePrice, 'buyCollateral', o.maxOracleDeviationBps),

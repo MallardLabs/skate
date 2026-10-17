@@ -1,4 +1,4 @@
-import { accountAbi, cancelOrderTx, readOrders, type ChunkOrder, type SkateMarket } from "@skate/sdk";
+import { accountAbi, cancelOrderTx, readOrders, type ChunkOrder, type MarketSnapshot, type SkateMarket } from "@skate/sdk";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Address, Hex, PublicClient } from "viem";
@@ -125,7 +125,9 @@ export function useOrders() {
 
   const current = useMemo(() => {
     if (!account || !live.data) return [];
-    return live.data.map((o) => toIsland(o, account, !!snaps.data?.[o.market.symbol]?.priceStale));
+    // Fills wait while the price can't be used to add leverage (the factory's guard; the 30-minute hint without one).
+    const waiting = (s: MarketSnapshot | undefined) => !!s && (s.openCheck !== null ? s.openCheck !== "ok" : s.priceStale);
+    return live.data.map((o) => toIsland(o, account, waiting(snaps.data?.[o.market.symbol])));
   }, [account, live.data, snaps.data]);
 
   // Each chunk changes the position: refresh positions, balances and activity when one lands or an order ends.

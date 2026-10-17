@@ -15,7 +15,7 @@ import { friendlyError, type ErrorContext } from "./errors";
 export type StepStatus = "todo" | "wallet" | "pending" | "done" | "error";
 
 export interface TxStep {
-  id: "approve" | "authorize" | "move" | "submit";
+  id: "approve" | "prepare" | "authorize" | "move" | "submit";
   label: string;
   hint: string;
   status: StepStatus;
@@ -50,6 +50,11 @@ export interface TxJob {
    */
   move?: { authorized: Address; nonce: bigint };
   /**
+   * Transactions sent before the main one, as one step (e.g. moving from an older skate9 account: create the new
+   * account, then let it take the old one's positions over).
+   */
+  prepare?: { label: string; txs: TxRequest[] };
+  /**
    * Builds the transaction once the (optional) signatures are known. May re-read chain state and re-plan, so the
    * amounts are fresh at send time rather than when the user first looked at the preview.
    */
@@ -68,7 +73,7 @@ async function estimateTxGas(client: PublicClient, account: Address, tx: TxReque
   return ((await client.estimateGas({ account, to: tx.to, data: tx.data })) * 13n) / 10n;
 }
 
-export function planSteps(job: Pick<TxJob, "approve" | "authorizeNonce" | "move" | "submitLabel">): TxStep[] {
+export function planSteps(job: Pick<TxJob, "approve" | "authorizeNonce" | "move" | "prepare" | "submitLabel">): TxStep[] {
   const steps: TxStep[] = [];
   if (job.approve) {
     steps.push({
@@ -77,6 +82,10 @@ export function planSteps(job: Pick<TxJob, "approve" | "authorizeNonce" | "move"
       hint: job.approve.unlimited ? "Unlimited, asked once" : "Exact amount",
       status: "todo",
     });
+  }
+  if (job.prepare) {
+    const n = job.prepare.txs.length;
+    steps.push({ id: "prepare", label: job.prepare.label, hint: n > 1 ? `${n} transactions` : "One transaction", status: "todo" });
   }
   if (job.authorizeNonce !== undefined) {
     steps.push({
@@ -112,7 +121,15 @@ export function useTxRunner(onSuccess?: () => void) {
       busy.current = true;
       setRunning(true);
       setSteps(planSteps(job));
-      let current: TxStep["id"] = job.approve ? "approve" : job.authorizeNonce !== undefined ? "authorize" : job.move ? "move" : "submit";
+      let current: TxStep["id"] = job.approve
+        ? "approve"
+        : job.prepare
+          ? "prepare"
+          : job.authorizeNonce !== undefined
+            ? "authorize"
+            : job.move
+              ? "move"
+              : "submit";
       const chainId = job.chainId as (typeof config)["chains"][number]["id"];
       try {
         if (getAccount(config).chainId !== job.chainId) await switchChain(config, { chainId });
@@ -131,6 +148,19 @@ export function useTxRunner(onSuccess?: () => void) {
           const r = await waitForTransactionReceipt(config, { hash, chainId });
           if (r.status !== "success") throw new Error("Approval reverted.");
           patch("approve", { status: "done" });
+        }
+
+        if (job.prepare) {
+          current = "prepare";
+          for (const tx of job.prepare.txs) {
+            patch("prepare", { status: "wallet" });
+            const gas = await estimateTxGas(job.client, job.user, tx);
+            const hash = await sendTransaction(config, { to: tx.to, data: tx.data, gas, chainId });
+            patch("prepare", { status: "pending", hash });
+            const r = await waitForTransactionReceipt(config, { hash, chainId });
+            if (r.status !== "success") throw new Error("Transaction reverted.");
+          }
+          patch("prepare", { status: "done" });
         }
 
         let authorization: SignedAuthorization | undefined;

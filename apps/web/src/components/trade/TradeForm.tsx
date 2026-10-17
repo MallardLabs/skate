@@ -131,7 +131,7 @@ export function TradeForm({
       </div>
 
       {/* A stale price is already the frozen-price notice above: one notice, not two. */}
-      {t.problem && !(t.problem.stale && t.snap?.priceStale) ? (
+      {t.problem && !(t.problem.stale && (t.snap?.priceStale || t.snap?.openCheck === "paused")) ? (
         <Notice tone="danger" icon={CircleAlert} lead={t.problem.lead} body={t.problem.body} defaultOpen />
       ) : (
         t.plan && t.snap && <Summary t={t} cmp={cmp} onCompare={onCompare} />

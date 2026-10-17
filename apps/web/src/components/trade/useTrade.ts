@@ -194,7 +194,7 @@ export function useTrade(market: SkateMarket) {
         addLoan: settled.asset === "loan" ? raw : 0n,
         targetLeverage: settled.lev,
         slippageBps: settled.slip,
-        ...increaseOptions(market.symbol),
+        ...increaseOptions(snap!),
         quoter: quoter!,
       });
       return { ...p, symbol: market.symbol };
@@ -327,7 +327,7 @@ export function useTrade(market: SkateMarket) {
           addLoan: asset === "loan" ? amountRaw : 0n,
           targetLeverage: lev,
           slippageBps: slip,
-          ...increaseOptions(market.symbol),
+          ...increaseOptions(fresh),
           quoter,
         });
         return openTx(deployment, market, h, p, authorization);

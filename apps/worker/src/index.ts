@@ -7,6 +7,7 @@ import { getFunding } from './funding';
 import { CORS_HEADERS, errorMessage, json } from './http';
 import { runChunks } from './chunks/run';
 import { runTrims } from './trims/run';
+import { runFeeCheckpoints } from './fees/run';
 import { runKeeper } from './keeper/run';
 import { keeperStatus } from './keeper/status';
 import { runRates } from './rates/run';
@@ -77,13 +78,17 @@ export default {
         await runKeeper(env).catch((err) => {
           console.error('[keeper] run crashed:', err);
         });
-        // Chunk orders fill right after the pools are pulled back to the oracle.
-        await runChunks(env).catch((err) => {
-          console.error('[chunks] run crashed:', err);
-        });
-        // Gentle trims for positions sliding toward liquidation.
+        // Gentle trims for positions sliding toward liquidation, before anything that could hold them up.
         await runTrims(env).catch((err) => {
           console.error('[trims] run crashed:', err);
+        });
+        // Debt repaid outside an account stops counting toward skate9's fee as soon as it's seen.
+        await runFeeCheckpoints(env).catch((err) => {
+          console.error('[fees] run crashed:', err);
+        });
+        // Chunk orders fill once the pools are pulled back to the oracle (each run has a time budget).
+        await runChunks(env).catch((err) => {
+          console.error('[chunks] run crashed:', err);
         });
         await runRates(env).catch((err) => {
           console.error('[rates] run crashed:', err);

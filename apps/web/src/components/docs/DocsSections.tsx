@@ -264,7 +264,14 @@ const FAQ = [
     "It loops syrupUSDG, Maple's yield-bearing dollar: borrow USDG against it and buy more, in one transaction. It beats holding while the borrow rate stays below the native yield. The risks: a borrow rate past break-even loses money, and closing with a swap needs the pool near Maple's rate; if it isn't, close by repaying with USDG from your wallet.",
   ],
   ["Why do stock prices gap?", "Stock feeds follow market hours. Over a weekend the price stands still, then can jump at the open."],
-  ["What does skate9 charge?", "Nothing on testnet. You pay the borrow rate, the pool's swap fee and gas."],
+  [
+    "What does skate9 charge?",
+    "A share of the interest: 10% on longs, 1% on Earn. It's in the borrow rate skate9 shows. You also pay the pool's swap fee and gas.",
+  ],
+  [
+    "What if I repay outside skate9?",
+    "The fee still counts that debt until skate9 sees the repayment, usually within a minute. With no debt left, it's taken from your collateral.",
+  ],
 ] as const;
 
 export function Faq() {

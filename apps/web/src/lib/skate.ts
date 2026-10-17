@@ -6,6 +6,7 @@ import {
   readHolder,
   readMarketSnapshot,
   readPosition,
+  readPreviousAccount,
   readWallet,
   uniswapQuoter,
   tokenAbi,
@@ -92,13 +93,15 @@ export const isYieldMarket = (symbol: string) =>
 export const MAX_EQUITY_LOSS_BPS = 200;
 
 /**
- * Options for every plan that adds leverage: the equity cap, and how old a price may be. A stock's price freezes while
- * its market is closed (the 24/5 session's weekend). Morpho keeps lending and liquidating against that last price, so
- * skate9 lets you open on it too, accepting a price as old as the last close; the notice warns about the gap at the
- * open. A stale price at any other time means the feed is lagging, and adding leverage waits for it.
+ * Options for every plan that adds leverage: the equity cap, and how old a price may be. Where the account factory has
+ * a price guard (the snapshot's `openCheck`), it decides, exactly as the account will on-chain: each feed gets its own
+ * heartbeat, and a stock's 100 hours cover a weekend on the last close (Morpho keeps lending and liquidating against
+ * it too; the notice warns about the gap at the open). Without one, a stock may open on a price as old as the last
+ * close, and a stale price at any other time means the feed is lagging, so adding leverage waits for it.
  */
-export function increaseOptions(symbol: string, nowMs = Date.now()): { maxEquityLossBps: number; maxStalenessSeconds?: number } {
-  const closedAt = marketMeta(symbol).kind === "stock" ? lastUsEquityClose(nowMs) : null;
+export function increaseOptions(snap: MarketSnapshot, nowMs = Date.now()): { maxEquityLossBps: number; maxStalenessSeconds?: number } {
+  if (snap.openCheck !== null) return { maxEquityLossBps: MAX_EQUITY_LOSS_BPS };
+  const closedAt = marketMeta(snap.market.symbol).kind === "stock" ? lastUsEquityClose(nowMs) : null;
   if (closedAt === null) return { maxEquityLossBps: MAX_EQUITY_LOSS_BPS };
   return { maxEquityLossBps: MAX_EQUITY_LOSS_BPS, maxStalenessSeconds: Math.ceil((nowMs - closedAt) / 1000) + FEED_STALE_AFTER_S };
 }
@@ -182,24 +185,42 @@ export interface PositionView {
   market: SkateMarket;
   snap: MarketSnapshot;
   position: UserPosition;
-  /** Who holds it on Morpho: the skate9 account, or the wallet for positions opened before accounts. */
+  /**
+   * Who holds it on Morpho: the skate9 account, the wallet's account on the previous skate9 version (`previous`, to be
+   * moved), or the wallet for positions opened before accounts.
+   */
   holder: Holder;
   /** skate9's fee owed so far (0 for wallet-held positions, which pay none). */
   feeOwed: bigint;
 }
 
+/** The wallet's account on the previous skate9 version, when it has one (its positions are moved to the new one). */
+export function usePreviousAccount() {
+  const { chainId, deployment, address } = useNetwork();
+  const client = useSkateClient(chainId);
+  return useQuery({
+    queryKey: [...skateKeys.holder(chainId, address), "previous"],
+    enabled: !!deployment?.previousAccounts && !!client && !!address,
+    staleTime: 60_000,
+    queryFn: () => readPreviousAccount(client!, deployment!, address as Address),
+  });
+}
+
 /**
  * The connected user's position in every market (including empty ones), one per market: the account's, unless only
- * the wallet holds one there (a position from before accounts, still managed with the old bundles).
+ * the wallet's account on the previous skate9 version holds one there (to be moved), or only the wallet (a position
+ * from before accounts, still managed with the old bundles).
  */
 export function usePositions() {
   const { chainId, deployment, address } = useNetwork();
   const client = useSkateClient(chainId);
   const snaps = useSnapshots();
   const holder = useHolder();
+  const previous = usePreviousAccount();
+  const prev = previous.data ?? null;
   return useQuery({
-    queryKey: [...skateKeys.positions(chainId, address), snaps.dataUpdatedAt, holder.data?.address, holder.data?.kind === "account" && holder.data.deployed],
-    enabled: !!deployment && !!client && !!address && !!snaps.data && !!holder.data,
+    queryKey: [...skateKeys.positions(chainId, address), snaps.dataUpdatedAt, holder.data?.address, holder.data?.kind === "account" && holder.data.deployed, prev],
+    enabled: !!deployment && !!client && !!address && !!snaps.data && !!holder.data && (!deployment.previousAccounts || previous.isFetched),
     placeholderData: (prev) => prev,
     queryFn: async (): Promise<PositionView[]> => {
       const data = snaps.data!;
@@ -211,11 +232,17 @@ export function usePositions() {
           if (h.kind === "wallet") {
             return { market, snap, holder: h, feeOwed: 0n, position: await readPosition(client!, deployment!, snap, h.address) };
           }
-          const [inAccount, inWallet, fees] = await Promise.all([
+          const old: Holder | null = prev ? { kind: "account", address: prev, deployed: true, previous: true } : null;
+          const [inAccount, inWallet, inOld, fees] = await Promise.all([
             h.deployed ? readPosition(client!, deployment!, snap, h.address) : Promise.resolve(EMPTY),
             readPosition(client!, deployment!, snap, wallet.address),
+            old ? readPosition(client!, deployment!, snap, old.address) : Promise.resolve(EMPTY),
             readAccountFeeState(client!, h, market),
           ]);
+          if (!hasPosition(inAccount) && old && hasPosition(inOld)) {
+            const oldFees = await readAccountFeeState(client!, old, market);
+            return { market, snap, holder: old, feeOwed: feeOwed(snap, inOld.borrowShares, oldFees), position: inOld };
+          }
           if (!hasPosition(inAccount) && hasPosition(inWallet)) return { market, snap, holder: wallet, feeOwed: 0n, position: inWallet };
           return { market, snap, holder: h, feeOwed: feeOwed(snap, inAccount.borrowShares, fees), position: inAccount };
         }),

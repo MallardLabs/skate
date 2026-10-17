@@ -108,7 +108,7 @@ export function LeverageTab({ view, metrics, onBusy, onShare }: TabProps) {
     queryFn: async () => {
       const tag = tagOf(String(settled), position);
       if (direction === "up")
-        return { tag, ...(await planIncrease({ snap, position, targetLeverage: settled, ...increaseOptions(snap.market.symbol), quoter: ctx.quoter! })) };
+        return { tag, ...(await planIncrease({ snap, position, targetLeverage: settled, ...increaseOptions(snap), quoter: ctx.quoter! })) };
       return { tag, ...(await planDecrease({ snap, position, targetLeverage: settled, quoter: ctx.quoter!, feeOwed: view.feeOwed })) };
     },
   });
@@ -150,7 +150,7 @@ export function LeverageTab({ view, metrics, onBusy, onShare }: TabProps) {
         build: async (authorization) => {
           const f = await freshState(ctx, market);
           if (up) {
-            const fp = await planIncrease({ snap: f.snap, position: f.position, targetLeverage: t, ...increaseOptions(snap.market.symbol), quoter: ctx.quoter! });
+            const fp = await planIncrease({ snap: f.snap, position: f.position, targetLeverage: t, ...increaseOptions(snap), quoter: ctx.quoter! });
             return openTx(ctx.deployment!, market, ctx.holder, fp, authorization);
           }
           const fp = await planDecrease({ ...f, targetLeverage: t, quoter: ctx.quoter! });
@@ -323,7 +323,7 @@ export function AddTab({ view, metrics, onBusy, onShare }: TabProps) {
           position,
           addCollateral: add,
           targetLeverage: keepLev,
-          ...increaseOptions(snap.market.symbol),
+          ...increaseOptions(snap),
           quoter: ctx.quoter!,
         });
         return { tag, preview: fp.preview };
@@ -383,7 +383,7 @@ export function AddTab({ view, metrics, onBusy, onShare }: TabProps) {
             position: f.position,
             addCollateral: amt,
             targetLeverage: keepLev,
-            ...increaseOptions(snap.market.symbol),
+            ...increaseOptions(snap),
             quoter: ctx.quoter!,
           });
           return openTx(ctx.deployment!, market, ctx.holder, fp, authorization);

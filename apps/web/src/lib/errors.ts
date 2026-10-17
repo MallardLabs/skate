@@ -1,9 +1,10 @@
-import { morphoErrors, PriceDeviationError, StalePriceError, universalRouterAbi } from "@skate/sdk";
+import { accountAbi, morphoErrors, PriceDeviationError, StalePriceError, universalRouterAbi } from "@skate/sdk";
 import { BaseError, decodeErrorResult, type Hex, UserRejectedRequestError } from "viem";
 import { isYieldMarket } from "./skate";
 
 const errorAbi = [
   ...universalRouterAbi,
+  ...accountAbi.filter((x) => x.type === "error"),
   { type: "error", name: "Error", inputs: [{ name: "message", type: "string" }] },
 ] as const;
 
@@ -39,6 +40,39 @@ function deviationMessage(ctx: ErrorContext): string {
       ? `Pool is below ${ctx.symbol}'s rate. Close with your USDG instead, or wait.`
       : `Pool price is too far from ${ctx.symbol}'s rate. Try a smaller amount or wait.`;
   return "Pool price is too far from the oracle. Try a smaller amount or wait.";
+}
+
+/** The skate9 account's (and its factory's) own refusals, in words. */
+function accountMessage(name: string, ctx: ErrorContext): string | null {
+  const sym = ctx.symbol ?? "The";
+  switch (name) {
+    case "TooLittleReceived":
+      return "Swap filled below your limit. Nothing was traded.";
+    case "PriceBehind":
+      return "Pool trades far under the oracle, so the price may be stale. Try again later.";
+    case "StalePrice":
+      return `${sym} price is too old to add leverage. Closing still works.`;
+    case "PricePaused":
+      return `${sym} price is paused by its issuer. Closing still works.`;
+    case "OracleUnavailable":
+      return "Price unavailable. Closing still works.";
+    case "MarketNotListed":
+      return "This market is closed to new positions.";
+    case "LtvTooHigh":
+      return "Would go past the order's LTV limit.";
+    case "PositionMoved":
+      return "Route touched your position. Nothing was traded.";
+    case "ReservedSpent":
+      return "Would spend your open order's deposit. Cancel the order first.";
+    case "BadOrder":
+      return "Order isn't allowed. Try fewer chunks or a larger amount.";
+    case "BadDeviation":
+      return "Price limit is too wide.";
+    case "NotSuccessor":
+      return "Move isn't ready yet. Try again later.";
+    default:
+      return null;
+  }
 }
 
 /** Which market an action is on, and whether it reduces the position. */
@@ -86,6 +120,8 @@ export function friendlyError(e: unknown, ctx: ErrorContext = {}): string {
         return "Transaction expired. Nothing was traded.";
       }
       if (decoded.errorName === "Error") return fromRevertString(String(decoded.args[0]));
+      const account = accountMessage(decoded.errorName, ctx);
+      if (account) return account;
     } catch {
       /* not an error we know how to decode */
     }
