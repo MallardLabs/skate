@@ -117,6 +117,8 @@ That is a new lending protocol with a cold start, so I don't recommend it.
 - It only calls Bundler3, and it authorizes a fixed list of contracts: GeneralAdapter1, Morpho's PreLiquidation, and the split-order logic if that's a separate contract.
 - The owner can always act through the account, including closing with no skate9 server running.
 
+As built (account v5): anyone can repay an account's debt straight on Morpho, so the account remembers the position it last left. If debt disappears without collateral leaving (a trim or liquidation always takes collateral), the fee is charged on the debt it last held. With no debt left to borrow against, the fee is taken in collateral at the oracle price. A fee that can't be delivered (a frozen recipient, no price) stays pending rather than blocking an exit.
+
 **What changes in this codebase.**
 - **Bundles** (`packages/sdk/src/bundles.ts`):
   - **Who acts:** GeneralAdapter1 borrows and withdraws on behalf of `initiator()`, the address that called `Bundler3.multicall` (`GeneralAdapter1.sol:240–248, 327–334`). So the account must call `multicall` itself: the wallet calls `account.execute(bundle)`, which calls Bundler3.
