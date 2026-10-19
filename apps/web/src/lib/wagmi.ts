@@ -143,7 +143,9 @@ const wallets: WalletList = [
       metaMaskWallet,
       rabbyWallet,
       coinbaseWallet,
-      ...(WALLETCONNECT_PROJECT_ID ? [walletConnectWallet, rainbowWallet, trustWallet, phantomWallet] : []),
+      // Phantom is injected-only, so it needs no WalletConnect id.
+      phantomWallet,
+      ...(WALLETCONNECT_PROJECT_ID ? [walletConnectWallet, rainbowWallet, trustWallet] : []),
     ],
   },
 ];
@@ -204,6 +206,12 @@ export function explorerTxUrl(chainId: number, hash: string): string | null {
   const c = chains.find((x) => x.id === chainId);
   const base = c?.blockExplorers?.default.url;
   return base ? `${base}/tx/${hash}` : null;
+}
+
+export function explorerAddressUrl(chainId: number, address: string): string | null {
+  const c = chains.find((x) => x.id === chainId);
+  const base = c?.blockExplorers?.default.url;
+  return base ? `${base}/address/${address}` : null;
 }
 
 export const chainName = (chainId: number) => chains.find((c) => c.id === chainId)?.name ?? `Chain ${chainId}`;

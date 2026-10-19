@@ -60,6 +60,11 @@ export interface TxJob {
    */
   build: (authorization?: SignedAuthorization, move?: [SignedAuthorization, SignedAuthorization]) => TxRequest | Promise<TxRequest>;
   submitLabel: string;
+  /**
+   * Runs once the main transaction's receipt says success. Anything that records the action locally belongs here, so
+   * a rejection or a revert leaves the old record alone.
+   */
+  onConfirmed?: () => void;
   /** The market and direction, so a refused swap is explained in the market's terms. */
   errorContext?: ErrorContext;
 }
@@ -210,6 +215,7 @@ export function useTxRunner(onSuccess?: () => void) {
         const r = await waitForTransactionReceipt(config, { hash, chainId });
         if (r.status !== "success") throw new Error("Transaction reverted.");
         patch("submit", { status: "done" });
+        job.onConfirmed?.();
         onSuccess?.();
         return hash;
       } catch (e) {

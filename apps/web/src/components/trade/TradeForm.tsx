@@ -10,6 +10,7 @@ import { rise, T } from "../intro/timeline";
 import { LeverageReadout, LeverageRuler } from "../LeverageRuler";
 import { FrozenPriceNotice, MarketHoursChip } from "../MarketNotices";
 import { ActionButton, AssetMark, IconButton, Notice, Popover, Segmented, Skeleton, Toggle } from "../ui";
+import { SendsTo } from "../SendsTo";
 import { DepositTile } from "./DepositTile";
 import { fmtLevShort, fmtPct0, type CostCompare } from "./lib";
 import { paidBorrowApy, skateShareApy } from "../../lib/compare";
@@ -145,8 +146,14 @@ export function TradeForm({
       )}
 
       {t.chunk && t.plan && !t.problem && <RouteRow t={t} />}
+      {t.orderLive && t.amountRaw > 0n && (
+        <p className="flex items-center gap-2 px-1 py-1.5 text-[13px] font-medium text-ink-3">
+          <Layers width={15} height={15} aria-hidden className="shrink-0 text-ink-3" />
+          An order is already filling
+        </p>
+      )}
 
-      <div ref={rows[4]} className="pt-2">
+      <div ref={rows[4]} className="flex flex-col gap-2.5 pt-2">
         <ActionButton
           chainId={t.chainId}
           label={t.existingMetrics ? `Increase to ${fmtLev(t.lev)}` : `Open ${fmtLevShort(t.lev)} long`}
@@ -154,6 +161,7 @@ export function TradeForm({
           running={t.runner.running}
           onClick={onSubmit}
         />
+        {t.connected && <SendsTo chainId={t.chainId} deployment={t.deployment} holder={t.holder} />}
       </div>
     </div>
   );

@@ -13,11 +13,17 @@ import {
   type Threshold,
   yieldThreshold,
 } from "../lib/alerts";
+import { useConfig } from "wagmi";
+import { signMessage } from "wagmi/actions";
 import { cn } from "../lib/cn";
+import { friendlyError } from "../lib/errors";
 import { useNetwork } from "../lib/skate";
 import { IconButton, Popover, Segmented, Skeleton, Spinner, Toggle } from "./ui";
 
 type Permission = ReturnType<typeof notificationPermission>;
+
+/** The wallet said no to the signature. */
+const declined = (e: unknown) => friendlyError(e).startsWith("Declined");
 
 /** Liquidation alerts bell for the header: settings popover, plus the browser-notification watcher. */
 export function AlertsButton() {
@@ -78,6 +84,7 @@ function AlertsPanel({
   setPermission: (p: Permission) => void;
 }) {
   const config = useAlertsConfig(true);
+  const wagmiConfig = useConfig();
   const [linking, setLinking] = useState(false);
   const [justLinked, setJustLinked] = useState(false);
   const [tgError, setTgError] = useState<string | null>(null);
@@ -109,7 +116,7 @@ function AlertsPanel({
     // Open the tab inside the click so popup blockers allow it, then point it at the link.
     const tab = window.open("", "_blank");
     try {
-      const url = await requestTelegramLink(address, settings.threshold);
+      const url = await requestTelegramLink(address, settings.threshold, (message) => signMessage(wagmiConfig, { message }));
       if (tab) {
         tab.opener = null;
         tab.location.href = url;
@@ -119,7 +126,7 @@ function AlertsPanel({
     } catch (e) {
       console.warn("[skate9] telegram link failed", e);
       tab?.close();
-      setTgError("Couldn't reach the alerts service.");
+      setTgError(declined(e) ? "Declined in wallet." : "Couldn't reach the alerts service.");
     } finally {
       setLinking(false);
     }

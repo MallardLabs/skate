@@ -36,7 +36,7 @@ import {
   useWalletState,
 } from "../../lib/skate";
 import { useTxRunner } from "../../lib/tx";
-import { saveOrderMeta } from "../../lib/orders";
+import { saveOrderMeta, useHasLiveOrder, type OrderMeta } from "../../lib/orders";
 import { useDebounced } from "../../lib/useDebounced";
 
 const ZERO: UserPosition = { collateral: 0n, borrowShares: 0n, debt: 0n };
@@ -200,8 +200,10 @@ export function useTrade(market: SkateMarket) {
       return { ...p, symbol: market.symbol };
     },
   });
+  // The account takes one order per market: while one is filling, this trade can only go out at once.
+  const orderLive = useHasLiveOrder(holder?.kind === "account" ? market.id : undefined);
   // Chunks need a skate9 account (the keeper fills the rest through it).
-  const chunkable = holder?.kind === "account";
+  const chunkable = holder?.kind === "account" && !orderLive;
   // This market's position is still held by the wallet (from before accounts): it has to move to get chunks.
   const walletHeld = holder?.kind === "wallet" && !!deployment?.accounts && !!existing && hasPosition(existing);
   const chunkQuery = useQuery({
@@ -218,13 +220,14 @@ export function useTrade(market: SkateMarket) {
         addLoan: settled.asset === "loan" ? raw : 0n,
         targetLeverage: settled.lev,
         slippageBps: settled.slip,
+        ...increaseOptions(snap!),
         quoter: quoter!,
       });
       return { plan: c, symbol: market.symbol };
     },
   });
   const chunk =
-    chunkQuery.data?.symbol === market.symbol && amountRaw > 0n && !chunkQuery.isError && chunkQuery.data.plan?.offer
+    chunkable && chunkQuery.data?.symbol === market.symbol && amountRaw > 0n && !chunkQuery.isError && chunkQuery.data.plan?.offer
       ? chunkQuery.data.plan
       : null;
   // One trade too far below the oracle (the pool can't take it at once): only chunks are offered.
@@ -278,6 +281,8 @@ export function useTrade(market: SkateMarket) {
     const w = wallet.data;
     const met = planData.preview.metrics;
     const chunked = route === "chunks" && h.kind === "account" && !!chunk;
+    // The island's leverage and saving for a chunk order, written only once the order is on chain.
+    let meta: OrderMeta | null = null;
     setTx({
       ...(chunked && { chunks: chunk.chunks }),
       symbol: market.symbol,
@@ -301,6 +306,9 @@ export function useTrade(market: SkateMarket) {
       authorizeNonce: authorizeNonceFor(h, w),
       submitLabel: loop ? (existingMetrics ? "Add to loop" : "Open loop") : existingMetrics ? "Increase position" : "Open position",
       errorContext: { symbol: market.symbol },
+      onConfirmed: () => {
+        if (meta) saveOrderMeta(h.address, market.id, meta);
+      },
       build: async (authorization) => {
         // Re-plan against fresh chain state so amounts match the block the transaction lands in.
         const fresh = await readMarketSnapshot(client, deployment, market);
@@ -313,11 +321,12 @@ export function useTrade(market: SkateMarket) {
             addLoan: asset === "loan" ? amountRaw : 0n,
             targetLeverage: lev,
             slippageBps: slip,
+            ...increaseOptions(fresh),
             quoter,
           });
           if (!c) throw new Error("Nothing to buy");
           // The island shows the order's leverage and expected saving; the chain only knows amounts.
-          saveOrderMeta(h.address, market.id, { symbol: market.symbol, lev, chunks: c.chunks, saving: c.saving.toString(), placedAt: Date.now() });
+          meta = { symbol: market.symbol, lev, chunks: c.chunks, saving: c.saving.toString(), placedAt: Date.now() };
           return accountOpenChunkedTx({ deployment, market, account: h }, c);
         }
         const p = await planIncrease({
@@ -339,6 +348,9 @@ export function useTrade(market: SkateMarket) {
   return {
     market,
     chainId,
+    deployment,
+    /** Who takes this trade: the skate9 account, or the wallet for an older position. */
+    holder,
     snap,
     snapsError: snaps.isError && !snap,
     wallet: wallet.data,
@@ -375,6 +387,8 @@ export function useTrade(market: SkateMarket) {
     /** One trade's plan, for the route row's "Now" side. */
     single: singleData,
     walletHeld,
+    /** This market already has a chunk order filling, so only one trade is offered. */
+    orderLive,
     problem,
     equityUsd,
     liqDistance,

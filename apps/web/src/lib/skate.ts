@@ -241,10 +241,10 @@ export function usePositions() {
           ]);
           if (!hasPosition(inAccount) && old && hasPosition(inOld)) {
             const oldFees = await readAccountFeeState(client!, old, market);
-            return { market, snap, holder: old, feeOwed: feeOwed(snap, inOld.borrowShares, oldFees), position: inOld };
+            return { market, snap, holder: old, feeOwed: feeOwed(snap, inOld, oldFees), position: inOld };
           }
           if (!hasPosition(inAccount) && hasPosition(inWallet)) return { market, snap, holder: wallet, feeOwed: 0n, position: inWallet };
-          return { market, snap, holder: h, feeOwed: feeOwed(snap, inAccount.borrowShares, fees), position: inAccount };
+          return { market, snap, holder: h, feeOwed: feeOwed(snap, inAccount, fees), position: inAccount };
         }),
       );
     },

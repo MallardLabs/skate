@@ -49,6 +49,7 @@ function accountMessage(name: string, ctx: ErrorContext): string | null {
     case "TooLittleReceived":
       return "Swap filled below your limit. Nothing was traded.";
     case "PriceBehind":
+    case "PoolBelowOracle":
       return "Pool trades far under the oracle, so the price may be stale. Try again later.";
     case "StalePrice":
       return `${sym} price is too old to add leverage. Closing still works.`;
@@ -64,6 +65,8 @@ function accountMessage(name: string, ctx: ErrorContext): string | null {
       return "Route touched your position. Nothing was traded.";
     case "ReservedSpent":
       return "Would spend your open order's deposit. Cancel the order first.";
+    case "OrderExists":
+      return "This market already has an order filling.";
     case "BadOrder":
       return "Order isn't allowed. Try fewer chunks or a larger amount.";
     case "BadDeviation":

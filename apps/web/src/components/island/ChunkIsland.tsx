@@ -110,7 +110,7 @@ function Compact({ orders, now }: { orders: IslandOrder[]; now: number }) {
 /** One order inside the open card: ring, title, time, what's filled and saved, and Cancel. */
 function OrderCard({ o, now, onCollapse, onDismiss }: { o: IslandOrder; now: number; onCollapse: () => void; onDismiss: () => void }) {
   const live = o.status === "filling" || o.status === "paused";
-  const { state, cancel } = useCancelOrder(o, onCollapse);
+  const { state, error, cancel } = useCancelOrder(o, onCollapse);
   const sub =
     o.status === "filling"
       ? `${clock(Math.max(0, (o.doneAt ?? now) - now))} left`
@@ -150,14 +150,21 @@ function OrderCard({ o, now, onCollapse, onDismiss }: { o: IslandOrder; now: num
         </div>
       </dl>
       {live ? (
-        <button
-          type="button"
-          onClick={() => void cancel()}
-          disabled={state === "wallet" || state === "pending"}
-          className="h-10 w-full rounded-full border border-white/20 text-sm font-semibold text-white transition-colors hover:bg-white/10 disabled:opacity-60"
-        >
-          {state === "wallet" ? "Confirm in wallet" : state === "pending" ? "Cancelling…" : state === "error" ? "Try again" : "Cancel"}
-        </button>
+        <div className="flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={() => void cancel()}
+            disabled={state === "wallet" || state === "pending"}
+            className="h-10 w-full rounded-full border border-white/20 text-sm font-semibold text-white transition-colors hover:bg-white/10 disabled:opacity-60"
+          >
+            {state === "wallet" ? "Confirm in wallet" : state === "pending" ? "Cancelling…" : state === "error" ? "Try again" : "Cancel"}
+          </button>
+          {state === "error" && error && (
+            <p role="alert" className="text-center text-[13px] leading-snug font-medium text-[#B4B4BC]">
+              {error}
+            </p>
+          )}
+        </div>
       ) : (
         <button
           type="button"

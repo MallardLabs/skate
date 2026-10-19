@@ -24,7 +24,8 @@ import { useTxRunner } from "../../lib/tx";
 import { useDebounced } from "../../lib/useDebounced";
 import { LeverageReadout, LeverageRuler } from "../LeverageRuler";
 import { ActionButton, Button, Segmented } from "../ui";
-import { freshState, round2, SLOT, TxView, useActionContext } from "./actions";
+import { SendsTo } from "../SendsTo";
+import { freshState, round2, SLOT, TxView, useActionContext, type ActionContext } from "./actions";
 import { fmtAmount, fmtLiq, fmtUsdg } from "./fmt";
 import { NetApyColumn } from "./NetApyColumn";
 import { PayoffColumn, type PreviewProps } from "./PayoffColumn";
@@ -65,11 +66,20 @@ function ErrorLine({ children }: { children: ReactNode }) {
 function ActionSlot({
   runner,
   button,
+  ctx,
 }: {
   runner: ReturnType<typeof useTxRunner>;
   button: ReactNode;
+  /** Shows the contract the transaction goes to under the button. */
+  ctx: ActionContext;
 }) {
-  if (!runner.steps) return <div className={SLOT.action}>{button}</div>;
+  if (!runner.steps)
+    return (
+      <div className={cn(SLOT.action, "flex flex-col gap-2.5")}>
+        {button}
+        {ctx.address && <SendsTo chainId={ctx.chainId} deployment={ctx.deployment} holder={ctx.holder} />}
+      </div>
+    );
   if (runner.running) return null;
   const failed = runner.steps.some((s) => s.status === "error");
   return (
@@ -190,6 +200,7 @@ export function LeverageTab({ view, metrics, onBusy, onShare }: TabProps) {
       </div>
       <ActionSlot
         runner={runner}
+        ctx={ctx}
         button={
           <ActionButton chainId={ctx.chainId} label={label} disabledReason={disabledReason} running={runner.running} onClick={submit} className="h-12 text-[15px]" />
         }
@@ -434,6 +445,7 @@ export function AddTab({ view, metrics, onBusy, onShare }: TabProps) {
       </div>
       <ActionSlot
         runner={runner}
+        ctx={ctx}
         button={
           <ActionButton chainId={ctx.chainId} label={label} disabledReason={disabledReason} running={runner.running} onClick={submit} className="h-12 text-[15px]" />
         }
@@ -657,6 +669,7 @@ export function CloseTab({ view, metrics, onBusy, onShare, onClosed }: TabProps 
       </div>
       <ActionSlot
         runner={runner}
+        ctx={ctx}
         button={
           <ActionButton
             chainId={ctx.chainId}

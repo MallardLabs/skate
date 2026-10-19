@@ -28,7 +28,7 @@ export async function freshState(ctx: ActionContext, market: SkateMarket) {
   const snap = await readMarketSnapshot(ctx.client!, ctx.deployment!, market);
   const position = await readPosition(ctx.client!, ctx.deployment!, snap, ctx.holder.address);
   const owed =
-    ctx.holder.kind === "account" ? feeOwed(snap, position.borrowShares, await readAccountFeeState(ctx.client!, ctx.holder, market)) : 0n;
+    ctx.holder.kind === "account" ? feeOwed(snap, position, await readAccountFeeState(ctx.client!, ctx.holder, market)) : 0n;
   return { snap, position, feeOwed: owed };
 }
 
