@@ -10,7 +10,6 @@ import { fmtUnits } from "../portfolio/fmt";
 import { DepositTile } from "../trade/DepositTile";
 import { fmtLevShort } from "../trade/lib";
 import { TradeSettings } from "../trade/TradeForm";
-import { SendsTo } from "../SendsTo";
 import type { Trade } from "../trade/useTrade";
 import { ActionButton, AnimatedNumber, AssetMark, Notice, Skeleton } from "../ui";
 import { fmtApy } from "./fmt";
@@ -124,7 +123,6 @@ export function EarnForm({
           running={t.runner.running}
           onClick={onSubmit}
         />
-        {t.connected && <SendsTo chainId={t.chainId} deployment={t.deployment} holder={t.holder} />}
       </div>
     </div>
   );

@@ -30,16 +30,6 @@ import { buildSupplyCollateralBundle } from "./bundles";
 /** Bundler3.multicall(bundle). */
 export const bundleTx = (d: SkateDeployment, bundle: Call[]): TxRequest => ({ to: d.bundler3, data: encodeMulticall(bundle) });
 
-/**
- * The contract a holder's transaction goes to, for the line under the button: the account, the factory while the
- * account isn't deployed yet (it deploys and calls it in one go), or Bundler3 for a wallet-held position.
- */
-export function txTarget(d: SkateDeployment, h: Holder): { label: string; address: Address } {
-  if (h.kind === "wallet") return { label: "Bundler3", address: d.bundler3 };
-  if (h.deployed || !d.accounts) return { label: "your skate9 account", address: h.address };
-  return { label: "the skate9 factory", address: d.accounts.factory };
-}
-
 /** Who the user approves to pull deposit tokens. */
 export const spenderFor = (d: SkateDeployment, h: Holder): Address => (h.kind === "account" ? h.address : d.generalAdapter1);
 

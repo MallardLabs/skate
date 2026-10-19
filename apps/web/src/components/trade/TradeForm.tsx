@@ -10,7 +10,6 @@ import { rise, T } from "../intro/timeline";
 import { LeverageReadout, LeverageRuler } from "../LeverageRuler";
 import { FrozenPriceNotice, MarketHoursChip } from "../MarketNotices";
 import { ActionButton, AssetMark, IconButton, Notice, Popover, Segmented, Skeleton, Toggle } from "../ui";
-import { SendsTo } from "../SendsTo";
 import { DepositTile } from "./DepositTile";
 import { fmtLevShort, fmtPct0, type CostCompare } from "./lib";
 import { SLIPPAGE, type Trade } from "./useTrade";
@@ -160,7 +159,6 @@ export function TradeForm({
           running={t.runner.running}
           onClick={onSubmit}
         />
-        {t.connected && <SendsTo chainId={t.chainId} deployment={t.deployment} holder={t.holder} />}
       </div>
     </div>
   );
