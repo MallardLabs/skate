@@ -33,15 +33,18 @@
     "FEED_MSTR": "0xb9A4BC18fA1397eA8fE61Fc1f4f7fE57f704Fb19",
     "FEED_CBBTC": "0xdD54B4990c036db4700d88D4Dd0001ac7755022d",
     // syrupUSDG / USDG Exchange Rate (18 decimals), added by contracts/script/AddMarkets.s.sol: paste the
-    // FEED_SYRUPUSDG=0x… address it logs.
+    // FEED_SYRUPUSDG=0x… address it logs. spUSDG has no feed: its oracle reads its vault, whose rate the keeper copies
+    // from Spark's mainnet vault (the vault's address comes from @skate/sdk).
     "FEED_SYRUPUSDG": "0xbF5EdffEb91547be8A55bfa21296bf7E6B8e11C2",
     "FEED_USDG": "0xFae9CB07598c5693fb73940AD0A7aDC23F6e6c92",
-    // syrupUSDG's native APY (docs/rates.md), used only if the mainnet exchange rate can't be read: the keeper then
-    // accrues the feed itself.
+    // Native APYs (docs/rates.md), used only if the mainnet rate can't be read: the keeper then accrues the syrupUSDG
+    // feed itself, and /v1/yields reports them.
     "SYRUP_APY": "0.05",
-    // Rate keeper targets: borrow APY per market, from docs/rates.md (mainnet 30-day averages, 2026-10-12). Empty = off.
+    "SPUSDG_APY": "0.038",
+    // Rate keeper targets: borrow APY per market, from docs/rates.md (mainnet 30-day averages, 2026-10-12; spUSDG
+    // 2026-10-19). Empty = off.
     // It holds until SetupRateKeeper has given the keeper its position (see README).
-    "RATE_TARGETS": "{\"cbBTC\":0.049,\"NVDA\":0.063,\"MSTR\":0.075,\"syrupUSDG\":0.042}",
+    "RATE_TARGETS": "{\"cbBTC\":0.049,\"NVDA\":0.063,\"MSTR\":0.075,\"syrupUSDG\":0.042,\"spUSDG\":0.031}",
     // Optional, e.g. "0.92": hold utilization at least this high while a rate at target is well under its goal, so the
     // IRM converges in days instead of weeks, but borrowers pay ~1.6x the target meanwhile. Empty = APY on target now.
     "RATE_RAMP_UTILIZATION": "",

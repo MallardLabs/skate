@@ -51,10 +51,11 @@ export interface AssetYield {
   apy: number;
   /**
    * 'mainnet-feed-30d': growth of the mainnet exchange-rate feed over its last 30 daily rounds (syrupUSDG: Chainlink's
-   * syrupUSDG / USDG on Robinhood Chain). 'fallback': that read failed, so this is the worker's SYRUP_APY.
+   * syrupUSDG / USDG on Robinhood Chain). 'mainnet-vault-rate': the mainnet vault's savings rate now (spUSDG: Spark's
+   * vsr). 'fallback': that read failed, so this is the worker's SYRUP_APY / SPUSDG_APY.
    */
-  source: 'mainnet-feed-30d' | 'fallback';
-  /** Unix seconds: the feed's latest round, or now for a fallback. */
+  source: 'mainnet-feed-30d' | 'mainnet-vault-rate' | 'fallback';
+  /** Unix seconds: the feed's latest round or the mainnet block read, or now for a fallback. */
   asOf: number;
 }
 

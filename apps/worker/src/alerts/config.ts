@@ -15,7 +15,7 @@ export const THRESHOLDS: readonly AlertThreshold[] = [1.25, 1.15, 1.05];
 export const YIELD_THRESHOLDS: readonly number[] = [1.04, 1.02, 1.01];
 
 /** Earn's yield markets, by symbol (the web's MARKET_META kind "yield"). */
-export const YIELD_MARKETS: ReadonlySet<string> = new Set(['syrupUSDG']);
+export const YIELD_MARKETS: ReadonlySet<string> = new Set(['spUSDG', 'syrupUSDG']);
 
 export const isYieldMarket = (symbol: string) => YIELD_MARKETS.has(symbol);
 

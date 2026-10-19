@@ -17,12 +17,14 @@ import type { Env } from '../env';
 import { shortError, testnetClient, testnetTransport } from '../keeper/chain';
 import { normalizePrivateKey } from '../keeper/run';
 import { keeperStore, nextStart, pageOrder, rotateStart } from '../state';
+import { redeemAllShares } from '../vaults/run';
 
 /**
  * Gentle trimmer: every minute, find skate9 accounts inside a market's trim band (past where trims start, short of
  * Morpho's liquidation line) and trim each one through the market's PreLiquidation contract: repay the slice it
  * allows and take that much collateral plus its small fee. One trim per position per run, so a position that keeps
- * sliding is trimmed step by step. The keeper pays in USDG; on testnet it keeps the collateral it takes.
+ * sliding is trimmed step by step. The keeper pays in USDG; on testnet it keeps the collateral it takes, except a
+ * vault market's (spUSDG), which it redeems from the vault for USDG again, as there is no pool to sell it in.
  *
  * Accounts are read a page at a time, with every trimmable market's positions for the page in one multicall. A run
  * stops starting pages and trims after RUN_BUDGET_MS, and the first page rotates between runs (cursor in KEEPER KV
@@ -177,6 +179,19 @@ export async function runTrims(env: Env): Promise<TrimAction[]> {
       }
     }),
   );
+
+  // A vault market's trimmed collateral goes back into USDG through its vault, ready for the next trim.
+  const trimmedVaults = new Set(
+    actions.filter((a) => a.action === 'trimmed').flatMap((a) => snaps.filter((s) => s.market.symbol === a.symbol && s.market.vault)),
+  );
+  for (const snap of trimmedVaults) {
+    try {
+      const hash = await redeemAllShares(client, wallet, snap.market.collateral.address, keeper.address);
+      if (hash) await client.waitForTransactionReceipt({ hash, timeout: MIN_RECEIPT_WAIT_MS });
+    } catch (err) {
+      console.error(`[trims] redeeming ${snap.market.symbol}:`, shortError(err));
+    }
+  }
 
   const next = nextStart(first, stoppedAt, pages);
   if (next !== (saved ?? 0)) await store.put(START_KEY, next);
