@@ -55,16 +55,19 @@ export function LeverageRuler({
   ref?: Ref<HTMLDivElement>;
 }) {
   const lo = 1;
-  const hi = Math.max(Math.floor(max * 10) / 10, 2);
-  // A tick every 0.1×, or every 0.2× on long rulers (syrupUSDG's 7.4×) so they don't turn into a comb. Whole numbers
-  // always get one, and so does a cap that falls between steps.
-  const step = hi - lo > 5 ? 2 : 1;
+  // A cap under 2× (a low-LLTV market like mainnet NVDA's 1.5×) gets a short ruler of its own, ending at the cap.
+  const short = max < 2;
+  const hi = short ? Math.max(Math.floor(max * 20) / 20, 1.2) : Math.max(Math.floor(max * 10) / 10, 2);
+  // A tick every 0.1×, or every 0.2× on long rulers (syrupUSDG's 7.4×) so they don't turn into a comb, or every 0.025×
+  // on short ones. Whole numbers (quarters on short rulers) always get one, and so does a cap that falls between steps.
+  const unit = short ? 0.025 : hi - lo > 5 ? 0.2 : 0.1;
   const ticks: number[] = [];
-  for (let t = 10; t <= Math.round(hi * 10); t += step) ticks.push(t / 10);
+  for (let i = 0; lo + i * unit <= hi + 1e-9; i++) ticks.push(Math.round((lo + i * unit) * 1000) / 1000);
   if (ticks.at(-1)! < hi - 1e-9) ticks.push(hi);
   const pct = (v: number) => ((Math.min(Math.max(v, lo), hi) - lo) / (hi - lo)) * 100;
   const clamp = (v: number) => Math.round(Math.min(Math.max(v, min), Math.min(max, hi)) * 100) / 100;
-  const isMajor = (t: number) => Math.abs(t - Math.round(t)) < 1e-9;
+  const major = short ? 4 : 1;
+  const isMajor = (t: number) => Math.abs(t * major - Math.round(t * major)) < 1e-9;
   const lit = (t: number) => t <= value + 1e-9;
 
   // First load: the needle's track slides up from 1× (its `translate`, under the spring's transform) while ticks go

@@ -92,7 +92,7 @@ export function PositionPanel(p: {
 }
 
 /** skate9's yearly carry against the perp range, with the per-venue list behind the toggle. */
-function CostPerYear({ cmp, open, onOpen }: { cmp: CostCompare; open: boolean; onOpen: (o: boolean) => void }) {
+export function CostPerYear({ cmp, open, onOpen }: { cmp: CostCompare; open: boolean; onOpen: (o: boolean) => void }) {
   const listId = useId();
   const scale = Math.max(cmp.perpMax, cmp.loopPct, 0.01) * 1.1;
   const w = (x: number) => `${Math.max((Math.max(x, 0) / scale) * 100, 1.5)}%`;

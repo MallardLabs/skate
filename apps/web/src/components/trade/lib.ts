@@ -1,4 +1,4 @@
-import { defaultFees, compareVenues, loopCarryOnEquity, perpCarryOnEquity, referenceLeverage, snapBorrowApr, snapSwapBps } from "../../lib/compare";
+import { defaultFees, compareVenues, loopCarryOnEquity, perpCarryOnEquity, referenceLeverage, snapBorrowApr, snapSwapBps, type RateInputs } from "../../lib/compare";
 import { usableVenues } from "../../lib/funding";
 import { leverageLimits, type MarketSnapshot, type Venue, type VenueFunding } from "@skate/sdk";
 import { useSyncExternalStore } from "react";
@@ -45,7 +45,7 @@ export interface CostCompare {
 }
 
 /** skate9 against every perp venue listing the asset, as yearly carry on equity at `lev`. */
-export function costCompare(snap: MarketSnapshot | undefined, rows: VenueFunding[] | undefined, lev: number): CostCompare | null {
+export function costCompare(snap: RateInputs | undefined, rows: VenueFunding[] | undefined, lev: number): CostCompare | null {
   const usable = usableVenues(rows);
   if (!snap || !usable.length || lev <= 1) return null;
   const borrowApr = snapBorrowApr(snap);

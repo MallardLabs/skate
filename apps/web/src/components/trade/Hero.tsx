@@ -190,10 +190,13 @@ function Piece({ i, children }: { i: number; children: ReactNode }) {
 const LINE =
   "flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-2.5 text-[30px] leading-[1.15] font-semibold tracking-[-1px] whitespace-nowrap max-[379px]:text-[26px] sm:gap-x-3 sm:text-[44px] sm:tracking-[-1.6px]";
 
-/** "Earn 8.2% on USDG at 5×": Earn's headline, on the Earn page and as the Trade hero's second phase. */
-export function EarnLine({ apy, lev }: { apy: number; lev: number }) {
+/**
+ * "Earn 8.2% on USDG at 5×": Earn's headline, on the Earn page and as the Trade hero's second phase. Without `lev`
+ * (a plain deposit, no loop): "Earn 3.6% on USDG".
+ */
+export function EarnLine({ apy, lev }: { apy: number; lev?: number }) {
   const pct = fmtApy(apy);
-  const levText = fmtLevShort(lev);
+  const levText = lev === undefined ? null : fmtLevShort(lev);
   return (
     <m.div aria-hidden initial="enter" animate="center" exit="exit" className={LINE}>
       <span className="inline-flex items-center gap-2 sm:gap-3">
@@ -215,14 +218,18 @@ export function EarnLine({ apy, lev }: { apy: number; lev: number }) {
             {assetCell("USDG")}
           </Reel>
         </Piece>
-        <Piece i={4}>
-          <span className="text-ink/72">at</span>
-        </Piece>
-        <Piece i={5}>
-          <Reel id={levText} delay={STAGGER * 2}>
-            {levCell(levText)}
-          </Reel>
-        </Piece>
+        {levText && (
+          <>
+            <Piece i={4}>
+              <span className="text-ink/72">at</span>
+            </Piece>
+            <Piece i={5}>
+              <Reel id={levText} delay={STAGGER * 2}>
+                {levCell(levText)}
+              </Reel>
+            </Piece>
+          </>
+        )}
       </span>
     </m.div>
   );
