@@ -33,7 +33,7 @@ export interface Env {
   /** Secret. Testnet keeper key: updater on every mock feed, and the rate keeper's borrower (SetupRateKeeper). */
   KEEPER_PK?: string;
   /**
-   * Keeper state that must outlive a run: fee cursor and retries, chunk and trim scan cursors, the sequencer pause.
+   * Keeper state that must outlive a run: chunk and trim scan cursors, chunk backoffs, the sequencer pause.
    * Unset = the best-effort cache (isolate memory + Cache API), which can forget between runs.
    */
   KEEPER?: KVNamespace;

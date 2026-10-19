@@ -2,6 +2,7 @@ import {
   deployments,
   fillChunkTx,
   nextChunk,
+  nextChunkSwapIn,
   oracleAmountOut,
   oracleFloorX36,
   readMarketSnapshot,
@@ -12,6 +13,7 @@ import {
   accountFactoryAbi,
   type ChunkOrder,
   type MarketSnapshot,
+  type Quoter,
   type SkateDeployment,
 } from '@skate/sdk';
 import { createWalletClient, encodeFunctionData, type Address, type Hex, type PublicClient } from 'viem';
@@ -186,30 +188,12 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
             actions.push({ account, symbol, action: 'waiting', chunk, reason: `pool ${snap.poolDeviationBps} bps off the oracle` });
             continue;
           }
-          const { loanIn, borrow } = nextChunk(o);
-          const amountIn = loanIn + borrow;
-          if (!canBack(position, snap, o, borrow, amountIn)) {
-            actions.push({ account, symbol, action: 'waiting', chunk, reason: 'over the LTV ceiling' });
+          const plan = await planFill(quoter, o, snap, position);
+          if ('wait' in plan) {
+            actions.push({ account, symbol, action: 'waiting', chunk, reason: plan.wait });
             continue;
           }
-          const quoted = await quoter.quote(o.market.pool, o.market.loan.address, amountIn);
-          const fair = oracleAmountOut(amountIn, snap.oraclePrice, 'buyCollateral');
-          const floor = (fair * BigInt(10_000 - o.maxOracleDeviationBps)) / 10_000n;
-          if (quoted < floor) {
-            actions.push({ account, symbol, action: 'waiting', chunk, reason: 'quote under the order limit' });
-            continue;
-          }
-          const planned = (quoted * (10_000n - SLIPPAGE_BPS)) / 10_000n;
-          const minOut = planned > floor ? planned : floor;
-          // The order's LTV ceiling, at the expected fill: past it the account would refuse (the price fell since the
-          // order was placed), so wait for it to recover or the order to expire.
-          if (o.maxLtv > 0n) {
-            const value = ((position.collateral + quoted) * snap.oraclePrice) / ORACLE_PRICE_SCALE;
-            if ((position.debt + borrow) * WAD > value * o.maxLtv) {
-              actions.push({ account, symbol, action: 'waiting', chunk, reason: 'over the LTV ceiling' });
-              continue;
-            }
-          }
+          const { minOut } = plan;
           const leg = uniswapLeg(d, o.market, o.market.loan.address, account, {
             minAmountOut: minOut,
             minPriceX36: oracleFloorX36(snap.oraclePrice, 'buyCollateral', o.maxOracleDeviationBps),
@@ -246,20 +230,49 @@ export function pruneBackoff(b: Backoff, now: number): Backoff {
 }
 
 /**
+ * The next chunk's fill, or why it waits. The account takes skate9's fee (`tradeFeeBps`) from what the chunk puts in
+ * and swaps the rest, so the quote, the minimum out and the oracle floor are all on that net amount, while the whole
+ * borrow joins the debt.
+ */
+export async function planFill(
+  quoter: Pick<Quoter, 'quote'>,
+  o: ChunkOrder,
+  snap: Pick<MarketSnapshot, 'oraclePrice' | 'market' | 'tradeFeeBps'>,
+  position: { collateral: bigint; debt: bigint },
+): Promise<{ minOut: bigint } | { wait: string }> {
+  const { borrow } = nextChunk(o);
+  const swapIn = nextChunkSwapIn(o, snap.tradeFeeBps);
+  if (!canBack(position, snap, o, borrow, swapIn)) return { wait: 'over the LTV ceiling' };
+  const quoted = await quoter.quote(o.market.pool, o.market.loan.address, swapIn);
+  const fair = oracleAmountOut(swapIn, snap.oraclePrice, 'buyCollateral');
+  const floor = (fair * BigInt(10_000 - o.maxOracleDeviationBps)) / 10_000n;
+  if (quoted < floor) return { wait: 'quote under the order limit' };
+  const planned = (quoted * (10_000n - SLIPPAGE_BPS)) / 10_000n;
+  // The order's LTV ceiling, at the expected fill: past it the account would refuse (the price fell since the order
+  // was placed), so wait for it to recover or the order to expire.
+  if (o.maxLtv > 0n) {
+    const value = ((position.collateral + quoted) * snap.oraclePrice) / ORACLE_PRICE_SCALE;
+    if ((position.debt + borrow) * WAD > value * o.maxLtv) return { wait: 'over the LTV ceiling' };
+  }
+  return { minOut: planned > floor ? planned : floor };
+}
+
+/**
  * Whether the position could back the next chunk at the oracle price, under the order's LTV ceiling or, without one,
- * the market's LLTV. Optimistic (a real fill gets less than the oracle amount), so it only rules out orders that can't
- * fill: those wait without a quote.
+ * the market's LLTV: the whole `borrow` joins the debt, and `swapIn` (after the fee) buys the collateral. Optimistic
+ * (a real fill gets less than the oracle amount), so it only rules out orders that can't fill: those wait without a
+ * quote.
  */
 export function canBack(
   position: { collateral: bigint; debt: bigint },
   snap: Pick<MarketSnapshot, 'oraclePrice' | 'market'>,
   o: Pick<ChunkOrder, 'maxLtv'>,
   borrow: bigint,
-  amountIn: bigint,
+  swapIn: bigint,
 ): boolean {
   const lltv = snap.market.params.lltv;
   const ceiling = o.maxLtv > 0n && o.maxLtv < lltv ? o.maxLtv : lltv;
-  const value = ((position.collateral + oracleAmountOut(amountIn, snap.oraclePrice, 'buyCollateral')) * snap.oraclePrice) / ORACLE_PRICE_SCALE;
+  const value = ((position.collateral + oracleAmountOut(swapIn, snap.oraclePrice, 'buyCollateral')) * snap.oraclePrice) / ORACLE_PRICE_SCALE;
   return (position.debt + borrow) * WAD <= value * ceiling;
 }
 

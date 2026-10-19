@@ -1,7 +1,7 @@
-import { deployments } from '@skate/sdk';
+import { deployments, nextChunkSwapIn, oracleAmountOut, type ChunkOrder } from '@skate/sdk';
 import { afterEach, describe, expect, it } from 'vitest';
 import { clearMemoryCache } from '../src/cache';
-import { BACKOFF_S, backoffKey, canBack, pruneBackoff, toChunkOrders } from '../src/chunks/run';
+import { BACKOFF_S, backoffKey, canBack, planFill, pruneBackoff, toChunkOrders } from '../src/chunks/run';
 import { DOWN_KEY, RESUMED_KEY, SEQUENCER_GRACE_MS, sequencerGate } from '../src/chunks/sequencer';
 import { keeperStore, nextStart, pageOrder, rotateStart } from '../src/state';
 import { asKv, fakeKv } from './fake-kv';
@@ -173,5 +173,63 @@ describe('cheap orders cost the filler little (DOS-1 follow-up)', () => {
     const b = { [key]: 1_000 + BACKOFF_S };
     expect(pruneBackoff(b, 1_000)).toEqual(b);
     expect(pruneBackoff(b, 1_000 + BACKOFF_S)).toEqual({});
+  });
+});
+
+describe('chunk fills after the trade fee', () => {
+  const market = deployments[46630]!.markets.find((m) => m.symbol === 'NVDA')!;
+  const oraclePrice = 200n * 10n ** 24n;
+  const usdg = (n: number) => BigInt(n) * 10n ** 6n;
+  const order = (loanLeft: bigint, borrowLeft: bigint, maxLtv = 0n): ChunkOrder => ({
+    market,
+    loanLeft,
+    borrowLeft,
+    chunksLeft: 1,
+    chunksTotal: 1,
+    maxOracleDeviationBps: 100,
+    minInterval: 0,
+    lastFill: 0,
+    deadline: 0,
+    maxLtv,
+  });
+  // Quotes the oracle amount and records what it was asked to swap.
+  const fakeQuoter = () => {
+    const asked: bigint[] = [];
+    return {
+      asked,
+      quote: async (_pool: unknown, _tokenIn: unknown, amountIn: bigint) => {
+        asked.push(amountIn);
+        return oracleAmountOut(amountIn, oraclePrice, 'buyCollateral');
+      },
+    };
+  };
+  const position = { collateral: 10n ** 19n, debt: 0n };
+
+  it('quotes and bounds the fill on what is swapped after the fee', async () => {
+    const quoter = fakeQuoter();
+    const plan = await planFill(quoter, order(usdg(1_000), usdg(1_000)), { market, oraclePrice, tradeFeeBps: 10 }, position);
+    // 2,000 USDG put in, 2 USDG fee: 1,998 swapped.
+    expect(quoter.asked).toEqual([usdg(1_998)]);
+    const fair = oracleAmountOut(usdg(1_998), oraclePrice, 'buyCollateral');
+    expect(plan).toEqual({ minOut: (fair * 9_970n) / 10_000n });
+  });
+
+  it('quotes the whole chunk with no fee', async () => {
+    const quoter = fakeQuoter();
+    await planFill(quoter, order(usdg(1_000), usdg(1_000)), { market, oraclePrice, tradeFeeBps: 0 }, position);
+    expect(quoter.asked).toEqual([usdg(2_000)]);
+  });
+
+  it('counts the whole borrow as debt but only the net swap as collateral', async () => {
+    // 5 NVDA (1,000 USDG) backing a 1,000 USDG borrow-only chunk at a 50% ceiling: exactly backed with no fee, short
+    // once the fee comes off the swap.
+    const o = order(0n, usdg(1_000), 5n * 10n ** 17n);
+    const backing = { collateral: 5n * 10n ** 18n, debt: 0n };
+    const snap = { market, oraclePrice };
+    expect(canBack(backing, snap, o, usdg(1_000), usdg(1_000))).toBe(true);
+    expect(canBack(backing, snap, o, usdg(1_000), nextChunkSwapIn(o, 10))).toBe(false);
+    const quoter = fakeQuoter();
+    expect(await planFill(quoter, o, { ...snap, tradeFeeBps: 10 }, backing)).toEqual({ wait: 'over the LTV ceiling' });
+    expect(quoter.asked).toEqual([]);
   });
 });
