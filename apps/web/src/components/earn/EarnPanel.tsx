@@ -4,7 +4,7 @@ import { breakEvenBorrow, netApy } from "../../lib/earn";
 import { fmtPct, fmtToken, fmtUsd } from "../../lib/format";
 import { signedPct } from "../portfolio/fmt";
 import { fmtLevShort, fmtPctTrim } from "../trade/lib";
-import { AnimatedNumber, Stat } from "../ui";
+import { AnimatedNumber, FeesLabel, Stat } from "../ui";
 import { fmtApy, fmtRate } from "./fmt";
 import { NetApyChart } from "./NetApyChart";
 
@@ -67,8 +67,18 @@ export function EarnPanel({
         </Stat>
         <Stat label="Health" value={Number.isFinite(health) ? health.toFixed(2) : "—"} tone={health < 1.05 ? "down" : undefined} />
         <Stat label="Debt" value={`${fmtToken(plan.preview.debt, 6, debtUsd < 10 ? 2 : 0)} USDG`} />
-        <Stat label="Swap fee" value={fmtUsd(swapFee, { cents: true })} sub={fmtPct(snap.swapFeeBps / 10_000)} />
-        {tradeFeeBps > 0 && <Stat label="skate9 fee" value={fmtUsd(skateFee, { cents: true })} sub={fmtPct(tradeFeeBps / 10_000)} />}
+        <Stat
+          label={
+            <FeesLabel
+              parts={[
+                ["Swap", `${fmtUsd(swapFee, { cents: true })} (${fmtPct(snap.swapFeeBps / 10_000)})`],
+                ...(tradeFeeBps > 0 ? [["skate9", `${fmtUsd(skateFee, { cents: true })} (${fmtPct(tradeFeeBps / 10_000)})`] as [string, string]] : []),
+              ]}
+            />
+          }
+          value={fmtUsd(swapFee + skateFee, { cents: true })}
+          sub={fmtPct((snap.swapFeeBps + tradeFeeBps) / 10_000)}
+        />
       </dl>
       <div className="my-3 h-px bg-line" />
       <VsHolding symbol={snap.market.symbol} loop={net} hold={yieldApy} />

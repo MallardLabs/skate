@@ -6,7 +6,7 @@ import { useNativeYield } from "../../lib/yields";
 import { fmtApy, fmtRate } from "../earn/fmt";
 import { NetApyChart } from "../earn/NetApyChart";
 import { fmtHealth, fmtLiq, isLoopDanger } from "./fmt";
-import { Stat } from "../ui";
+import { FeesLabel, Stat } from "../ui";
 import { Change, Key, type PreviewProps } from "./PayoffColumn";
 
 const usd = (raw: bigint) => toHuman(raw, 6);
@@ -50,8 +50,17 @@ export function NetApyColumn({ snap, chart, before, after, swapCost, skateFee, d
         <Change label="LTV" from={fmtPct(b.ltv, 1)} to={a ? fmtPct(a.ltv, 1) : undefined} />
         <Change label="Health" from={fmtHealth(b.healthFactor)} to={a ? fmtHealth(a.healthFactor) : undefined} tone={riskTone} />
         <Change label="Debt" from={fmtUsd(usd(before.debt))} to={after ? fmtUsd(usd(after.debt)) : undefined} />
-        <Stat label="Swap fee" value={swapCost === null ? "—" : fmtUsd(usd(swapCost > 0n ? swapCost : 0n), { cents: true })} />
-        {skateFee !== undefined && <Stat label="skate9 fee" value={skateFee === null ? "—" : fmtUsd(usd(skateFee), { cents: true })} />}
+        <Stat className="col-span-2"
+          label={
+            <FeesLabel
+              parts={[
+                ["Swap", swapCost === null ? "—" : fmtUsd(usd(swapCost > 0n ? swapCost : 0n), { cents: true })],
+                ...(skateFee !== undefined ? [["skate9", skateFee === null ? "—" : fmtUsd(usd(skateFee), { cents: true })] as [string, string]] : []),
+              ]}
+            />
+          }
+          value={swapCost === null || skateFee === null ? "—" : fmtUsd(usd((swapCost > 0n ? swapCost : 0n) + (skateFee ?? 0n)), { cents: true })}
+        />
       </dl>
     </div>
   );

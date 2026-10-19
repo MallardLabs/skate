@@ -1,4 +1,4 @@
-import { ChevronDown, Loader2 } from "lucide-react";
+import { ChevronDown, Info, Loader2 } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import {
   useEffect,
@@ -460,6 +460,52 @@ export function AnimatedNumber({
 }
 
 /** Label over value. `from` shows a before → after change. */
+/** A small info icon that shows `children` on hover, or on focus (a tap on phones). */
+export function InfoTip({ label, children, align = "center" }: { label: string; children: ReactNode; align?: "start" | "center" | "end" }) {
+  const id = useId();
+  return (
+    <span className="group/tip relative inline-flex">
+      <button
+        type="button"
+        aria-label={label}
+        aria-describedby={id}
+        className="rounded-full text-ink-3 outline-none hover:text-ink-2 focus-visible:text-ink-2 focus-visible:outline-2 focus-visible:outline-ink"
+      >
+        <Info width={13} height={13} aria-hidden />
+      </button>
+      <span
+        role="tooltip"
+        id={id}
+        className={cn(
+          "pointer-events-none absolute bottom-full z-20 mb-1.5 w-max max-w-[260px] rounded-[10px] border border-line-strong bg-chip px-2.5 py-1.5 text-xs font-medium text-ink opacity-0 shadow-pop transition-opacity duration-150 group-focus-within/tip:opacity-100 group-hover/tip:opacity-100",
+          align === "start" ? "left-0" : align === "end" ? "right-0" : "left-1/2 -translate-x-1/2",
+        )}
+      >
+        {children}
+      </span>
+    </span>
+  );
+}
+
+/** "Fees" with an info icon listing the fees it adds up. */
+export function FeesLabel({ parts }: { parts: [string, ReactNode][] }) {
+  return (
+    <span className="inline-flex items-center gap-1">
+      Fees
+      <InfoTip label="What the fees are" align="start">
+        <span className="flex flex-col gap-0.5">
+          {parts.map(([k, v]) => (
+            <span key={k} className="flex justify-between gap-4">
+              <span className="text-ink-2">{k}</span>
+              <span className="num">{v}</span>
+            </span>
+          ))}
+        </span>
+      </InfoTip>
+    </span>
+  );
+}
+
 export function Stat({
   label,
   value,

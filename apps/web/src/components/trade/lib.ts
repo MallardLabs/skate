@@ -31,23 +31,38 @@ export interface VenueCost {
   rate: number;
   /** Yearly cost as a share of equity at the chosen leverage: funding, plus taker fees on opening and closing. */
   pct: number;
+  /** Funding over a year, as a share of equity. */
+  carry: number;
+  /** Taker fees on opening and closing, as a share of equity. */
+  fees: number;
 }
 
 export interface CostCompare {
   /** skate9's yearly cost as a share of equity: interest, plus the pool's and skate9's fees on opening and closing. */
   loopPct: number;
+  /** skate9's yearly interest, and its fees on opening and closing, as shares of equity. */
+  loopCarry: number;
+  loopFees: number;
   perpMin: number;
   perpMax: number;
   /** 1 − loop / cheapest perp, held a year. Negative when perps are cheaper right now. */
   save: number;
-  /** The same over a short hold, where the fees paid once weigh more. */
-  short: { days: number; save: number };
   /** Cheapest first. */
   venues: VenueCost[];
 }
 
-/** The short hold the cost panel also prices. */
-export const SHORT_HOLD_DAYS = 30;
+/**
+ * What holding `days` costs on `equityUsd` of deposit, fees included: skate9, and each venue (cheapest first). Interest
+ * and funding grow with the hold; the fees paid on opening and closing don't.
+ */
+export function holdCost(cmp: CostCompare, days: number, equityUsd: number) {
+  const t = days / 365;
+  const loop = equityUsd * (cmp.loopCarry * t + cmp.loopFees);
+  const venues = cmp.venues.map((v) => ({ ...v, usd: equityUsd * (v.carry * t + v.fees) })).sort((a, b) => a.usd - b.usd);
+  const min = venues[0]?.usd ?? 0;
+  const max = venues[venues.length - 1]?.usd ?? 0;
+  return { loop, venues, min, max, save: min > 0 ? 1 - loop / min : -1 };
+}
 
 /**
  * skate9 against every perp venue listing the asset, as yearly cost on equity at `lev`: interest or funding, plus the
@@ -73,7 +88,8 @@ export function costCompare(snap: RateInputs | undefined, rows: VenueFunding[] |
     .filter((v): v is typeof v & { rate: number } => v.rate !== null)
     .map((v) => {
       const taker = oneOff(fees[v.funding.venue] ?? 0);
-      return { venue: v.funding.venue, name: v.name, url: v.funding.marketUrl, rate: v.rate, pct: perpCarryOnEquity(v.rate, lev) + taker, taker };
+      const carry = perpCarryOnEquity(v.rate, lev);
+      return { venue: v.funding.venue, name: v.name, url: v.funding.marketUrl, rate: v.rate, pct: carry + taker, carry, fees: taker };
     })
     .sort((a, b) => a.pct - b.pct);
   const first = list[0];
@@ -82,18 +98,7 @@ export function costCompare(snap: RateInputs | undefined, rows: VenueFunding[] |
   const loopFees = oneOff(snapSwapBps(snap) + snap.tradeFeeBps);
   const loopCarry = loopCarryOnEquity(borrowApr, lev);
   const loopPct = loopCarry + loopFees;
-  // Over a short hold, interest and funding shrink with time but the fees paid once don't.
-  const t = SHORT_HOLD_DAYS / 365;
-  const loopShort = loopCarry * t + loopFees;
-  const perpShort = Math.min(...list.map((v) => (v.pct - v.taker) * t + v.taker));
-  return {
-    loopPct,
-    perpMin: first.pct,
-    perpMax: last.pct,
-    save: 1 - loopPct / first.pct,
-    short: { days: SHORT_HOLD_DAYS, save: perpShort > 0 ? 1 - loopShort / perpShort : -1 },
-    venues: list.map(({ taker: _, ...v }) => v),
-  };
+  return { loopPct, loopCarry, loopFees, perpMin: first.pct, perpMax: last.pct, save: 1 - loopPct / first.pct, venues: list };
 }
 
 /** Tracks a media query (e.g. the desktop breakpoint) without a resize listener per component. */
