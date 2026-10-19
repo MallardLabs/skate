@@ -20,6 +20,7 @@ export const rawDeployments: RawDeployment[] = [
     "accountImplementation": null,
     "previousAccountFactory": null,
     "previousAccountImplementation": null,
+    "vaultRouter": null,
     "markets": [
       {
         "symbol": "cbBTC",
@@ -31,7 +32,8 @@ export const rawDeployments: RawDeployment[] = [
         "lltv": "860000000000000000",
         "poolFee": 500,
         "poolTickSpacing": 10,
-        "poolHooks": "0x0000000000000000000000000000000000000000"
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false
       },
       {
         "symbol": "syrupUSDG",
@@ -43,7 +45,8 @@ export const rawDeployments: RawDeployment[] = [
         "lltv": "915000000000000000",
         "poolFee": 800,
         "poolTickSpacing": 5,
-        "poolHooks": "0x0000000000000000000000000000000000000000"
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false
       },
       {
         "symbol": "MSTR",
@@ -55,7 +58,8 @@ export const rawDeployments: RawDeployment[] = [
         "lltv": "625000000000000000",
         "poolFee": 3000,
         "poolTickSpacing": 60,
-        "poolHooks": "0x0000000000000000000000000000000000000000"
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false
       },
       {
         "symbol": "NVDA",
@@ -67,7 +71,8 @@ export const rawDeployments: RawDeployment[] = [
         "lltv": "770000000000000000",
         "poolFee": 500,
         "poolTickSpacing": 10,
-        "poolHooks": "0x0000000000000000000000000000000000000000"
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false
       }
     ]
   },
@@ -89,6 +94,7 @@ export const rawDeployments: RawDeployment[] = [
     "accountImplementation": "0xECcCD668d307a27DBac537f76405f5B89a4A7C49",
     "previousAccountFactory": "0xEBae54421f6a9c9B5f5a3635D4c77DacDC2F0931",
     "previousAccountImplementation": "0xdEDB6B95B079Fd7d6309cD3224556292C8273726",
+    "vaultRouter": "0xc02E9b47d17dA2adECb1cF70d79dD0a96fb4b0B0",
     "markets": [
       {
         "symbol": "cbBTC",
@@ -100,7 +106,21 @@ export const rawDeployments: RawDeployment[] = [
         "lltv": "860000000000000000",
         "poolFee": 500,
         "poolTickSpacing": 10,
-        "poolHooks": "0x0000000000000000000000000000000000000000"
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false
+      },
+      {
+        "symbol": "spUSDG",
+        "id": "0x514572576105cf60316b6095f865f89f4570bf64c2e1f5925b8edb2af6493bb0",
+        "collateralToken": "0x0648D9f42D8DCA4EB3B1f9404Dda30B3Cd0Dfd71",
+        "collateralDecimals": 6,
+        "feed": "0x0000000000000000000000000000000000000000",
+        "oracle": "0x3a60bC6A3AcE7B4Ac51DaE6227175ed605FB6fF3",
+        "lltv": "915000000000000000",
+        "poolFee": 0,
+        "poolTickSpacing": 0,
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": true
       },
       {
         "symbol": "syrupUSDG",
@@ -112,7 +132,8 @@ export const rawDeployments: RawDeployment[] = [
         "lltv": "915000000000000000",
         "poolFee": 800,
         "poolTickSpacing": 5,
-        "poolHooks": "0x0000000000000000000000000000000000000000"
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false
       },
       {
         "symbol": "MSTR",
@@ -124,7 +145,8 @@ export const rawDeployments: RawDeployment[] = [
         "lltv": "625000000000000000",
         "poolFee": 3000,
         "poolTickSpacing": 60,
-        "poolHooks": "0x0000000000000000000000000000000000000000"
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false
       },
       {
         "symbol": "NVDA",
@@ -136,7 +158,8 @@ export const rawDeployments: RawDeployment[] = [
         "lltv": "770000000000000000",
         "poolFee": 500,
         "poolTickSpacing": 10,
-        "poolHooks": "0x0000000000000000000000000000000000000000"
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false
       }
     ]
   }

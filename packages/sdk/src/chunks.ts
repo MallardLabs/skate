@@ -1,6 +1,6 @@
 import { encodeFunctionData, type Address, type Hex, type PublicClient } from "viem";
 import { accountAbi, accountFactoryAbi } from "./abis";
-import { accountTolerance, uniswapLeg, type AccountContext, type SwapLeg, type TxRequest } from "./account";
+import { accountTolerance, marketLeg, type AccountContext, type SwapLeg, type TxRequest } from "./account";
 import type { OpenArgs } from "./bundles";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { BPS, collateralValue, leverageToBps, mulDivDown, ORACLE_PRICE_SCALE } from "./math";
@@ -100,7 +100,8 @@ export interface ChunkPlan {
  * is nothing to buy. The chunk count scales with the order: enough that every chunk fills inside the oracle limit (with
  * room for slippage), and up to COMFORT_CHUNKS more to bring each chunk's price impact near CHUNK_TARGET_IMPACT_BPS.
  * At most MAX_CHUNKS (about two hours at a chunk a minute), and never below the market's minimum chunk size (null when
- * the order is too small for two chunks). Refuses (PriceDeviationError) only past that.
+ * the order is too small for two chunks). Refuses (PriceDeviationError) only past that. Null for a vault market: its
+ * vault fills any size at the same rate, so there is no price impact to spread out.
  */
 export async function planChunks(p: {
   snap: MarketSnapshot;
@@ -125,6 +126,7 @@ export async function planChunks(p: {
   const { snap, position, quoter } = p;
   assertFreshPrice(snap, p);
   const m = snap.market;
+  if (m.vault) return null;
   const addC = p.addCollateral ?? 0n;
   const addU = p.addLoan ?? 0n;
   const slip = BigInt(p.slippageBps ?? DEFAULT_SLIPPAGE_BPS);
@@ -249,7 +251,7 @@ export function accountOpenChunkedTx(ctx: AccountContext, plan: ChunkPlan, leg?:
   const a = plan.first;
   const swap =
     leg ??
-    uniswapLeg(d, m, m.loan.address, account.address, { minAmountOut: a.minCollateralOut, minPriceX36: a.minPriceX36, deadline: a.deadline });
+    marketLeg(d, m, m.loan.address, account.address, { minAmountOut: a.minCollateralOut, minPriceX36: a.minPriceX36, deadline: a.deadline });
   const data = encodeFunctionData({
     abi: accountAbi,
     functionName: "openChunked",

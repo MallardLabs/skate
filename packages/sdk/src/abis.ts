@@ -142,6 +142,32 @@ export const morphoMarketV1AdapterV2Abi = parseAbi([
   "function realAssets() view returns (uint256)",
 ]);
 
+/**
+ * An ERC-4626 vault, as skate9 quotes and prices it, plus the savings rate of Spark's vaults (SparkVault V2, and the
+ * testnet's SkateMockSparkVault): `vsr` is chi's growth per second, scaled 1e27.
+ */
+export const vaultAbi = parseAbi([
+  "function asset() view returns (address)",
+  "function convertToAssets(uint256 shares) view returns (uint256)",
+  "function convertToShares(uint256 assets) view returns (uint256)",
+  "function previewDeposit(uint256 assets) view returns (uint256)",
+  "function previewMint(uint256 shares) view returns (uint256)",
+  "function previewRedeem(uint256 shares) view returns (uint256)",
+  "function previewWithdraw(uint256 assets) view returns (uint256)",
+  "function vsr() view returns (uint256)",
+]);
+
+/** SkateVaultRouter: deposits or redeems its whole balance for the receiver; accounts prefund it like UniversalRouter. */
+export const vaultRouterAbi = parseAbi([
+  "function deposit(address vault, address receiver, uint256 minShares) returns (uint256 shares)",
+  "function redeem(address vault, address receiver, uint256 minAssets) returns (uint256 assets)",
+  "error InvalidReceiver()",
+  "error NoMinimum()",
+  "error NothingToDo()",
+  "error TooLittleReceived(uint256 received, uint256 minimum)",
+  "error LeftoverBalance(address token, uint256 amount)",
+]);
+
 /** Morpho Blue custom revert strings, mapped to friendly messages. */
 export const morphoErrors: Record<string, string> = {
   "insufficient collateral": "Position would exceed the market's liquidation LTV.",

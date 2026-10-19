@@ -28,6 +28,7 @@ const market: SkateMarket = {
   collateral: { address: NVDA, symbol: "NVDA", decimals: 18, feed: ZERO },
   loan: { address: USDG, symbol: "USDG", decimals: 6, feed: ZERO },
   pool: poolKeyFor(NVDA, USDG, 500, 10, ZERO),
+  vault: false,
 };
 
 const deployment: SkateDeployment = {
@@ -42,6 +43,7 @@ const deployment: SkateDeployment = {
   usdg: USDG,
   accounts: { factory: FACTORY, implementation: IMPLEMENTATION },
   previousAccounts: null,
+  vaultRouter: null,
   markets: [market],
 };
 

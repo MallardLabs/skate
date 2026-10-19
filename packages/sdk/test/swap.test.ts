@@ -29,6 +29,7 @@ const market: SkateMarket = {
   collateral: { address: NVDA, symbol: "NVDA", decimals: 18, feed: ZERO },
   loan: { address: USDG, symbol: "USDG", decimals: 6, feed: ZERO },
   pool: poolKeyFor(NVDA, USDG, 500, 10, ZERO),
+  vault: false,
 };
 const PRICE = usdToOraclePrice(market, 180); // 180 USDG per NVDA
 

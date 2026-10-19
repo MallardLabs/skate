@@ -47,7 +47,7 @@ export interface MarketSnapshot {
   /** Morpho oracle price, scaled 1e36 (decimals-adjusted). */
   oraclePrice: bigint;
   priceUsd: number;
-  /** Collateral feed's last publish time (unix seconds). */
+  /** Collateral feed's last publish time (unix seconds); the snapshot's own time for a vault market, always current. */
   priceUpdatedAt: number;
   /** True when the collateral price is older than FEED_STALE_AFTER_S (e.g. stock market closed): a notice hint. */
   priceStale: boolean;
@@ -55,9 +55,9 @@ export interface MarketSnapshot {
   openCheck: OpenCheck | null;
   /** The market's price guard and chunk minimum, or null without one. */
   guard: MarketGuard | null;
-  /** The Uniswap pool's LP fee, in bps. */
+  /** The Uniswap pool's LP fee, in bps (0 for a vault market: deposits and redeems are free). */
   swapFeeBps: number;
-  /** The pool's current price in the oracle's units (0 if the pool doesn't exist). */
+  /** The pool's current price in the oracle's units (0 if the pool doesn't exist; the oracle's for a vault market). */
   poolPrice: bigint;
   /** |pool / oracle − 1| in bps: how far the pool trades from the oracle before any trade of ours. */
   poolDeviationBps: number;
@@ -137,12 +137,15 @@ export async function readMarketSnapshot(
   d: SkateDeployment,
   market: SkateMarket,
 ): Promise<MarketSnapshot> {
+  // A vault market has no feed and no pool: its oracle reads the vault, and it trades at the vault's rate.
   const [block, raw, oraclePrice, feed, sqrtPriceX96, tradeFeeBps, trims, openCheck, guard] = await Promise.all([
     client.getBlock(),
     client.readContract({ address: d.morpho, abi: morphoAbi, functionName: "market", args: [market.id] }),
     client.readContract({ address: market.params.oracle, abi: oracleAbi, functionName: "price" }),
-    client.readContract({ address: market.collateral.feed, abi: feedAbi, functionName: "latestRoundData" }),
-    readPoolSqrtPrice(client, d, market.pool),
+    market.vault
+      ? Promise.resolve(null)
+      : client.readContract({ address: market.collateral.feed, abi: feedAbi, functionName: "latestRoundData" }),
+    market.vault ? Promise.resolve(0n) : readPoolSqrtPrice(client, d, market.pool),
     d.accounts
       ? client.readContract({ address: d.accounts.factory, abi: accountFactoryAbi, functionName: "feeBps", args: [market.id] })
       : Promise.resolve(0),
@@ -150,7 +153,8 @@ export async function readMarketSnapshot(
     readOpenCheck(client, d, market),
     readGuard(client, d, market).catch(() => null),
   ]);
-  const poolPrice = sqrtPriceToOraclePrice(market, sqrtPriceX96);
+  const poolPrice = market.vault ? oraclePrice : sqrtPriceToOraclePrice(market, sqrtPriceX96);
+  const priceUpdatedAt = feed ? feed[3] : block.timestamp;
   const stored = marketTuple(raw);
   const borrowRatePerSecond = await client.readContract({
     address: market.params.irm,
@@ -171,11 +175,11 @@ export async function readMarketSnapshot(
     liquidity: state.totalSupplyAssets - state.totalBorrowAssets,
     oraclePrice,
     priceUsd: oraclePriceToUsd(market, oraclePrice),
-    priceUpdatedAt: Number(feed[3]),
-    priceStale: Number(block.timestamp - feed[3]) > FEED_STALE_AFTER_S,
+    priceUpdatedAt: Number(priceUpdatedAt),
+    priceStale: Number(block.timestamp - priceUpdatedAt) > FEED_STALE_AFTER_S,
     openCheck,
     guard,
-    swapFeeBps: market.pool.fee / 100,
+    swapFeeBps: market.vault ? 0 : market.pool.fee / 100,
     poolPrice,
     poolDeviationBps: priceDeviationBps(poolPrice, oraclePrice),
     tradeFeeBps: Number(tradeFeeBps),

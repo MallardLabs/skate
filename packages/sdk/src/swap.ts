@@ -6,7 +6,7 @@ import {
   type Hex,
   type PublicClient,
 } from "viem";
-import { poolManagerAbi, universalRouterAbi, v4QuoterAbi } from "./abis";
+import { poolManagerAbi, universalRouterAbi, v4QuoterAbi, vaultAbi } from "./abis";
 import type { PoolKey, SkateDeployment, SkateMarket } from "./deployments";
 import { BPS, ORACLE_PRICE_SCALE } from "./math";
 
@@ -20,6 +20,10 @@ import { BPS, ORACLE_PRICE_SCALE } from "./math";
  *   - minHopPriceX36: the same oracle limit per unit sold (output raw / input raw × 1e36, the average fill price),
  *   - deadline: the router reverts once it has passed, so a held-back transaction can't be mined later.
  * The router reverts with V4TooLittleReceived, V4TooLittleReceivedPerHopSingle or TransactionDeadlinePassed.
+ *
+ * A vault market (spUSDG) has no pool: its collateral is an ERC-4626 vault on the loan token, bought and sold at the
+ * vault's own rate through SkateVaultRouter (account.ts `vaultLeg`). Its PoolKey is a placeholder with fee and tick
+ * spacing 0, and `marketQuoter` quotes it with the vault's preview functions.
  */
 
 /** UniversalRouter command and v4 router action ids (universal-router Commands.sol, v4-periphery Actions.sol). */
@@ -129,6 +133,42 @@ export interface Quoter {
   quoteIn(pool: PoolKey, tokenIn: Address, amountOut: bigint): Promise<bigint>;
 }
 
+/** A vault market's placeholder PoolKey: no real v4 pool has tick spacing 0. */
+export const isVaultPool = (pool: PoolKey): boolean => pool.tickSpacing === 0;
+
+/**
+ * Quotes for buying and selling a vault's shares at its own rate, as SkateVaultRouter deposits and redeems: the vault is
+ * whichever of the pool's currencies isn't `loanToken`. Selling shares is previewRedeem (exact in) or previewWithdraw
+ * (exact out), buying them previewDeposit or previewMint.
+ */
+export function vaultQuoter(client: PublicClient, loanToken: Address): Quoter {
+  const vaultOf = (pool: PoolKey) => (lower(pool.currency0) === lower(loanToken) ? pool.currency1 : pool.currency0);
+  const call = async (
+    functionName: "previewDeposit" | "previewMint" | "previewRedeem" | "previewWithdraw",
+    pool: PoolKey,
+    amount: bigint,
+  ) => (amount === 0n ? 0n : client.readContract({ address: vaultOf(pool), abi: vaultAbi, functionName, args: [amount] }));
+  return {
+    quote: (pool, tokenIn, amountIn) =>
+      call(lower(tokenIn) === lower(vaultOf(pool)) ? "previewRedeem" : "previewDeposit", pool, amountIn),
+    quoteIn: (pool, tokenIn, amountOut) =>
+      call(lower(tokenIn) === lower(vaultOf(pool)) ? "previewWithdraw" : "previewMint", pool, amountOut),
+  };
+}
+
+/**
+ * Quotes for any of the deployment's markets: the vault's own rate for a vault market (see `isVaultPool`), Uniswap's
+ * V4Quoter for the rest. Use it wherever a plan may be for any market.
+ */
+export function marketQuoter(client: PublicClient, d: Pick<SkateDeployment, "uniswap" | "usdg">): Quoter {
+  const pools = uniswapQuoter(client, d);
+  const vaults = vaultQuoter(client, d.usdg);
+  return {
+    quote: (pool, tokenIn, amountIn) => (isVaultPool(pool) ? vaults : pools).quote(pool, tokenIn, amountIn),
+    quoteIn: (pool, tokenIn, amountOut) => (isVaultPool(pool) ? vaults : pools).quoteIn(pool, tokenIn, amountOut),
+  };
+}
+
 /** Quotes from Uniswap's V4Quoter (eth_call; nothing is sent). */
 export function uniswapQuoter(client: PublicClient, d: Pick<SkateDeployment, "uniswap">): Quoter {
   const call = async (functionName: "quoteExactInputSingle" | "quoteExactOutputSingle", pool: PoolKey, tokenIn: Address, amount: bigint) => {
@@ -155,6 +195,7 @@ const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
  */
 export function assertSkatePool(market: SkateMarket): void {
   const { pool } = market;
+  if (market.vault || isVaultPool(pool)) throw new Error(`${market.symbol} has no pool: it goes through its vault`);
   const coll = lower(market.collateral.address);
   const loan = lower(market.loan.address);
   const sorted = BigInt(pool.currency0) < BigInt(pool.currency1);

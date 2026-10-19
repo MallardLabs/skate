@@ -42,10 +42,12 @@ export interface RawMarket {
   feed: string;
   oracle: string;
   lltv: string;
-  /** The market's collateral/USDG Uniswap v4 pool (no hooks on Skate's pools). */
+  /** The market's collateral/USDG Uniswap v4 pool (no hooks on Skate's pools). All zero for a vault market. */
   poolFee: number;
   poolTickSpacing: number;
   poolHooks: string;
+  /** True when the collateral is an ERC-4626 vault on the loan token (spUSDG): it has no feed and no pool. */
+  vault?: boolean;
 }
 
 /** Shape written by scripts/sync-deployments.mjs. */
@@ -70,6 +72,8 @@ export interface RawDeployment {
   /** The account version `accountFactory` replaced, whose accounts' positions can move in (null if none). */
   previousAccountFactory?: string | null;
   previousAccountImplementation?: string | null;
+  /** SkateVaultRouter, which skate9 accounts buy and sell vault collateral through; null before the first vault market. */
+  vaultRouter?: string | null;
   markets: RawMarket[];
 }
 
@@ -96,10 +100,20 @@ export interface SkateMarket {
   symbol: string;
   id: Hex;
   params: MarketParams;
+  /** The collateral token; `feed` is the zero address for a vault market. */
   collateral: { address: Address; symbol: string; decimals: number; feed: Address };
   loan: { address: Address; symbol: "USDG"; decimals: 6; feed: Address };
-  /** The Uniswap v4 pool every loop swaps through. */
+  /**
+   * The Uniswap v4 pool every loop swaps through. A vault market has none: its key has fee and tick spacing 0 (which no
+   * real v4 pool has), and quotes and legs go to the vault instead (see `vault`).
+   */
   pool: PoolKey;
+  /**
+   * True when the collateral is an ERC-4626 vault on the loan token, as Spark's spUSDG is on USDG: loops deposit into
+   * and redeem from it through the deployment's vault router, at the vault's own rate, priced by an oracle that reads the
+   * vault (no feed).
+   */
+  vault: boolean;
 }
 
 /** Robinhood Chain's Uniswap v4 deployment (official on testnet and mainnet, same addresses on both). */
@@ -131,6 +145,8 @@ export interface SkateDeployment {
    * account authorizes the new one (authorizeSuccessor), then the new one migrates each market in. Null if none.
    */
   previousAccounts: { factory: Address; implementation: Address } | null;
+  /** SkateVaultRouter, which accounts buy and sell vault markets' collateral through; null without vault markets. */
+  vaultRouter: Address | null;
   markets: SkateMarket[];
 }
 
@@ -162,6 +178,7 @@ export function toMarket(r: Pick<RawDeployment, "usdg" | "usdgFeed" | "adaptiveC
     collateral: { address: a(m.collateralToken), symbol: m.symbol, decimals: m.collateralDecimals, feed: a(m.feed) },
     loan: { address: a(r.usdg), symbol: "USDG", decimals: 6, feed: a(r.usdgFeed) },
     pool: poolKeyFor(a(m.collateralToken), a(r.usdg), m.poolFee, m.poolTickSpacing, a(m.poolHooks)),
+    vault: !!m.vault,
   };
 }
 
@@ -185,6 +202,7 @@ function toDeployment(r: RawDeployment): SkateDeployment {
       r.previousAccountFactory && r.previousAccountImplementation
         ? { factory: a(r.previousAccountFactory), implementation: a(r.previousAccountImplementation) }
         : null,
+    vaultRouter: r.vaultRouter ? a(r.vaultRouter) : null,
     markets: r.markets.map((m) => toMarket(r, m)),
   };
 }

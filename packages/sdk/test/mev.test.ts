@@ -53,6 +53,7 @@ function makeMarket(symbol: string, decimals: number, collateral: Address, hooks
     collateral: { address: collateral, symbol, decimals, feed: ZERO },
     loan: { address: USDG, symbol: "USDG", decimals: 6, feed: ZERO },
     pool: poolKeyFor(collateral, USDG, 500, 10, hooks),
+    vault: false,
   };
 }
 
@@ -454,6 +455,7 @@ describe("yield market (syrupUSDG-like) soft depeg", () => {
   const market: SkateMarket = {
     ...makeMarket("syrupUSDG", 6, HIGH),
     pool: poolKeyFor(HIGH, USDG, 800, 5, ZERO),
+    vault: false,
   };
   const snap = snapshot(market, 1.0145, { swapFeeBps: 8 });
   const empty = { collateral: 0n, debt: 0n, borrowShares: 0n };

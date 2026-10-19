@@ -21,7 +21,7 @@ import {
   readWallet,
   robinhoodTestnet,
   tokenAbi,
-  uniswapQuoter,
+  marketQuoter,
   type TxRequest,
   accountAbi,
 } from "../src";
@@ -34,7 +34,7 @@ const client = createPublicClient({ chain: robinhoodTestnet, transport, pollingI
 const wallet = createWalletClient({ chain: robinhoodTestnet, transport, account: signer });
 const d = getDeployment(robinhoodTestnet.id);
 const market = getMarket(d, process.env.SMOKE_MARKET ?? "NVDA");
-const quoter = uniswapQuoter(client, d);
+const quoter = marketQuoter(client, d);
 const explorer = robinhoodTestnet.blockExplorers.default.url;
 const fmt = (x: bigint, dec: number) => (Number(x) / 10 ** dec).toLocaleString(undefined, { maximumFractionDigits: 4 });
 
