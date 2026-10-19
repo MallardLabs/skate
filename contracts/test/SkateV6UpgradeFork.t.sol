@@ -11,14 +11,14 @@ import {SkateAccount, Swap, SignedAuthorization} from "../src/SkateAccount.sol";
 import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
 import {SkateBundles} from "./SkateBundles.sol";
 
-/// @notice The v4 → v5 upgrade against the live testnet deployment, on a fork: v5 is deployed the way
-/// script/DeployAccounts.s.sol does it (reusing the trim contracts, accepting v4 accounts as predecessors, named as
-/// v4's successor), then the demo wallet's live v4 positions move into its v5 account, and the v5 account opens and
-/// closes
-/// against the live feeds, pools and price guard.
+/// @notice The v5 → v6 upgrade against the live testnet deployment, on a fork: v6 is deployed the way
+/// script/DeployAccounts.s.sol does it (reusing the trim contracts, accepting v5 accounts as predecessors, named as
+/// v5's successor), then, once v5's successor delay has passed, the demo wallet's live v5 positions move into its v6
+/// account with skate9's fee carried along, and the v6 account opens and closes against the live feeds, pools, price
+/// guard and pool check.
 /// @dev Skipped unless RH_TESTNET_RPC_URL is set: RH_TESTNET_RPC_URL=https://rpc.testnet.chain.robinhood.com forge test
-contract SkateV5UpgradeForkTest is Test, SkateSystem {
-    /// @dev The demo-day wallet, which holds positions in its v4 account.
+contract SkateV6UpgradeForkTest is Test, SkateSystem {
+    /// @dev The demo-day wallet, which holds positions in its v5 account.
     address internal constant DEMO = 0x3E46C71047cBF23143F03FE2fEDEB6633015A713;
 
     Deployment internal d;
@@ -47,10 +47,10 @@ contract SkateV5UpgradeForkTest is Test, SkateSystem {
         _store(dep);
     }
 
-    function test_fork_v4PositionsMoveToV5() public {
-        SkateAccountFactory v5 = d.accountFactory;
+    function test_fork_v5PositionsMoveToV6() public {
+        SkateAccountFactory v6 = d.accountFactory;
         address oldAcct = d.previousAccountFactory.accountOf(DEMO);
-        assertGt(oldAcct.code.length, 0, "demo wallet has a v4 account");
+        assertGt(oldAcct.code.length, 0, "demo wallet has a v5 account");
 
         MarketParams[] memory all = new MarketParams[](d.markets.length);
         uint256 held;
@@ -58,25 +58,31 @@ contract SkateV5UpgradeForkTest is Test, SkateSystem {
             all[i] = d.markets[i].params;
             if (d.morpho.position(d.markets[i].id, oldAcct).collateral > 0) ++held;
         }
-        assertGt(held, 0, "demo wallet's v4 account holds positions");
+        assertGt(held, 0, "demo wallet's v5 account holds positions");
 
-        // Step 1: create the v5 account and let it take the v4 account's positions over (v4's own call).
-        address next = v5.createAccount(DEMO);
+        // Step 1: create the v6 account and, once v5's successor delay is over, let it take the v5 account's
+        // positions over.
+        address next = v6.createAccount(DEMO);
         vm.prank(DEMO);
-        (bool ok, bytes memory ret) = oldAcct.call(
-            abi.encodeWithSignature(
-                "authorizeSuccessor(address,(address,address,address,address,uint256)[])", next, all
-            )
-        );
-        assertTrue(ok, string(ret));
+        vm.expectRevert(SkateAccount.NotSuccessor.selector);
+        SkateAccount(oldAcct).authorizeSuccessor(next);
+        vm.warp(block.timestamp + d.previousAccountFactory.SUCCESSOR_DELAY());
+        vm.prank(DEMO);
+        SkateAccount(oldAcct).authorizeSuccessor(next);
 
         // Step 2: move each market in, with no swap.
         SignedAuthorization memory none;
         for (uint256 i; i < d.markets.length; ++i) {
             Position memory before = d.morpho.position(d.markets[i].id, oldAcct);
             if (before.collateral == 0) continue;
+            uint256 owed = SkateAccount(oldAcct).pendingFee(d.markets[i].id);
+            address recipient = v6.feeRecipient();
+            uint256 paidBefore = IERC20(address(d.usdg)).balanceOf(recipient);
             vm.prank(DEMO);
-            v5.createAndCall(abi.encodeCall(SkateAccount.migrate, (all[i], oldAcct, none, none)));
+            v6.createAndCall(abi.encodeCall(SkateAccount.migrate, (all[i], oldAcct, none, none)));
+            // The fee the v5 account still held came along: pending here, or borrowed to the fee recipient.
+            uint256 paid = IERC20(address(d.usdg)).balanceOf(recipient) - paidBefore;
+            assertGe(SkateAccount(next).pendingFee(d.markets[i].id) + paid, owed, "fee carried");
             Position memory moved = d.morpho.position(d.markets[i].id, next);
             assertEq(d.morpho.position(d.markets[i].id, oldAcct).collateral, 0, "old account emptied");
             assertEq(d.morpho.position(d.markets[i].id, oldAcct).borrowShares, 0);

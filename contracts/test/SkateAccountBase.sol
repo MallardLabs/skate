@@ -71,7 +71,7 @@ abstract contract SkateAccountBase is SkateTestBase {
         vm.warp(1_790_000_000);
         _deploy();
         plFactory = deployCode("PreLiquidationFactory.sol:PreLiquidationFactory", abi.encode(address(d.morpho)));
-        factory = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0);
+        factory = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, d.uniswap.poolManager);
         for (uint256 i; i < d.markets.length; ++i) {
             factory.setMarket(market(i).params, true, FEE_BPS);
         }

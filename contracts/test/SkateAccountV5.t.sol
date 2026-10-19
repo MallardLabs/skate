@@ -275,7 +275,7 @@ abstract contract SkateAccountV5Base is SkateAccountBase {
     }
 
     function _nextVersion() internal returns (SkateAccountFactory next, address b) {
-        next = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0);
+        next = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, d.uniswap.poolManager);
         next.setMarket(mp(), true, FEE_BPS);
         b = next.createAccount(user);
     }
@@ -405,7 +405,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         assertEq(orderOf(_id()).chunksLeft, 0);
         assertEq(account().reserved(address(d.usdg)), 0);
         assertEq(usdg().balanceOf(acct), 0);
-        assertEq(factory.accountsWithOrders().length, 0);
+        assertEq(factory.ordersCount(), 0);
         // Paid the debt, got the reserve back.
         assertEq(usdg().balanceOf(user), before - debt + 30_000e6);
 
@@ -440,7 +440,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         assertEq(pos(NVDA, acct).borrowShares, 0);
         assertEq(usdg().balanceOf(user) - before, 30_000e6);
         assertEq(account().reserved(address(d.usdg)), 0);
-        assertEq(factory.accountsWithOrders().length, 0);
+        assertEq(factory.ordersCount(), 0);
     }
 
     function test_LEND1_fillOnLiquidatedPositionEndsOrder() public {
@@ -461,7 +461,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         assertEq(pos(NVDA, acct).collateral, 0, "not re-opened");
         assertEq(pos(NVDA, acct).borrowShares, 0);
         assertEq(usdg().balanceOf(user) - before, 30_000e6);
-        assertEq(factory.accountsWithOrders().length, 0);
+        assertEq(factory.ordersCount(), 0);
     }
 
     /* LEND-2: a fill can't leave the position above the order's maxLtv */
@@ -513,7 +513,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         assertEq(pos(NVDA, acct).collateral, before.collateral);
         assertEq(usdg().balanceOf(user) - bal, 30_000e6);
         assertEq(account().reserved(address(d.usdg)), 0);
-        assertEq(factory.accountsWithOrders().length, 0);
+        assertEq(factory.ordersCount(), 0);
     }
 
     /* MATH-3 / MATH-4 / GEN-3 / ACL-1 / SK-04: orders are bounded */
@@ -669,7 +669,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         vm.warp(vm.getBlockTimestamp() + 30 days);
         // A delisted market's order ends too.
         factory.setMarket(market(MSTR).params, false, FEE_BPS);
-        SkateAccountFactory next = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0);
+        SkateAccountFactory next = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, d.uniswap.poolManager);
         factory.setSuccessor(address(next));
         address b = next.createAccount(user);
 
@@ -694,7 +694,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         assertEq(account().reserved(address(d.usdg)), 0);
         assertEq(usdg().balanceOf(acct), 0);
         assertEq(usdg().balanceOf(user) - bal, 60_000e6, "both reserves back");
-        assertEq(factory.accountsWithOrders().length, 0);
+        assertEq(factory.ordersCount(), 0);
         assertEq(account().successor(), b);
         assertTrue(d.morpho.isAuthorized(acct, b));
 
@@ -742,7 +742,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
     }
 
     function test_ACL2_successorNeedsTheDelay() public {
-        SkateAccountFactory slow = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 7 days);
+        SkateAccountFactory slow = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 7 days, d.uniswap.poolManager);
         SkateAccount a = SkateAccount(slow.createAccount(user));
         (SkateAccountFactory next, address b) = _nextVersion();
         slow.setSuccessor(address(next));
@@ -780,7 +780,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         openFirst(10e18, 30_000);
         Position memory before = pos(NVDA, acct);
         // An older factory the admin did list as a predecessor, and a contract that claims it.
-        SkateAccountFactory old = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0);
+        SkateAccountFactory old = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, d.uniswap.poolManager);
         factory.setPredecessor(address(old), true);
         FakeSource src = new FakeSource(user, address(old));
         // Someone gives the fake source a position: collateral, and a borrow taken out to themselves.
