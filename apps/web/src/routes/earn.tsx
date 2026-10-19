@@ -11,7 +11,6 @@ import { useMedia } from "../components/trade/lib";
 import type { WidgetView } from "../components/trade/TradeWidget";
 import { useTrade } from "../components/trade/useTrade";
 import { earnRefLeverage, netApy } from "../lib/earn";
-import { paidBorrowApy } from "../lib/compare";
 import { useLastSeen } from "../lib/lastSeen";
 import { useViewNetwork } from "../lib/network";
 import { isYieldMarket, sortMarkets, useNetwork, useSnapshots } from "../lib/skate";
@@ -58,7 +57,7 @@ function EarnMarket({ market, markets, onSelect }: { market: SkateMarket; market
   const hasAmount = t.amountRaw > 0n;
   const heroLev = hasAmount ? t.settled.lev : earnRefLeverage(t.limits.recommendedMax);
   // The reference headline renders with the page from the last APY seen, then rolls to the live one.
-  const liveApy = t.snap ? netApy(yieldApy, paidBorrowApy(t.snap), heroLev) : undefined;
+  const liveApy = t.snap ? netApy(yieldApy, t.snap.borrowApy, heroLev) : undefined;
   const seenApy = useLastSeen(`earn-apy:${chainId}:${market.symbol}`, hasAmount ? undefined : liveApy);
   const heroApy = liveApy ?? (hasAmount ? undefined : seenApy) ?? null;
 
@@ -76,7 +75,7 @@ function EarnMarket({ market, markets, onSelect }: { market: SkateMarket; market
         <AnimatePresence mode="popLayout">
           {showPanel && (
             <m.div key="panel" {...motion} transition={spring} className="w-full max-w-[440px] lg:w-[420px] lg:shrink-0">
-              <EarnPanel snap={t.snap!} plan={plan} current={t.planCurrent} lev={t.lev} lltv={t.lltv} yieldApy={yieldApy} />
+              <EarnPanel snap={t.snap!} plan={plan} current={t.planCurrent} lev={t.lev} lltv={t.lltv} yieldApy={yieldApy} tradeFeeBps={t.tradeFeeBps} />
             </m.div>
           )}
         </AnimatePresence>

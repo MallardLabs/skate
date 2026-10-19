@@ -15,6 +15,8 @@ export interface MarketRates {
   price: number;
   borrowApr: number;
   swapBps: number;
+  /** skate9's fee on each trade, in bps. */
+  tradeFeeBps: number;
   /** Perp venues listing the asset (undefined until the feed answers). */
   rows: VenueFunding[] | undefined;
   /** Price, borrow rate and pool fee come from the chain. */
@@ -33,6 +35,7 @@ export function useMarketRates(symbol: string): MarketRates {
       price: live ? snap.priceUsd : examplePrice(symbol),
       borrowApr: live ? snapBorrowApr(snap) : EXAMPLE.borrowApr,
       swapBps: live ? snap.swapFeeBps : EXAMPLE.swapBps,
+      tradeFeeBps: live ? snap.tradeFeeBps : EXAMPLE.tradeFeeBps,
       rows,
       live,
     };

@@ -3,7 +3,6 @@ import { ArrowRight, ChevronDown, CircleAlert, Layers, Loader2, TriangleAlert } 
 import type { ReactNode, Ref, SVGProps } from "react";
 import { cn } from "../../lib/cn";
 import { netApy } from "../../lib/earn";
-import { paidBorrowApy } from "../../lib/compare";
 import { fmtLev, fmtPct, fmtPrice, fmtUsd } from "../../lib/format";
 import { LeverageReadout, LeverageRuler } from "../LeverageRuler";
 import { FrozenPriceNotice } from "../MarketNotices";
@@ -106,12 +105,12 @@ export function EarnForm({
         />
       </div>
 
-      {t.snap && <RateNotice yieldApy={yieldApy} borrowApy={paidBorrowApy(t.snap)} lev={t.lev} />}
+      {t.snap && <RateNotice yieldApy={yieldApy} borrowApy={t.snap.borrowApy} lev={t.lev} />}
       {/* A stale price is already the frozen-price notice above: one notice, not two. */}
       {t.problem && !(t.problem.stale && (t.snap?.priceStale || t.snap?.openCheck === "paused")) ? (
         <Notice tone="danger" icon={CircleAlert} lead={t.problem.lead} body={t.problem.body} defaultOpen />
       ) : (
-        t.plan && t.snap && <Summary t={t} apy={netApy(yieldApy, paidBorrowApy(t.snap), t.lev)} />
+        t.plan && t.snap && <Summary t={t} apy={netApy(yieldApy, t.snap.borrowApy, t.lev)} />
       )}
       {t.liquidityShort && !t.problem && (
         <Notice tone="danger" icon={TriangleAlert} lead={`Only ${fmtUsd(liquidityUsd, { cents: liquidityUsd < 100 })} left to borrow`} />

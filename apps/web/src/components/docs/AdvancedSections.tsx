@@ -720,7 +720,7 @@ export function AddressList({ deployment, chainId, explorer }: { deployment: Ska
     ["AdaptiveCurveIrm", "Interest rates", d.irm],
     ["Oracle factory", "MorphoChainlinkOracleV2Factory", extra?.oracleFactory],
     ["Account factory", "Deploys each wallet's skate9 account", d.accounts?.factory],
-    ["Account implementation", "Holds positions, chunk orders and skate9's fee", d.accounts?.implementation],
+    ["Account implementation", "Holds positions and chunk orders, takes skate9's fee", d.accounts?.implementation],
     ["Bundler3", "Older positions held by the wallet", d.bundler3],
     ["GeneralAdapter1", "Calls Morpho for older positions", d.generalAdapter1],
     ["PoolManager", "Uniswap v4 pools", d.uniswap.poolManager],

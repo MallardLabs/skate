@@ -1,8 +1,6 @@
 import {
   deployments,
   FEED_STALE_AFTER_S,
-  feeOwed,
-  readAccountFeeState,
   readHolder,
   readMarketSnapshot,
   readPosition,
@@ -190,9 +188,15 @@ export interface PositionView {
    * moved), or the wallet for positions opened before accounts.
    */
   holder: Holder;
-  /** skate9's fee owed so far (0 for wallet-held positions, which pay none). */
-  feeOwed: bigint;
 }
+
+/**
+ * skate9's fee on each trade of a position held by `holder`, in bps: the current account version charges the market's
+ * fee; the wallet and the previous version's account charge none. No holder yet (not connected) counts as the account
+ * a first trade would open.
+ */
+export const tradeFeeBpsFor = (snap: Pick<MarketSnapshot, "tradeFeeBps">, holder: Holder | undefined): number =>
+  holder?.kind === "wallet" || (holder?.kind === "account" && holder.previous) ? 0 : snap.tradeFeeBps;
 
 /** The wallet's account on the previous skate9 version, when it has one (its positions are moved to the new one). */
 export function usePreviousAccount() {
@@ -230,21 +234,17 @@ export function usePositions() {
         deployment!.markets.map(async (market): Promise<PositionView> => {
           const snap = data[market.symbol]!;
           if (h.kind === "wallet") {
-            return { market, snap, holder: h, feeOwed: 0n, position: await readPosition(client!, deployment!, snap, h.address) };
+            return { market, snap, holder: h, position: await readPosition(client!, deployment!, snap, h.address) };
           }
           const old: Holder | null = prev ? { kind: "account", address: prev, deployed: true, previous: true } : null;
-          const [inAccount, inWallet, inOld, fees] = await Promise.all([
+          const [inAccount, inWallet, inOld] = await Promise.all([
             h.deployed ? readPosition(client!, deployment!, snap, h.address) : Promise.resolve(EMPTY),
             readPosition(client!, deployment!, snap, wallet.address),
             old ? readPosition(client!, deployment!, snap, old.address) : Promise.resolve(EMPTY),
-            readAccountFeeState(client!, h, market),
           ]);
-          if (!hasPosition(inAccount) && old && hasPosition(inOld)) {
-            const oldFees = await readAccountFeeState(client!, old, market);
-            return { market, snap, holder: old, feeOwed: feeOwed(snap, inOld, oldFees), position: inOld };
-          }
-          if (!hasPosition(inAccount) && hasPosition(inWallet)) return { market, snap, holder: wallet, feeOwed: 0n, position: inWallet };
-          return { market, snap, holder: h, feeOwed: feeOwed(snap, inAccount, fees), position: inAccount };
+          if (!hasPosition(inAccount) && old && hasPosition(inOld)) return { market, snap, holder: old, position: inOld };
+          if (!hasPosition(inAccount) && hasPosition(inWallet)) return { market, snap, holder: wallet, position: inWallet };
+          return { market, snap, holder: h, position: inAccount };
         }),
       );
     },

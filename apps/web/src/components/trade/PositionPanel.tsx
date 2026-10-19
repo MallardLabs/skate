@@ -3,7 +3,7 @@ import { ArrowUpRight, ChevronDown } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useId } from "react";
 import { cn } from "../../lib/cn";
-import { paidBorrowApy, skateShareApy, snapBorrowApr } from "../../lib/compare";
+import { snapBorrowApr } from "../../lib/compare";
 import { fmtPct, fmtToken, fmtUsd } from "../../lib/format";
 import { isFixture } from "../../lib/funding";
 import { PayoffChart } from "../PayoffChart";
@@ -23,6 +23,8 @@ export function PositionPanel(p: {
   equityUsd: number;
   lltv: number;
   ghostLev?: number;
+  /** skate9's fee on each trade for whoever takes this one, in bps (0: none). */
+  tradeFeeBps: number;
   cmp: CostCompare | null;
   costOpen: boolean;
   onCostOpen: (open: boolean) => void;
@@ -37,6 +39,7 @@ export function PositionPanel(p: {
   const impact = Math.max(0, plan.preview.oracleDeviationBps - snap.swapFeeBps) / 10_000;
   const worst = Number(plan.preview.worstCaseSwapCost > 0n ? plan.preview.worstCaseSwapCost : 0n) / 1e6;
   const yearly = debtUsd * snapBorrowApr(snap);
+  const skateFee = Number(plan.preview.skateFee ?? 0n) / 1e6;
   const health = met.healthFactor;
 
   return (
@@ -67,8 +70,9 @@ export function PositionPanel(p: {
         </Stat>
         <Stat label="Health" value={Number.isFinite(health) ? health.toFixed(2) : "—"} tone={health < 1.05 ? "down" : undefined} />
         <Stat label="Debt" value={`${fmtToken(plan.preview.debt, 6, debtUsd < 10 ? 2 : 0)} USDG`} />
-        <Stat label="Borrow APY" value={fmtPct(paidBorrowApy(snap))} sub={skateShareApy(snap) > 0 ? `${fmtPct(skateShareApy(snap))} to skate9` : undefined} />
+        <Stat label="Borrow APY" value={fmtPct(snap.borrowApy)} />
         <Stat label="Swap fee" value={fmtUsd(swapFee, { cents: true })} sub={fmtPct(snap.swapFeeBps / 10_000)} />
+        {p.tradeFeeBps > 0 && <Stat label="skate9 fee" value={fmtUsd(skateFee, { cents: true })} sub={fmtPct(p.tradeFeeBps / 10_000)} />}
         <Stat label="Price impact" value={fmtPct(impact)} />
         <Stat
           label="Max slippage"
@@ -133,6 +137,10 @@ export function CostPerYear({ cmp, open, onOpen }: { cmp: CostCompare; open: boo
           <dd className="num w-[60px] shrink-0 text-right font-semibold text-ink-2">{range}</dd>
         </div>
       </dl>
+      <p className="mt-2 text-xs text-ink-3">
+        Held {cmp.short.days} days:{" "}
+        {cmp.short.save > 0.005 ? `${fmtPct0(cmp.short.save)} cheaper` : cmp.short.save < -0.005 ? "perps cost less" : "about the same as perps"}
+      </p>
       <AnimatePresence initial={false}>
         {open && (
           <m.div
@@ -162,7 +170,8 @@ export function CostPerYear({ cmp, open, onOpen }: { cmp: CostCompare; open: boo
               ))}
             </ul>
             <p className="mt-2 text-xs text-ink-3">
-              Yearly cost as a share of your deposit. Perps: 30-day funding on the full position.
+              Yearly cost as a share of your deposit, with the fees paid on opening and closing spread over a year. Perps:
+              30-day funding on the full position.
               {isFixture && " Sample rates."}
             </p>
           </m.div>

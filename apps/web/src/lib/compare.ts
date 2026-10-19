@@ -1,7 +1,6 @@
 import {
   breakEvenDays,
   breakEvenFundingApr,
-  effectiveBorrowRate,
   loopCost,
   perpCost,
   rateToApr,
@@ -25,18 +24,11 @@ export type FeeMap = Record<Venue, number>;
 export const defaultFees = (): FeeMap =>
   Object.fromEntries(Object.entries(VENUES).map(([k, v]) => [k, v.takerFeeBps])) as FeeMap;
 
-/** What the rate helpers read from a market: its borrow rate, skate9's cut and the pool fee. */
-export type RateInputs = Pick<MarketSnapshot, "borrowRatePerSecond" | "borrowApy" | "skateFeeBps" | "swapFeeBps">;
+/** What the rate helpers read from a market: its borrow rate, the pool fee and skate9's fee on each trade. */
+export type RateInputs = Pick<MarketSnapshot, "borrowRatePerSecond" | "borrowApy" | "swapFeeBps" | "tradeFeeBps">;
 
-/**
- * Borrow APR (simple, per year) a skate9 position pays: Morpho's rate plus skate9's share of it. Every cost and
- * "% cheaper" uses this, so the fee is always in the comparison. loopCost wants a simple rate.
- */
-export const snapBorrowApr = (s: RateInputs) => effectiveBorrowRate(rateToApr(s.borrowRatePerSecond), s.skateFeeBps);
-/** Borrow APY a skate9 position pays, skate9's share included. */
-export const paidBorrowApy = (s: RateInputs) => effectiveBorrowRate(s.borrowApy, s.skateFeeBps);
-/** skate9's share of the borrow APY on its own (0 without accounts). */
-export const skateShareApy = (s: RateInputs) => (s.borrowApy * s.skateFeeBps) / 10_000;
+/** Borrow APR (simple, per year) a skate9 position pays: Morpho's rate. loopCost wants a simple rate. */
+export const snapBorrowApr = (s: RateInputs) => rateToApr(s.borrowRatePerSecond);
 /** Swap cost per side in bps: the pool's LP fee. Price impact depends on size and is shown in the trade preview. */
 export const snapSwapBps = (s: RateInputs) => s.swapFeeBps;
 
@@ -46,6 +38,8 @@ export interface CompareInput {
   holdDays: number;
   borrowApr: number;
   swapCostBps: number;
+  /** skate9's fee on each trade, in bps of the notional, paid on open and on close. */
+  tradeFeeBps?: number;
   fees: FeeMap;
 }
 
@@ -59,9 +53,25 @@ export interface VenueRow {
   breakEvenDays: number | null;
 }
 
+/**
+ * skate9's fee on opening and closing: a share of the whole position each way, like a perp's taker fee (a USDG deposit
+ * is bought along with the borrow, and closing sells it or withdraws it).
+ */
+const tradeFeeUsd = (i: Pick<CompareInput, "equityUsd" | "leverage" | "tradeFeeBps">) =>
+  2 * i.equityUsd * i.leverage * ((i.tradeFeeBps ?? 0) / 10_000);
+
+/** loopCost with skate9's fee on each trade added to its trading costs. */
+export function loopCostWithFee(i: Parameters<typeof loopCost>[0] & Pick<CompareInput, "tradeFeeBps">): CostBreakdown {
+  const c = loopCost(i);
+  const trading = c.trading + tradeFeeUsd(i);
+  const total = c.carry + trading;
+  return { carry: c.carry, trading, total, annualizedOnEquity: i.equityUsd > 0 && i.holdDays > 0 ? (total / i.equityUsd) * (365 / i.holdDays) : 0 };
+}
+
 export function compareVenues(rows: VenueFunding[], i: CompareInput) {
   const loopIn = { equityUsd: i.equityUsd, leverage: i.leverage, borrowApr: i.borrowApr, swapCostBps: i.swapCostBps };
-  const loop = loopCost({ ...loopIn, holdDays: i.holdDays });
+  const loop = loopCostWithFee({ ...loopIn, holdDays: i.holdDays, tradeFeeBps: i.tradeFeeBps });
+  const feeBps = i.tradeFeeBps ?? 0;
   const breakEvenApr = breakEvenFundingApr(i.borrowApr, i.leverage);
   const venues: VenueRow[] = rows.map((f) => {
     const rate = representativeFunding(f, i.holdDays);
@@ -74,7 +84,8 @@ export function compareVenues(rows: VenueFunding[], i: CompareInput) {
       rate,
       perp,
       savings: perp ? perp.total - loop.total : null,
-      breakEvenDays: rate === null ? null : breakEvenDays(loopIn, perpIn),
+      // skate9's fee is on the same notional as the taker fee, so it nets off the perp's fixed costs.
+      breakEvenDays: rate === null ? null : breakEvenDays(loopIn, { ...perpIn, takerFeeBps: fee - feeBps }),
     };
   });
   const priced = venues.filter((v) => v.perp);

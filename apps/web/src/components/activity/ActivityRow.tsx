@@ -112,12 +112,18 @@ function amountParts(i: ActivityItem): Part[] {
     // Nothing traded: the same collateral and debt, now held by the account.
     parts.push({ text: `${fmtToken(abs(i.collateralDelta), dec, 4)} ${sym}` });
     if (i.debtDelta !== 0n) parts.push({ text: `${fmtToken(abs(i.debtDelta), 6, 2)} USDG debt` });
+    if (i.feeCollateral) parts.push({ text: `${fmtToken(i.feeCollateral, dec, 4)} ${sym} fee`, wide: true });
     parts.push({ text: "no swap", wide: true });
     return parts;
   }
   if (i.collateralDelta !== 0n) parts.push({ text: `${signed(i.collateralDelta, dec, 4)} ${sym}` });
   if (i.debtDelta !== 0n)
     parts.push({ text: `${fmtToken(abs(i.debtDelta), 6, 2)} USDG ${i.debtDelta > 0n ? "borrowed" : "repaid"}` });
+  // skate9's fee on the trade (a "fee" entry from an older account is all fee already).
+  if (i.kind !== "fee") {
+    if (i.fee) parts.push({ text: `${fmtToken(i.fee, 6, 2)} USDG fee`, wide: true });
+    if (i.feeCollateral) parts.push({ text: `${fmtToken(i.feeCollateral, dec, 4)} ${sym} fee`, wide: true });
+  }
   const after = i.after;
   if (after && i.kind !== "close" && (after.collateral > 0n || after.borrowShares > 0n))
     parts.push({ text: `now ${fmtToken(after.collateral, dec, 4)} ${sym}${after.borrowShares === 0n ? ", no debt" : ""}`, wide: true });

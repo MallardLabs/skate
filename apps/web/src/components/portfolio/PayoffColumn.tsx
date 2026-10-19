@@ -43,6 +43,8 @@ export interface PreviewProps {
   before: PositionShape;
   after: PositionShape | null;
   swapCost: bigint | null;
+  /** skate9's fee on this action in USDG (null while it's planned); undefined where the position pays none. */
+  skateFee?: bigint | null;
   dim?: boolean;
   onShare: () => void;
 }
@@ -57,6 +59,7 @@ export function PayoffColumn({
   before,
   after,
   swapCost,
+  skateFee,
   dim,
   onShare,
 }: PreviewProps) {
@@ -119,6 +122,7 @@ export function PayoffColumn({
         )}
         <Change label="Debt" from={fmtUsd(usd(before.debt))} to={after ? fmtUsd(usd(after.debt)) : undefined} />
         <Stat label="Swap fee" value={swapCost === null ? "—" : fmtUsd(usd(swapCost > 0n ? swapCost : 0n), { cents: true })} />
+        {skateFee !== undefined && <Stat label="skate9 fee" value={skateFee === null ? "—" : fmtUsd(usd(skateFee), { cents: true })} />}
         <Change label="Net cost" from={perYear(usd(before.debt) * apr)} to={after ? perYear(usd(after.debt) * apr) : undefined} />
       </dl>
     </div>

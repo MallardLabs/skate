@@ -132,6 +132,7 @@ function TradeMarket({ market, markets, onSelect }: { market: SkateMarket; marke
                 equityUsd={t.equityUsd}
                 lltv={t.lltv}
                 ghostLev={ghost}
+                tradeFeeBps={t.tradeFeeBps}
                 cmp={cmp}
                 costOpen={costOpen}
                 onCostOpen={setCostOpen}

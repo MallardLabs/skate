@@ -1,7 +1,7 @@
-import { feeOwed, readAccountFeeState, readMarketSnapshot, readPosition, type Holder, type SkateMarket } from "@skate/sdk";
+import { readMarketSnapshot, readPosition, type Holder, type SkateMarket } from "@skate/sdk";
 import type { Address } from "viem";
 import { cn } from "../../lib/cn";
-import { useNetwork, useQuoter, useRefreshSkate, useSkateClient, useWalletState } from "../../lib/skate";
+import { tradeFeeBpsFor, useNetwork, useQuoter, useRefreshSkate, useSkateClient, useWalletState } from "../../lib/skate";
 import type { TxStep } from "../../lib/tx";
 import { ProgressRing, TxSteps } from "../TxProgress";
 
@@ -21,15 +21,13 @@ export function useActionContext(market: SkateMarket, holder: Holder) {
 export type ActionContext = ReturnType<typeof useActionContext>;
 
 /**
- * Re-read the market, the position and skate9's fee owed right before building, so the transaction is planned on
- * fresh numbers.
+ * Re-read the market and the position right before building, so the transaction is planned on fresh numbers, with
+ * skate9's fee on each trade for whoever holds the position.
  */
 export async function freshState(ctx: ActionContext, market: SkateMarket) {
   const snap = await readMarketSnapshot(ctx.client!, ctx.deployment!, market);
   const position = await readPosition(ctx.client!, ctx.deployment!, snap, ctx.holder.address);
-  const owed =
-    ctx.holder.kind === "account" ? feeOwed(snap, position, await readAccountFeeState(ctx.client!, ctx.holder, market)) : 0n;
-  return { snap, position, feeOwed: owed };
+  return { snap, position, tradeFeeBps: tradeFeeBpsFor(snap, ctx.holder) };
 }
 
 export const round2 = (v: number) => Math.round(v * 100) / 100;
