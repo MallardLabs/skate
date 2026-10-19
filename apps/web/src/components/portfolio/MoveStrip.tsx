@@ -7,7 +7,6 @@ import { fmtUsd } from "../../lib/format";
 import { useHolder, useNetwork, useRefreshSkate, useSkateClient, useWalletState, type PositionView } from "../../lib/skate";
 import { useTxRunner } from "../../lib/tx";
 import { fmtAmount } from "./fmt";
-import { SendsTo } from "../SendsTo";
 
 /**
  * A position the skate9 account doesn't hold yet, with one button to move it in, with no swap:
@@ -25,8 +24,9 @@ export function MoveStrip({ view }: { view: PositionView }) {
   const wallet = useWalletState(view.market, view.holder);
   const runner = useTxRunner(refresh);
   const account = holder.data?.kind === "account" ? holder.data : null;
-  // Only markets skate9 lists (a fee or trims): the dev-only lab market stays where it is.
-  const listed = view.snap.tradeFeeBps > 0 || !!view.snap.trims;
+  // Only markets skate9 lists (a fee or trims): the dev-only lab market stays where it is. A delisted market can't be
+  // moved in (the account refuses), only closed where it is.
+  const listed = (view.snap.tradeFeeBps > 0 || !!view.snap.trims) && view.snap.openCheck !== "unlisted";
   const fromOld = view.holder.kind === "account" && !!view.holder.previous;
   if ((view.holder.kind !== "wallet" && !fromOld) || !account || !listed || !deployment || !client || !address) return null;
   const source = view.holder.address;
@@ -86,14 +86,6 @@ export function MoveStrip({ view }: { view: PositionView }) {
           <p className="num mt-0.5 text-xs font-medium text-ink-3">
             {`skate9's fee: ${Number((view.snap.tradeFeeBps / 100).toFixed(2))}% of it, ${fmtAmount(fee, view.market.collateral.decimals)} ${view.market.symbol} (${fmtUsd(feeUsd, { cents: true })}).`}
           </p>
-        )}
-        {!runner.steps && (
-          <SendsTo
-            chainId={chainId}
-            deployment={deployment}
-            holder={fromOld ? { ...account, deployed: true } : account}
-            className="mt-0.5 text-left"
-          />
         )}
       </div>
       <button

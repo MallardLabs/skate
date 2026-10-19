@@ -14,6 +14,8 @@ export interface Env {
    * grows the testnet syrupUSDG feed at this rate so it keeps accruing. Defaults to DEFAULT_SYRUP_APY.
    */
   SYRUP_APY?: string;
+  /** spUSDG's yield (decimal APY) for /v1/yields when the mainnet vault can't be read. Defaults to 0.038. */
+  SPUSDG_APY?: string;
   /**
    * Rate keeper: target borrow APY per market symbol, as JSON, e.g. {"cbBTC":0.049,"NVDA":0.063}. Markets without an
    * entry are left alone; empty/unset = rate keeper off.

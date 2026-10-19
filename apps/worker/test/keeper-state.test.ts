@@ -211,7 +211,8 @@ describe('chunk fills after the trade fee', () => {
     // 2,000 USDG put in, 2 USDG fee: 1,998 swapped.
     expect(quoter.asked).toEqual([usdg(1_998)]);
     const fair = oracleAmountOut(usdg(1_998), oraclePrice, 'buyCollateral');
-    expect(plan).toEqual({ minOut: (fair * 9_970n) / 10_000n });
+    // The route is told the swapped amount too: the vault router spends exactly that.
+    expect(plan).toEqual({ minOut: (fair * 9_970n) / 10_000n, swapIn: usdg(1_998) });
   });
 
   it('quotes the whole chunk with no fee', async () => {

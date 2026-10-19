@@ -1,14 +1,17 @@
-// Native yields of Skate's yield-bearing collateral, for the app's Earn view. Today that is syrupUSDG: the trailing
-// 30-day growth of Chainlink's syrupUSDG / USDG exchange rate on Robinhood Chain mainnet, the feed the keeper copies to
-// the testnet market. If it can't be read, the keeper's fallback rate (SYRUP_APY) stands in.
+// Native yields of Skate's yield-bearing collateral, for the app's Earn view, both read on Robinhood Chain mainnet:
+//  - spUSDG: Spark's savings rate (the vault's vsr, per second), which the keeper copies onto the testnet's mock vault.
+//  - syrupUSDG (retired from Earn, still shown on open loops): the trailing 30-day growth of Chainlink's syrupUSDG /
+//    USDG exchange rate, the feed the keeper copies.
+// If a read fails, the keeper's fallback rate (SPUSDG_APY, SYRUP_APY) stands in.
 import { parseAbi } from 'viem';
 import { cached, type WaitUntil } from './cache';
 import type { Env } from './env';
 import { mainnetClient, shortError } from './keeper/chain';
-import { MAINNET_FEEDS, syrupApy } from './keeper/config';
+import { MAINNET_FEEDS, MAINNET_VAULTS, spusdgApy, syrupApy } from './keeper/config';
 import type { AssetYield, YieldsResponse } from './types';
 
-/** The feed publishes about once a day, so its trailing 30-day rate barely moves within an hour. */
+/** The feed publishes about once a day, so its trailing 30-day rate barely moves within an hour; Spark's rate changes
+ * only by governance. */
 export const YIELDS_TTL_S = 3600;
 
 const DAY_S = 86_400;
@@ -49,6 +52,27 @@ export function earlierRoundId(latest: bigint, back: bigint): bigint {
   return (phase << 64n) | (round > back ? round - back : 1n);
 }
 
+const SPARK_VAULT_ABI = parseAbi(['function vsr() view returns (uint256)']);
+const RAY = 10n ** 27n;
+const YEAR_S = 365 * DAY_S;
+
+/** Compounded APY of a per-second rate in ray (1e27 = 0%): Spark's vault savings rate. Null below 1e27. */
+export function rayRateApy(perSecondRay: bigint): number | null {
+  if (perSecondRay < RAY) return null;
+  return Math.expm1(Math.log1p(Number(perSecondRay - RAY) / 1e27) * YEAR_S);
+}
+
+async function readSparkRate(env: Env): Promise<{ apy: number; asOf: number }> {
+  const client = mainnetClient(env);
+  const [vsr, block] = await Promise.all([
+    client.readContract({ address: MAINNET_VAULTS.spUSDG!, abi: SPARK_VAULT_ABI, functionName: 'vsr' }),
+    client.getBlock({ blockTag: 'latest' }),
+  ]);
+  const apy = rayRateApy(vsr);
+  if (apy === null) throw new Error(`vsr ${vsr} is below 1e27`);
+  return { apy, asOf: Number(block.timestamp) };
+}
+
 async function readSyrupGrowth(env: Env): Promise<{ apy: number; asOf: number }> {
   const client = mainnetClient(env);
   const address = MAINNET_FEEDS.SYRUPUSDG!;
@@ -64,15 +88,28 @@ async function readSyrupGrowth(env: Env): Promise<{ apy: number; asOf: number }>
   return { apy, asOf: Number(updatedAt) };
 }
 
-/** GET /v1/yields. Never throws: a failed read falls back to SYRUP_APY, and only successes are cached. */
+/** GET /v1/yields. Never throws: a failed read falls back to SPUSDG_APY / SYRUP_APY, and only successes are cached. */
 export async function getYields(env: Env, ctx?: WaitUntil): Promise<YieldsResponse> {
-  let syrupUSDG: AssetYield;
+  const [spUSDG, syrupUSDG] = await Promise.all([spusdgYield(env, ctx), syrupYield(env, ctx)]);
+  return { updatedAt: Date.now(), assets: { spUSDG, syrupUSDG } };
+}
+
+async function spusdgYield(env: Env, ctx?: WaitUntil): Promise<AssetYield> {
+  try {
+    const r = await cached('yields:spUSDG:v1', YIELDS_TTL_S, () => readSparkRate(env), { ctx });
+    return { apy: r.apy, source: 'mainnet-vault-rate', asOf: r.asOf };
+  } catch (err) {
+    console.warn('[yields] spUSDG: using SPUSDG_APY:', shortError(err));
+    return { apy: spusdgApy(env), source: 'fallback', asOf: Math.floor(Date.now() / 1000) };
+  }
+}
+
+async function syrupYield(env: Env, ctx?: WaitUntil): Promise<AssetYield> {
   try {
     const g = await cached('yields:syrupUSDG:v1', YIELDS_TTL_S, () => readSyrupGrowth(env), { ctx });
-    syrupUSDG = { apy: g.apy, source: 'mainnet-feed-30d', asOf: g.asOf };
+    return { apy: g.apy, source: 'mainnet-feed-30d', asOf: g.asOf };
   } catch (err) {
     console.warn('[yields] syrupUSDG: using SYRUP_APY:', shortError(err));
-    syrupUSDG = { apy: syrupApy(env), source: 'fallback', asOf: Math.floor(Date.now() / 1000) };
+    return { apy: syrupApy(env), source: 'fallback', asOf: Math.floor(Date.now() / 1000) };
   }
-  return { updatedAt: Date.now(), assets: { syrupUSDG } };
 }

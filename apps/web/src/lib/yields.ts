@@ -5,11 +5,12 @@ import { FUNDING_API_URL, FUNDING_FIXTURE } from "./env";
 /** The worker's GET /v1/yields (apps/worker/src/types.ts): native yields of yield-bearing collateral, by market symbol. */
 interface YieldsResponse {
   updatedAt: number;
-  assets: Record<string, { apy: number; source: "mainnet-feed-30d" | "fallback"; asOf: number }>;
+  assets: Record<string, { apy: number; source: "mainnet-feed-30d" | "mainnet-vault-rate" | "fallback"; asOf: number }>;
 }
 
-/** syrupUSDG's 30-day native yield when the worker can't be reached (docs/rates.md). */
-export const FALLBACK_YIELD = 0.05;
+/** Native yields when the worker can't be reached: Spark's savings rate (2026-10-19) and syrupUSDG's 30 days (docs/rates.md). */
+const FALLBACK_YIELDS: Record<string, number> = { spUSDG: 0.038, syrupUSDG: 0.05 };
+const fallbackYield = (symbol: string) => FALLBACK_YIELDS[symbol] ?? FALLBACK_YIELDS.spUSDG!;
 
 async function fetchYields(signal: AbortSignal): Promise<YieldsResponse> {
   const res = await fetch(`${FUNDING_API_URL}/v1/yields`, {
@@ -31,7 +32,7 @@ export interface NativeYield {
 
 /**
  * Native yields of the yield-bearing markets' tokens, as a lookup by market symbol. A market falls back to
- * FALLBACK_YIELD while loading, without the worker, or when the worker has no rate for it, so Earn always has a number.
+ * its fallbackYield while loading, without the worker, or when the worker has no rate for it, so Earn always has a number.
  */
 export function useNativeYields(): (symbol: string) => NativeYield {
   const q = useQuery({
@@ -48,7 +49,7 @@ export function useNativeYields(): (symbol: string) => NativeYield {
       const row = assets?.[symbol];
       return row && Number.isFinite(row.apy) && row.apy >= 0 && row.apy < 1
         ? { apy: row.apy, fallback: row.source === "fallback" }
-        : { apy: FALLBACK_YIELD, fallback: true };
+        : { apy: fallbackYield(symbol), fallback: true };
     },
     [assets],
   );

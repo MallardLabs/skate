@@ -320,6 +320,55 @@ contract SkateAccountV7Test is SkateAccountV5Base {
         assertEq(_treasuryNvda(), 0, "already paid when it was opened");
     }
 
+    /* MOVES ONCE INTEREST HAS ACCRUED: the debt read must be up to date, or the flash loan falls short */
+
+    function test_move_fromAnOlderAccountAfterInterestAccrues() public {
+        _busyMarket();
+        _open(10e18, 30_000);
+        Position memory before = pos(NVDA, acct);
+        SkateAccountFactory next =
+            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, d.uniswap.poolManager);
+        next.setMarket(mp(), true, FEE_BPS);
+        next.setPredecessor(address(factory), true);
+        factory.setSuccessor(address(next));
+        address b = next.createAccount(user);
+        vm.prank(user);
+        account().authorizeSuccessor(b);
+
+        // The move lands in a later block than the hand-over, as it does in the app: interest has accrued since
+        // Morpho last updated the market.
+        vm.warp(vm.getBlockTimestamp() + 1 hours);
+        uint256 debt = d.morpho.expectedBorrowAssets(mp(), acct);
+        assertGt(
+            debt,
+            uint256(pos(NVDA, acct).borrowShares) * (d.morpho.market(_id()).totalBorrowAssets + 1)
+                / (d.morpho.market(_id()).totalBorrowShares + 1e6),
+            "stale debt is lower"
+        );
+        vm.prank(user);
+        next.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), acct, _empty(), _empty())));
+        assertEq(pos(NVDA, b).collateral, before.collateral);
+        assertEq(pos(NVDA, acct).borrowShares, 0);
+        assertApproxEqAbs(d.morpho.expectedBorrowAssets(mp(), b), debt, 2);
+    }
+
+    function test_move_walletPositionAfterInterestAccrues() public {
+        _busyMarket();
+        (address w, uint256 pk) = _legacyWallet();
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        Position memory before = pos(NVDA, w);
+        uint256 debt = d.morpho.expectedBorrowAssets(mp(), w);
+        address a = factory.accountOf(w);
+        uint256 n = d.morpho.nonce(w);
+        SignedAuthorization memory allow = _signed(pk, w, a, true, n);
+        SignedAuthorization memory revoke = _signed(pk, w, a, false, n + 1);
+        vm.prank(w);
+        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke)));
+        assertEq(pos(NVDA, w).borrowShares, 0);
+        assertEq(pos(NVDA, a).collateral, before.collateral - _fee(before.collateral));
+        assertApproxEqAbs(d.morpho.expectedBorrowAssets(mp(), a), debt, 2);
+    }
+
     function test_free_addingCollateralAndRepaying() public {
         _open(10e18, 20_000);
         uint256 t0 = _treasuryUsdg();

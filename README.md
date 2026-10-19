@@ -2,7 +2,7 @@
 
 Leveraged longs on Robinhood Chain by looping Morpho Blue lending markets, in **one transaction**, usually for much less than perp funding.
 
-Skate is a "Multiply" app in the mould of Euler / Kamino / Jupiter / Gearbox Multiply, built to sit on top of the USDG lending markets Mezo plans to launch on Robinhood Chain (cbBTC, NVDA, MSTR, …). It compares what your leverage costs on Skate against live funding on Hyperliquid, Lighter, Arcus, Binance and Bitget. It also loops syrupUSDG, Maple's yield-bearing USDG, against USDG, like the $133M syrupUSDG/USDG Morpho market on Robinhood mainnet.
+Skate is a "Multiply" app in the mould of Euler / Kamino / Jupiter / Gearbox Multiply, built to sit on top of the USDG lending markets Mezo plans to launch on Robinhood Chain (cbBTC, NVDA, MSTR, …). It compares what your leverage costs on Skate against live funding on Hyperliquid, Lighter, Arcus, Binance and Bitget. Its Earn tab loops spUSDG, Spark's savings USDG, against USDG, like the spUSDG/USDG Morpho market on Robinhood mainnet (it replaced Maple's syrupUSDG, whose open loops can still be closed).
 
 > **v1 prototype, testnet only.** Mezo on Robinhood isn't live yet, so Skate runs against its own deployment of the audited Morpho stack on Robinhood Chain Testnet, with mock tokens, keeper-fed mock Chainlink feeds that mirror the real mainnet feeds, and Uniswap v4 pools on the official PoolManager / UniversalRouter (the same contracts and addresses as mainnet).
 
@@ -104,7 +104,7 @@ forge script script/SeedUtilization.s.sol --rpc-url https://rpc.testnet.chain.ro
 pnpm --filter @skate/sdk sync-deployments
 ```
 
-`DeploySkate` deploys cbBTC, NVDA, MSTR and syrupUSDG. Then point the worker's `FEED_*` vars at the new mock feeds and `MARKET_MAKER` at the market maker, and redeploy it. `SeedUtilization` borrows each market to 90% utilization so AdaptiveCurveIrm has a borrower; to steer rates toward mainnet's, run `SetupRateKeeper` instead (see [Testnet rates](#testnet-rates)).
+`DeploySkate` deploys cbBTC, NVDA, MSTR, syrupUSDG and spUSDG (a vault, with the vault router). Then point the worker's `FEED_*` vars at the new mock feeds and `MARKET_MAKER` at the market maker, and redeploy it. `SeedUtilization` borrows each market to 90% utilization so AdaptiveCurveIrm has a borrower; to steer rates toward mainnet's, run `SetupRateKeeper` instead (see [Testnet rates](#testnet-rates)).
 
 ### Migrating the existing deployment from the oracle swapper to Uniswap
 
@@ -120,7 +120,7 @@ Then set the worker's `MARKET_MAKER` var to the new `marketMaker` address and re
 
 ### Adding markets
 
-`AddMarkets` adds the markets in `addedCollaterals` (`script/SkateSystem.sol`; today syrupUSDG) to the migrated deployment, skipping any that exist. In the same broadcast it borrows each new market to 92% utilization (`SEED_UTILIZATION_BPS`), because an idle market's rate at target decays ~12.8%/day. It makes `KEEPER` an updater on the new feeds. The deployment file still lists the deployer as keeper, so pass the worker's key address:
+`AddMarkets` adds the markets in `addedCollaterals` (`script/SkateSystem.sol`; today syrupUSDG and spUSDG) to the migrated deployment, skipping any that exist, and lists them on the account factory. A vault market also gets the vault router, allowed on the factory. With `RETIRE=true` it delists retired markets (`isRetired`: syrupUSDG) there. In the same broadcast it borrows each new market to 92% utilization (`SEED_UTILIZATION_BPS`), because an idle market's rate at target decays ~12.8%/day. It makes `KEEPER` an updater on the new feeds and the rate setter on new vaults. The deployment file still lists the deployer as keeper, so pass the worker's key address:
 
 ```bash
 cd contracts
@@ -128,13 +128,17 @@ KEEPER=0xed2F6344889DcFeCd9E56cA536035C300c8F00eb forge script script/AddMarkets
 pnpm --filter @skate/sdk sync-deployments
 ```
 
-Paste the `FEED_SYRUPUSDG=0x…` line it logs into the worker's vars, then run `SetupRateKeeper` (below).
+Paste a `FEED_<SYMBOL>=0x…` line it logs into the worker's vars (a vault needs none), then run `SetupRateKeeper` (below).
 
-**syrupUSDG** copies the mainnet market (docs/rates.md): 6 decimals, 91.5% LLTV (11.8x max), and the same oracle shape. Its feed is a mock "syrupUSDG / USDG Exchange Rate" (18 decimals) with USDG = 1 and no quote feed, so it is priced at NAV, never at a DEX discount. The keeper copies Chainlink's mainnet feed (`0x3bEd…dBa3`, published daily) onto it and keeps it fresh 24/7. If mainnet can't be read, it grows the feed at `SYRUP_APY` (5%) instead. Its Uniswap v4 pool copies mainnet's: 0.08% fee, tick spacing 5, about 0.06% price impact per $100k. `GET /v1/yields` returns its native APY: the mainnet feed's 30-day growth, or `SYRUP_APY` as a fallback.
+A first testnet spUSDG with a mock feed and a pool (market `0x82d8…17bd`, 2026-10-19) was abandoned for the vault market below: it is delisted on v7 and no longer in `deployments/46630.json`.
+
+**syrupUSDG** copies the mainnet market (docs/rates.md): 6 decimals, 91.5% LLTV (11.8x max), and the same oracle shape. Its feed is a mock "syrupUSDG / USDG Exchange Rate" (18 decimals) with USDG = 1 and no quote feed, so it is priced at NAV, never at a DEX discount. The keeper copies Chainlink's mainnet feed (`0x3bEd…dBa3`, published daily) onto it and keeps it fresh 24/7. If mainnet can't be read, it grows the feed at `SYRUP_APY` (5%) instead. Its Uniswap v4 pool copies mainnet's: 0.08% fee, tick spacing 5, about 0.06% price impact per $100k. `GET /v1/yields` returns its native APY: the mainnet feed's 30-day growth, or `SYRUP_APY` as a fallback. It is retired from Earn: the app no longer offers it, and `AddMarkets` with `RETIRE=true` delists it on the account factory. Once delisted, open loops can be reduced and closed where they are, but not opened, added to or moved into a newer account, so delist it after loops have moved to the account version that stays.
+
+**spUSDG** (Spark Savings USDG, Earn's market since 2026-10-19) mirrors mainnet, where it is an ERC-4626 vault on USDG (`0xde77…4087`) with no pool liquidity: loops deposit into it and redeem from it. On testnet it is `SkateMockSparkVault`, a SparkVault V2 stand-in (`chi`, `vsr`, `drip`, Spark's rounding) at Spark's rate, 3.80% a year, which mints the testnet USDG its yield pays out. Its Morpho market copies mainnet's: 6 decimals, 91.5% LLTV, priced by an oracle that reads the vault (`BASE_VAULT`, a 1e8-share sample, no feeds), so the price guard has no feed ages and no pool. skate9 accounts buy and sell it through `SkateVaultRouter` (contracts/src), which deposits or redeems exactly the amount the account prefunds it (sending back anything more it holds), the way UniversalRouter swaps; the SDK quotes it with the vault's previews. The mock can act like Spark's vault when it runs short of idle USDG (`setStrictLiquidity`, `take`): sales revert "SparkVault/insufficient-liquidity", and the SDK refuses to plan them (`VaultLiquidityError`), so the app points to closing with USDG from the wallet. The worker copies Spark's mainnet `vsr` onto the testnet vault when it changes, and `GET /v1/yields` returns that rate (or `SPUSDG_APY`).
 
 ## Testnet rates
 
-Testnet borrow rates follow mainnet. The worker's rate keeper runs right after the price keeper on the every-minute cron, with the same key, in its own step. It borrows or repays USDG from its own position so each market's borrow APY sits at its `RATE_TARGETS` entry. The targets come from docs/rates.md: mainnet 30-day averages for comparable markets (cbBTC 4.9%, NVDA 6.3%, MSTR 7.5%, syrupUSDG 4.2%).
+Testnet borrow rates follow mainnet. The worker's rate keeper runs right after the price keeper on the every-minute cron, with the same key, in its own step. It borrows or repays USDG from its own position so each market's borrow APY sits at its `RATE_TARGETS` entry. The targets come from docs/rates.md: mainnet 30-day averages for comparable markets (cbBTC 4.9%, NVDA 6.3%, MSTR 7.5%, syrupUSDG 4.2%, spUSDG 3.1%).
 
 - **How it steers.** AdaptiveCurveIrm charges its rate at target at 90% utilization, a quarter of it when idle and 4x when full, and moves the rate at target at 50/year × the error. Each run the keeper moves utilization to where the curve gives the target APY *now*. That is above 90% while the rate at target is below target (so it climbs), 90% once they match, and below 90% while it's above (so it decays). Users see the target rate as soon as a move lands. Utilization then glides back to 90% over weeks as the IRM catches up.
 - **Bounds.** At most 10% of a market's supply per run. Never above 95% utilization, so at least 5% stays free; when users push past that, it repays first. Its own LTV stays under half the LLTV. It holds while the APY is within 0.05 points of target. One transaction per market per run at most, and it skips a run while any keeper transaction is unconfirmed. Everything is re-read each run.
@@ -192,3 +196,5 @@ pnpm --filter @skate/sdk lab:price reset                   # back to $100 (or la
 ## Path to mainnet
 
 The swap path is already mainnet's: the same UniversalRouter 2.1.1, PoolManager and V4Quoter, at the same addresses. When Mezo's markets go live, the deployment config points at Morpho's official Robinhood addresses and the real USDG v4 pools (see `docs/robinhood-chain.md`), and the testnet market maker goes away, since real arbitrageurs keep mainnet pools at the market price. NVDA's deepest pool is still on v3 (0.05%, ~$2.1M USDG); routing there would add a V3_SWAP_EXACT_IN variant of the same router call. Stock tokens' ERC-8056 `uiMultiplier` is already reflected in the Chainlink stock feeds.
+
+spUSDG on mainnet would go through the same `SkateVaultRouter`, deployed there and allowed on the factory with `setRouter`, against Spark's real vault (`0xde77…4087`). Two mainnet differences: Spark's vault can run short of idle USDG (`previewRedeem` and `redeem` revert with "SparkVault/insufficient-liquidity"), so a sale waits for Spark to refill it while a close that repays from the wallet still works, and Spark can set a deposit cap. Neither touches the router's checks, which a review has covered (no High; its findings are fixed).

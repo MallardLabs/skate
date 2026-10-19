@@ -10,7 +10,6 @@ import { rise, T } from "../intro/timeline";
 import { LeverageReadout, LeverageRuler } from "../LeverageRuler";
 import { FrozenPriceNotice, MarketHoursChip } from "../MarketNotices";
 import { ActionButton, AssetMark, IconButton, Notice, Popover, Segmented, Skeleton, Toggle } from "../ui";
-import { SendsTo } from "../SendsTo";
 import { DepositTile } from "./DepositTile";
 import { fmtLevShort, fmtPct0, type CostCompare } from "./lib";
 import { SLIPPAGE, type Trade } from "./useTrade";
@@ -160,7 +159,6 @@ export function TradeForm({
           running={t.runner.running}
           onClick={onSubmit}
         />
-        {t.connected && <SendsTo chainId={t.chainId} deployment={t.deployment} holder={t.holder} />}
       </div>
     </div>
   );
@@ -213,11 +211,9 @@ function Summary({ t, cmp, onCompare }: { t: Trade; cmp: CostCompare | null; onC
       <Row k="Borrow APY" className="lg:hidden">
         {fmtPct(snap.borrowApy)}
       </Row>
-      {t.tradeFeeBps > 0 && (
-        <Row k="skate9 fee" className="lg:hidden" sub={fmtPct(t.tradeFeeBps / 10_000)}>
-          {fmtUsd(Number(p.preview.skateFee ?? 0n) / 1e6, { cents: true })}
-        </Row>
-      )}
+      <Row k="Fees" className="lg:hidden" sub={fmtPct((snap.swapFeeBps + t.tradeFeeBps) / 10_000)}>
+        {fmtUsd((Number(p.args.borrowAssets + p.args.equityLoan) / 1e6) * (snap.swapFeeBps / 10_000) + Number(p.preview.skateFee ?? 0n) / 1e6, { cents: true })}
+      </Row>
       {cmp && (
         <div className="flex items-center justify-between gap-3 text-sm lg:hidden">
           <dt className="font-medium text-ink-2">vs. perps</dt>

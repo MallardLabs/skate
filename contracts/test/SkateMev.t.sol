@@ -807,7 +807,14 @@ contract SkateMevTest is SkateTestBase {
         d.markets
             .push(
                 MarketDeployment({
-                    token: token, feed: feed, oracle: oracle, params: mp, id: mp.id(), poolKey: key, poolIndex: idx
+                    token: token,
+                    feed: feed,
+                    oracle: oracle,
+                    params: mp,
+                    id: mp.id(),
+                    poolKey: key,
+                    poolIndex: idx,
+                    vault: false
                 })
             );
         i = d.markets.length - 1;

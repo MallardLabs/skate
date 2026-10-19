@@ -12,11 +12,13 @@ import {SkateAccount, Swap, SignedAuthorization} from "../src/SkateAccount.sol";
 import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
 import {SkateBundles} from "./SkateBundles.sol";
 
-/// @notice The v6 → v7 upgrade against the live testnet deployment, on a fork: v7 is deployed the way
-/// script/DeployAccounts.s.sol does it (reusing the trim contracts, accepting v6 accounts as predecessors, named as
-/// v6's successor), then, once v6's successor delay has passed, the demo wallet's live v6 positions move into its v7
-/// account free of charge, and a v7 account opens and closes against the live feeds, pools, price guard and pool
-/// check, paying skate9's trade fee.
+/// @notice The next account version against the live testnet deployment, on a fork, deployed the way
+/// script/DeployAccounts.s.sol does it with PREVIOUS: users move from `previousAccountFactory` (v6, where the demo
+/// wallet's positions are), the current `accountFactory` (v7, abandoned for its migrate bug) is retired, trim contracts
+/// are reused, and the new factory is v6's successor. Once v6's successor delay has passed, the demo wallet's live v6
+/// positions move into its new account free of charge, each in its own later transaction (interest accrues in between,
+/// as it does for real), and a new account opens and closes against the live feeds, pools, price guard and pool check,
+/// paying skate9's trade fee.
 /// @dev Skipped unless RH_TESTNET_RPC_URL is set: RH_TESTNET_RPC_URL=https://rpc.testnet.chain.robinhood.com forge test
 contract SkateV7UpgradeForkTest is Test, SkateSystem {
     using MorphoBalancesLib for IMorpho;
@@ -37,15 +39,20 @@ contract SkateV7UpgradeForkTest is Test, SkateSystem {
         Deployment memory dep = loadDeployment(json);
         dep.markets = loadMarkets(json, dep);
         SkateAccountFactory old = dep.accountFactory;
+        SkateAccountFactory prev = dep.previousAccountFactory;
         address deployer = old.owner();
 
         vm.startPrank(deployer);
-        dep.previousAccountFactory = old;
+        replacedAccountFactory = old;
         deployAccountFactory(
-            dep, deployer, deployer, vm.parseJsonAddress(json, ".keeper"), old.PRE_LIQUIDATION_FACTORY()
+            dep, deployer, deployer, vm.parseJsonAddress(json, ".keeper"), prev.PRE_LIQUIDATION_FACTORY()
         );
-        dep.accountFactory.setPredecessor(address(old), true);
-        old.setSuccessor(address(dep.accountFactory));
+        dep.accountFactory.setPredecessor(address(prev), true);
+        prev.setSuccessor(address(dep.accountFactory));
+        for (uint256 i; i < dep.markets.length; ++i) {
+            prev.setMarket(dep.markets[i].params, false, 0);
+            old.setMarket(dep.markets[i].params, false, 0);
+        }
         vm.stopPrank();
         _store(dep);
     }
@@ -73,13 +80,14 @@ contract SkateV7UpgradeForkTest is Test, SkateSystem {
         vm.prank(DEMO);
         SkateAccount(oldAcct).authorizeSuccessor(next);
 
-        // Step 2: move each market in, with no swap and no fee.
+        // Step 2: move each market in, with no swap and no fee, each in a later transaction than the last.
         address recipient = v7.feeRecipient();
         SignedAuthorization memory none;
         for (uint256 i; i < d.markets.length; ++i) {
             MarketDeployment memory m = d.markets[i];
             Position memory before = d.morpho.position(m.id, oldAcct);
             if (before.collateral == 0) continue;
+            vm.warp(block.timestamp + 1 hours);
             uint256 debt = d.morpho.expectedBorrowAssets(m.params, oldAcct);
             uint256[] memory fees = _balances(recipient);
             vm.prank(DEMO);

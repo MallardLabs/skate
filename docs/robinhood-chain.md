@@ -46,6 +46,7 @@ Tokens [DOC + CHAIN]:
 | cbBTC (CCIP-bridged, address UNVERIFIED-official) | `0xCEC185eB182c47d1bA1EFc84e6959e18cd620Be4` | 8 |
 | WETH | `0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73` | 18 |
 | syrupUSDG (Maple, CCIP-bridged from Ethereum's ERC-4626 vault `0x87b6…3Cd7A`) | `0x40858070814a57FdF33a613ae84fE0a8b4a874f7` | 6 |
+| spUSDG (Spark Savings USDG, an ERC-4626 vault on USDG native to Robinhood Chain; [Spark's address registry](https://github.com/sparkdotfi/spark-address-registry/blob/master/src/Robinhood.sol)) | `0xde770c84FE66E063336b31737cFE9790f18c4087` | 6 |
 
 Stock tokens implement ERC-8056 `uiMultiplier()` (not rebasing): underlying shares = raw × uiMultiplier / 1e18. NVDA's was 1.000775…; Robinhood says the Chainlink stock feeds already include it.
 
@@ -66,7 +67,7 @@ Skate's testnet keeper copies these mainnet answers onto the testnet mock feeds.
 
 ## Existing mainnet Morpho markets (USDG loan)
 
-Large, listed: USDe 91.5% (`0xc845…ddd6`, ~$354M), syrupUSDG 91.5% (`0x919a…61c7`, $133M supplied, ~89% utilized, ~4.2% borrow), spUSDG 91.5% (`0x0309…4114`), mGLO 91.5%. Skate's testnet syrupUSDG market copies the syrupUSDG one: same LLTV, decimals and oracle shape.
+Large, listed: USDe 91.5% (`0xc845…ddd6`, ~$354M), syrupUSDG 91.5% (`0x919a…61c7`, $133M supplied, ~89% utilized, ~4.2% borrow), spUSDG 91.5% (`0x0309…4114`), mGLO 91.5%. Skate's testnet syrupUSDG market copies the syrupUSDG one: same LLTV, decimals and oracle shape. Its spUSDG market copies the spUSDG one (oracle `0xe694…1574`, a MorphoChainlinkOracleV2 that reads the vault itself, no feeds): same LLTV, decimals and oracle shape, over a mock Spark vault whose rate follows mainnet's. There is no Chainlink spUSDG feed.
 
 Stock collateral, small and unlisted, all 62.5% LLTV: NVDA `0x8b16891f…9c3e` (~$686k, 100% utilized), NVDA `0x66306c08…4edc` (~$6.6k), MSTR `0x01baec96…bc80`, cbBTC `0x26f3bd59…103b`.
 
@@ -76,5 +77,6 @@ Stock collateral, small and unlisted, all 62.5% LLTV: NVDA `0x8b16891f…9c3e` (
 - MSTR/USDG: v4 ~$1.35M and ~$1.17M; v3 1% `0x17578C0e0D15da44f31677263114F71aE76653EA` ~$0.56M.
 - cbBTC/USDG: v4 ~$0.69M; v3 0.05% `0x9664D869540E9D0a76f12C6623946C6D5d201e09` ~$0.11M; cbBTC/WETH v3 ~$1.3M.
 - syrupUSDG/USDG: v4 0.08%, tick spacing 5, no hooks, pool id `0xeda1…9ae2`, ~$1.8M; concentrated, so ~0.06% price impact per $100k [CHAIN].
+- spUSDG/USDG: three v4 pools (0.05%/10 `0x2585…4134`, a hooked 0/10 `0x5e59…8730`, 90%/18000 `0xa514…8288`), about $100 in all on 2026-10-19 [CHAIN]. spUSDG converts through the vault (deposit, redeem) at NAV instead.
 
 Loops above the low six figures will see meaningful slippage on mainnet.

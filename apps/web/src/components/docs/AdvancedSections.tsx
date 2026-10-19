@@ -33,13 +33,18 @@ const MAINNET_FEEDS: Record<string, { name: string; address: Address }> = {
 };
 const MAINNET_USDG_FEED: Address = "0x61B7e5650328764B076A108EFF5fa7282a1B9aD2";
 
+/** Robinhood Chain mainnet vaults whose savings rate the keeper copies onto the testnet's vaults (worker MAINNET_VAULTS). */
+const MAINNET_VAULTS: Record<string, { name: string; address: Address }> = {
+  spUSDG: { name: "Spark Savings USDG vault", address: "0xde770c84FE66E063336b31737cFE9790f18c4087" },
+};
+
 /** Addresses the SDK deployment doesn't carry (contracts/deployments/46630.json). */
 const EXTRA: Record<number, { oracleFactory: Address; keeper: Address }> = {
   46630: { oracleFactory: "0x2525DF9fc932580F348Bd5E279a207bF3a5AFcD3", keeper: "0xed2F6344889DcFeCd9E56cA536035C300c8F00eb" },
 };
 
 /** The worker's RATE_TARGETS (apps/worker/wrangler.jsonc), shown when the worker can't be reached. */
-const RATE_TARGETS: Record<string, number> = { cbBTC: 0.049, NVDA: 0.063, MSTR: 0.075, syrupUSDG: 0.042 };
+const RATE_TARGETS: Record<string, number> = { cbBTC: 0.049, NVDA: 0.063, MSTR: 0.075, syrupUSDG: 0.042, spUSDG: 0.031 };
 
 /** USDG on each side of the market maker's full-range position (contracts/script/SkateSystem.sol). */
 const POOL_DEPTH_USD: Record<string, number> = { cbBTC: 10e6, NVDA: 10e6, MSTR: 5e6, syrupUSDG: 350e6 };
@@ -58,10 +63,11 @@ const SRC = {
   aaveUsdc: "https://app.aave.com/reserve-overview/?underlyingAsset=0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48&marketName=proxy_aave_v3",
   morphoRhNvda: MORPHO_RH("0x8b16891f032a93b771347c9cb470a780e6699dd701553d3402aa3cdba6189c3e"),
   morphoRhSyrup: MORPHO_RH("0x919a9b6b94dae7c86620eaf7a08e597aae8a4c3a9e9c7671771fbaf62b6b61c7"),
+  morphoRhSpUsdg: MORPHO_RH("0x0309c02dabf0be02682af1a2bde9a457f4df0f0b6bc889cde3f948e5315e4114"),
   kamino: "https://app.kamino.finance/",
   jupiter: "https://jup.ag/lend/borrow",
-  maple: "https://maple.finance/",
-  syrupFeed: `${MAINNET_EXPLORER}/address/${MAINNET_FEEDS.syrupUSDG!.address}`,
+  spark: "https://app.spark.fi/",
+  spUsdgVault: `${MAINNET_EXPLORER}/address/${MAINNET_VAULTS.spUSDG!.address}`,
   uniswapDeployments: "https://docs.uniswap.org/contracts/v4/deployments",
   morphoIrm: "https://docs.morpho.org/learn/concepts/irm/",
 };
@@ -96,6 +102,11 @@ const WHY: Record<string, { confidence: string; body: string; sources: Source[] 
     confidence: "High",
     body: "The same market runs on Robinhood mainnet: $118M borrowed at 4.22% over 30 days, at 90% utilization.",
     sources: [{ label: "Morpho syrupUSDG/USDG", href: SRC.morphoRhSyrup }],
+  },
+  spUSDG: {
+    confidence: "High",
+    body: "The same market runs on Robinhood mainnet: $8.2M borrowed at 3.12% over 30 days, at 90% utilization.",
+    sources: [{ label: "Morpho spUSDG/USDG", href: SRC.morphoRhSpUsdg }],
   },
 };
 
@@ -206,6 +217,7 @@ function MarketCard({
   const lltv = Number(market.params.lltv) / 1e18;
   const lim = leverageLimits(market.params.lltv);
   const feed = MAINNET_FEEDS[market.symbol];
+  const vault = MAINNET_VAULTS[market.symbol];
   const yieldMarket = meta.kind === "yield";
   const stock = meta.kind === "stock";
   return (
@@ -260,14 +272,24 @@ function MarketCard({
         </Field>
         <Field label="Oracle" className="col-span-2 sm:col-span-4">
           <span className="leading-relaxed text-pretty">
-            Copies Chainlink&rsquo;s mainnet{" "}
-            {feed ? <Ext href={`${MAINNET_EXPLORER}/address/${feed.address}`}>{feed.name}</Ext> : "feed"}
-            {yieldMarket ? (
-              <>: Maple&rsquo;s exchange rate, not a USD price, so pools can&rsquo;t move it. </>
+            {vault ? (
+              <>
+                Reads its vault, which earns the rate of the mainnet{" "}
+                <Ext href={`${MAINNET_EXPLORER}/address/${vault.address}`}>{vault.name}</Ext>: {meta.issuer ?? "the issuer"}&rsquo;s
+                exchange rate, not a USD price, so trades can&rsquo;t move it.{" "}
+              </>
             ) : (
               <>
-                {" "}
-                over <Ext href={`${MAINNET_EXPLORER}/address/${MAINNET_USDG_FEED}`}>USDG / USD</Ext>.{" "}
+                Copies Chainlink&rsquo;s mainnet{" "}
+                {feed ? <Ext href={`${MAINNET_EXPLORER}/address/${feed.address}`}>{feed.name}</Ext> : "feed"}
+                {yieldMarket ? (
+                  <>: {meta.issuer ? `${meta.issuer}’s` : "the issuer’s"} exchange rate, not a USD price, so pools can&rsquo;t move it. </>
+                ) : (
+                  <>
+                    {" "}
+                    over <Ext href={`${MAINNET_EXPLORER}/address/${MAINNET_USDG_FEED}`}>USDG / USD</Ext>.{" "}
+                  </>
+                )}
               </>
             )}
             Morpho oracle <Addr address={market.params.oracle} explorer={explorer} label={`${market.symbol} oracle address`} />
@@ -419,19 +441,19 @@ export function TargetCards({ markets }: { markets: SkateMarket[] }) {
 }
 
 export function YieldAndCaveat() {
-  const y = useNativeYield("syrupUSDG");
+  const y = useNativeYield("spUSDG");
   return (
     <div className="grid gap-3 sm:grid-cols-2">
       <m.div {...rise} className="flex flex-col gap-2.5 rounded-tile border border-line bg-panel p-[18px]">
-        <h4 className="text-[15px] font-semibold">syrupUSDG native yield</h4>
+        <h4 className="text-[15px] font-semibold">spUSDG native yield</h4>
         <AnimatedNumber value={y.apy} format={pct2} className="display text-[26px] tracking-[-0.03em]" />
         <p className="text-[13px] leading-normal text-ink-2 text-pretty">
-          {y.fallback ? "The 5.0% fallback while the feed can't be read. " : "Live: the 30-day growth of Chainlink's mainnet exchange rate. "}
-          Maple&rsquo;s API and the Ethereum vault agree at 5.0%. Looping pays while borrowing costs less.
+          {y.fallback ? "The 3.8% fallback while the vault can't be read. " : "Live: Spark's savings rate on the mainnet vault. "}
+          Looping pays while borrowing costs less.
         </p>
         <p className="mt-auto flex flex-wrap gap-x-3 gap-y-1 pt-1 text-xs text-ink-3">
-          <Ext href={SRC.syrupFeed}>Chainlink feed</Ext>
-          <Ext href={SRC.maple}>Maple</Ext>
+          <Ext href={SRC.spUsdgVault}>Spark vault</Ext>
+          <Ext href={SRC.spark}>Spark</Ext>
         </p>
       </m.div>
       <m.div
@@ -528,7 +550,10 @@ function useBuyCost(markets: SkateMarket[], snaps: Record<string, MarketSnapshot
   });
 }
 
-export function PoolTable({ markets, snaps }: { markets: SkateMarket[]; snaps: Record<string, MarketSnapshot> | undefined }) {
+export function PoolTable({ markets: all, snaps }: { markets: SkateMarket[]; snaps: Record<string, MarketSnapshot> | undefined }) {
+  // A vault market has no pool: it enters and exits through its vault, at the vault's rate.
+  const markets = all.filter((mk) => !mk.vault);
+  const vaults = all.filter((mk) => mk.vault).map((mk) => mk.symbol);
   const cost = useBuyCost(markets, snaps);
   const cols = "sm:grid sm:grid-cols-[minmax(0,2fr)_repeat(5,minmax(0,1fr))] sm:items-center sm:gap-4";
   return (
@@ -577,6 +602,11 @@ export function PoolTable({ markets, snaps }: { markets: SkateMarket[]; snaps: R
           );
         })}
       </ul>
+      {vaults.length > 0 && (
+        <p className="border-t border-line py-3.5 text-xs text-ink-3">
+          {vaults.join(", ")} has no pool. Like mainnet, it goes in and out through its vault, at the vault&rsquo;s rate.
+        </p>
+      )}
     </m.div>
   );
 }
@@ -615,7 +645,7 @@ const MEV_GUARDS = [
   ["Hard caps", "Your account never lets a buy fill more than 5% under the oracle, or a sale more than 20%, whatever it's asked."],
   [
     "Lagging feeds",
-    "Each feed has a max age, checked on-chain: a day for crypto, USDG and syrupUSDG, 100 hours for stocks. Past it, increases wait. Reducing and closing still work.",
+    "Each feed has a max age, checked on-chain: a day for crypto, USDG and Earn's exchange rates, 100 hours for stocks. Past it, increases wait. Reducing and closing still work.",
   ],
   [
     "Weekends",

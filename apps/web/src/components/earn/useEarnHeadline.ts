@@ -1,7 +1,7 @@
 import { leverageLimits } from "@skate/sdk";
 import { useMemo } from "react";
 import { earnRefLeverage, netApy } from "../../lib/earn";
-import { isYieldMarket, sortMarkets, useNetwork, useSnapshots } from "../../lib/skate";
+import { isOpenForNew, isYieldMarket, sortMarkets, useNetwork, useSnapshots } from "../../lib/skate";
 import { useNativeYield } from "../../lib/yields";
 
 export interface EarnHeadline {
@@ -13,14 +13,16 @@ export interface EarnHeadline {
 
 /**
  * "Earn 8.2% on USDG at 5×": a yield market's net APY at Earn's reference leverage, on today's rates. The first yield
- * market unless `symbol` names one; null until its snapshot loads, or when the chain has no yield market. The object
+ * market still taking new loops unless `symbol` names one; null until its snapshot loads, or when the chain has no yield market. The object
  * only changes when a number does, so memoised consumers (Trade's hero) don't re-render for nothing.
  */
 export function useEarnHeadline(symbol?: string): EarnHeadline | null {
   const { deployment } = useNetwork();
   const snaps = useSnapshots();
   const market = sortMarkets(deployment?.markets ?? []).find(
-    (mk) => isYieldMarket(mk.symbol) && (symbol === undefined || mk.symbol === symbol),
+    (mk) =>
+      isYieldMarket(mk.symbol) &&
+      (symbol === undefined ? isOpenForNew(mk.symbol, snaps.data?.[mk.symbol]) : mk.symbol === symbol),
   );
   const native = useNativeYield(market?.symbol ?? "");
   const snap = market ? snaps.data?.[market.symbol] : undefined;

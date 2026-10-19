@@ -24,6 +24,7 @@ const market: SkateMarket = {
   collateral: { address: SYRUP, symbol: "syrupUSDG", decimals: 6, feed: ZERO },
   loan: { address: USDG, symbol: "USDG", decimals: 6, feed: ZERO },
   pool: poolKeyFor(SYRUP, USDG, 800, 5, ZERO),
+  vault: false,
 };
 const oraclePrice = usdToOraclePrice(market, PRICE);
 const snap = {

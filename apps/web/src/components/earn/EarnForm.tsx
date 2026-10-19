@@ -10,7 +10,6 @@ import { fmtUnits } from "../portfolio/fmt";
 import { DepositTile } from "../trade/DepositTile";
 import { fmtLevShort } from "../trade/lib";
 import { TradeSettings } from "../trade/TradeForm";
-import { SendsTo } from "../SendsTo";
 import type { Trade } from "../trade/useTrade";
 import { ActionButton, AnimatedNumber, AssetMark, Notice, Skeleton } from "../ui";
 import { fmtApy } from "./fmt";
@@ -124,7 +123,6 @@ export function EarnForm({
           running={t.runner.running}
           onClick={onSubmit}
         />
-        {t.connected && <SendsTo chainId={t.chainId} deployment={t.deployment} holder={t.holder} />}
       </div>
     </div>
   );
@@ -169,7 +167,7 @@ function Summary({ t, apy }: { t: Trade; apy: number }) {
       <Row k="Position" sub={fmtUsd(Number(met.collateralValue) / 1e6, { cents: false })} className="max-sm:hidden">
         {fmtUnits(p.preview.collateral, dec)} {sym}
       </Row>
-      {/* The oracle is Maple's exchange rate, not the pool: only the rate itself falling liquidates. */}
+      {/* The oracle is the issuer's exchange rate, not the pool: only the rate itself falling liquidates. */}
       <Row k="Liquidation" sub={met.distanceToLiquidation !== null ? `−${(met.distanceToLiquidation * 100).toFixed(1)}%` : undefined}>
         {met.liquidationPrice !== null ? `if rate hits ${fmtPrice(met.liquidationPrice, 4)}` : "None"}
       </Row>

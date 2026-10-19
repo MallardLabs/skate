@@ -99,6 +99,11 @@ export interface OpenArgs {
   minPriceX36: bigint;
   /** Unix seconds after which the swap reverts. */
   deadline: bigint;
+  /**
+   * What a skate9 account sends the route: the USDG put in less skate9's fee. Routes that take an exact amount (the
+   * vault router) need it; the planners set it.
+   */
+  routeIn?: bigint;
   authorization?: SignedAuthorization;
 }
 
@@ -159,6 +164,11 @@ export interface DeleverageArgs {
   deadline: bigint;
   /** Withdraw all remaining collateral to the wallet afterwards (full close, keeping the asset). */
   withdrawRest: boolean;
+  /**
+   * What a skate9 account sends the route: `collateralToSell`, or the whole position when that is maxUint256. Routes
+   * that take an exact amount (the vault router) need it; the planners set it.
+   */
+  routeIn?: bigint;
   authorization?: SignedAuthorization;
 }
 

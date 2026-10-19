@@ -5,7 +5,7 @@ import { cn } from "../../lib/cn";
 import { snapBorrowApr } from "../../lib/compare";
 import { fmtPct, fmtUsd } from "../../lib/format";
 import { PayoffChart } from "../PayoffChart";
-import { Stat } from "../ui";
+import { FeesLabel, Stat } from "../ui";
 import { fmtHealth, fmtLiq, isDanger } from "./fmt";
 
 export interface PositionShape {
@@ -121,8 +121,17 @@ export function PayoffColumn({
           <Change label="Health" from={fmtHealth(b.healthFactor)} to={a ? fmtHealth(a.healthFactor) : undefined} tone={riskTone} />
         )}
         <Change label="Debt" from={fmtUsd(usd(before.debt))} to={after ? fmtUsd(usd(after.debt)) : undefined} />
-        <Stat label="Swap fee" value={swapCost === null ? "—" : fmtUsd(usd(swapCost > 0n ? swapCost : 0n), { cents: true })} />
-        {skateFee !== undefined && <Stat label="skate9 fee" value={skateFee === null ? "—" : fmtUsd(usd(skateFee), { cents: true })} />}
+        <Stat
+          label={
+            <FeesLabel
+              parts={[
+                ["Swap", swapCost === null ? "—" : fmtUsd(usd(swapCost > 0n ? swapCost : 0n), { cents: true })],
+                ...(skateFee !== undefined ? [["skate9", skateFee === null ? "—" : fmtUsd(usd(skateFee), { cents: true })] as [string, string]] : []),
+              ]}
+            />
+          }
+          value={swapCost === null || skateFee === null ? "—" : fmtUsd(usd((swapCost > 0n ? swapCost : 0n) + (skateFee ?? 0n)), { cents: true })}
+        />
         <Change label="Net cost" from={perYear(usd(before.debt) * apr)} to={after ? perYear(usd(after.debt) * apr) : undefined} />
       </dl>
     </div>

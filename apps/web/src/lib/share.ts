@@ -1,6 +1,6 @@
 import { MARK } from "../components/brand";
 import type { ShareData } from "../components/ShareSheet";
-import { tokenIconUrl } from "../components/ui";
+import { tokenIconBadged, tokenIconUrl } from "../components/ui";
 import { fmtPrice } from "./format";
 import { isFlatPnl } from "./pnl";
 
@@ -155,6 +155,12 @@ function drawLogo(ctx: CanvasRenderingContext2D) {
 }
 
 function drawToken(ctx: CanvasRenderingContext2D, img: HTMLImageElement | null, symbol: string, x: number, y: number, d: number) {
+  if (img && tokenIconBadged(symbol)) {
+    // Whole, like AssetMark: a round crop would cut the badge off.
+    const k = Math.min(d / img.naturalWidth, d / img.naturalHeight);
+    ctx.drawImage(img, x + (d - img.naturalWidth * k) / 2, y + (d - img.naturalHeight * k) / 2, img.naturalWidth * k, img.naturalHeight * k);
+    return;
+  }
   ctx.save();
   ctx.beginPath();
   ctx.arc(x + d / 2, y + d / 2, d / 2, 0, Math.PI * 2);

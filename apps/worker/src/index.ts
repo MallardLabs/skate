@@ -10,6 +10,7 @@ import { runTrims } from './trims/run';
 import { runKeeper } from './keeper/run';
 import { keeperStatus } from './keeper/status';
 import { runRates } from './rates/run';
+import { runVaultRates } from './vaults/run';
 import { getYields } from './yields';
 
 /** Routes that take a POST body. Everything else is GET/HEAD only. */
@@ -76,6 +77,8 @@ export default {
     ctx.waitUntil(
       (async () => {
         await step('keeper', () => runKeeper(env));
+        // Testnet vault markets follow their mainnet vault's savings rate.
+        await step('vaults', () => runVaultRates(env));
         // Gentle trims for positions sliding toward liquidation, before anything that could hold them up.
         await step('trims', () => runTrims(env));
         // Chunk orders fill once the pools are pulled back to the oracle.

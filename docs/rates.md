@@ -12,6 +12,7 @@ Last researched: 2026-10-12, 05:00–05:40 UTC. Live API calls and on-chain read
 | NVDA | **6.3%** | 90% | **5.7%** | – | 77% → **62.5%** | Medium-low |
 | MSTR | **7.5%** | 90% | **6.7%** | – | 62.5% → **62.5%** | Low |
 | syrupUSDG | **4.2%** | 90% | **3.8%** | **5.0%** (7d 4.9–5.0%, 30d 5.0%) | new → **91.5%** | High |
+| spUSDG (2026-10-19) | **3.1%** | 90% | **2.8%** | **3.8%** (Spark's savings rate) | new → **91.5%** | High |
 
 - Supply APY = borrow × utilization × (1 − fee) with fee = 0. The exact Morpho form is `(1 + B)^(u·(1−fee)) − 1`. It gives 4.40 / 5.65 / 6.73 / 3.77%, within 0.02 points of the simple form.
 - Morpho market fee: **0** on all four. This matches mainnet: a `fee_gte: 0.0001` query over every Morpho market on every chain returns nothing. Curators charge their fees at the vault level instead (Steakhouse USDG 0%; Ethereum/Base USDC vaults 0–25%).
@@ -23,11 +24,15 @@ Last researched: 2026-10-12, 05:00–05:40 UTC. Live API calls and on-chain read
   | NVDA | 6.110% | 1937312891 |
   | MSTR | 7.232% | 2293273134 |
   | syrupUSDG | 4.114% | 1304602464 |
+  | spUSDG | 3.053% | 968074741 |
 
   The IRM's initial value (4%) is 1268391679.
 - syrupUSDG market details that mirror mainnet:
   - **Oracle:** an exchange-rate feed "syrupUSDG / USDG Exchange Rate", 18 decimals, updated once a day (~19:10 UTC), with USDG = 1 as quote. The keeper should copy Robinhood mainnet `0x3bEdEA9CE3ead0Db4EA60dC497568DEdDe85dBa3`, the feed Morpho's oracle uses. Maple's docs list `0xDd194C66aDcb422F188a04434e4824D70c151cF0`, which returns the same answer.
   - **Uniswap v4 pool:** LP fee **800 (0.08%)**, **tickSpacing 5**, no hooks. Both mainnet syrupUSDG/USDG v4 pools (Robinhood $1.8M, Ethereum $2.0M) use 800, read from slot0. The Robinhood Initialize event also gives tickSpacing 5 and no hooks.
+- spUSDG market details that mirror mainnet (read 2026-10-19; it replaced syrupUSDG on Earn, see [G. spUSDG](#g-spusdg)):
+  - **Oracle:** mainnet's MorphoChainlinkOracleV2 `0xe694c531F65c4BaBc88A52d7178476e095e51574` reads the vault itself (`BASE_VAULT` = spUSDG, sample 1e8, no feeds, `SCALE_FACTOR` 1e28), so spUSDG is priced at NAV. The testnet's oracle has the same shape over a mock SparkVault V2 at Spark's `vsr`, which the keeper keeps equal to mainnet's.
+  - **No pool:** mainnet's three USDG/spUSDG v4 pools hold about $100 in all: loops deposit into and redeem from the vault, at NAV with no fee. The testnet does the same through `SkateVaultRouter`.
 - USDG lender APY to display: **3.8%** base on Robinhood (Steakhouse USDG, Spark Savings). It is **~7%** including the ~3.2% reward the Steakhouse vault currently pays in steakUSDG.
 
 ## Sources
@@ -142,6 +147,23 @@ How the exchange rate is exposed:
 | Aave v3 USDC | Eth / Base | 30d 4.13% / 3.92% | RF 10% | Aave A1 |
 | Kamino xStocks USDC | Solana | 30d 4.46% | take rate 10% | Kamino K2 |
 | Morpho market fee | all chains | **0 on every Morpho Blue market** | `markets(where:{fee_gte:0.0001})` returns nothing | Morpho Q1 |
+
+### G. spUSDG
+
+Read 2026-10-19 (Robinhood Chain mainnet, `cast` against `rpc.mainnet.chain.robinhood.com`, and Morpho Q1 with `collateralAssetAddress_in: ["0xde770c84FE66E063336b31737cFE9790f18c4087"]`).
+
+| Source | What | Value |
+|---|---|---|
+| [Spark address registry](https://github.com/sparkdotfi/spark-address-registry/blob/master/src/Robinhood.sol) | `SPARK_VAULT_V2_SPUSDG` | `0xde770c84FE66E063336b31737cFE9790f18c4087` (ERC1967 proxy of SparkVault v1.0.1), USDG `0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168` |
+| On-chain | name, symbol, decimals, asset | "Spark Savings USDG", spUSDG, 6, USDG (6 decimals) |
+| On-chain | `vsr()` (per second, ray) | 1000000001182641576793209935 → **3.80%** APY. `chi` accrues every second; `convertToAssets(1e18)` = 1.011447 USDG |
+| On-chain | supply | 9.99M spUSDG, 10.10M USDG of assets |
+| Morpho | spUSDG/USDG 91.5% `0x0309c02d…e4114` (listed) | borrow 3.03% now, 30d **3.12%**, supply 30d 2.81%, utilization 90.0%, $9.1M supplied, $8.2M borrowed |
+| Morpho | spUSDG/USDG 91.5% `0x6c023a68…1fbc0` (unlisted) | empty |
+| On-chain | Uniswap v4 USDG/spUSDG pools | 0.05%/10 and a hooked 0/10 pool: no liquidity; 90%/18000: ~$100 |
+| [DeFiLlama](https://defillama.com/yields/pool/a1371c8f-592f-56d4-a506-7f1530f35a00) | spUSDG 30d APY | ~3.6% (the rate was lower earlier in the month) |
+
+Target: **3.1%** borrow, the mainnet market's 30-day average. Native yield: Spark's current savings rate, 3.8%. At Earn's 5x that nets about 3.8% + 4 × 0.7% = 6.6%.
 
 ## Justification
 

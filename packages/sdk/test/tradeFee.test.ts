@@ -25,6 +25,7 @@ const market: SkateMarket = {
   collateral: { address: NVDA, symbol: "NVDA", decimals: 18, feed: ZERO },
   loan: { address: USDG, symbol: "USDG", decimals: 6, feed: ZERO },
   pool: poolKeyFor(NVDA, USDG, 500, 10, ZERO),
+  vault: false,
 };
 const oraclePrice = usdToOraclePrice(market, PRICE);
 const snap = {

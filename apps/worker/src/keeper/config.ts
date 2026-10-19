@@ -36,6 +36,20 @@ export const FEED_HOURS: Record<FeedKey, '24/5' | '24/7'> = {
  */
 export const DEFAULT_SYRUP_APY = 0.05;
 
+/**
+ * Robinhood Chain mainnet ERC-4626 vaults that testnet vault markets follow, by market symbol: the vault keeper copies
+ * their savings rate (vsr) onto the testnet's mock vault, and /v1/yields reports it. Checked on-chain (name, symbol,
+ * decimals, asset) on 2026-10-19.
+ */
+export const MAINNET_VAULTS: Partial<Record<string, Address>> = {
+  // Spark Savings USDG (spUSDG), 6 decimals on USDG, in Spark's address registry (SPARK_VAULT_V2_SPUSDG). The mainnet
+  // spUSDG/USDG Morpho market (0x0309…4114) prices with this vault itself.
+  spUSDG: '0xde770c84FE66E063336b31737cFE9790f18c4087',
+};
+
+/** spUSDG's yield when the mainnet vault can't be read: 3.8%, Spark's savings rate on 2026-10-19. */
+export const DEFAULT_SPUSDG_APY = 0.038;
+
 export const FEED_KEYS = Object.keys(FEED_HOURS) as FeedKey[];
 
 /** Matches the SDK's FEED_STALE_AFTER_S: a round older than this is reported as `stale` ("market closed"). */
@@ -48,12 +62,17 @@ export function feedMarketOpen(key: FeedKey, nowMs: number): boolean {
   return FEED_HOURS[key] === '24/7' || isUsEquity24x5Open(nowMs);
 }
 
-/** SYRUP_APY as a decimal APY, falling back to DEFAULT_SYRUP_APY when unset or outside [0, 1). */
-export function syrupApy(env: Env): number {
-  const s = env.SYRUP_APY?.trim();
+function apyVar(v: string | undefined, fallback: number): number {
+  const s = v?.trim();
   const n = s ? Number(s) : NaN;
-  return Number.isFinite(n) && n >= 0 && n < 1 ? n : DEFAULT_SYRUP_APY;
+  return Number.isFinite(n) && n >= 0 && n < 1 ? n : fallback;
 }
+
+/** SYRUP_APY as a decimal APY, falling back to DEFAULT_SYRUP_APY when unset or outside [0, 1). */
+export const syrupApy = (env: Env): number => apyVar(env.SYRUP_APY, DEFAULT_SYRUP_APY);
+
+/** SPUSDG_APY as a decimal APY, falling back to DEFAULT_SPUSDG_APY when unset or outside [0, 1). */
+export const spusdgApy = (env: Env): number => apyVar(env.SPUSDG_APY, DEFAULT_SPUSDG_APY);
 
 /** KEEPER_REFRESH_SECONDS, falling back to 5 min when unset or invalid. */
 export function refreshSeconds(env: Env): number {

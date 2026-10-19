@@ -7,8 +7,8 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const srcDir = join(here, "../../../contracts/deployments");
 const out = join(here, "../src/deployments.generated.ts");
-/** Display order: the 24/7 collateral first (cbBTC, then syrupUSDG), then stocks alphabetically. */
-const CRYPTO_FIRST = ["cbBTC", "syrupUSDG"];
+/** Display order: the 24/7 collateral first (cbBTC, then the yield tokens), then stocks alphabetically. */
+const CRYPTO_FIRST = ["cbBTC", "spUSDG", "syrupUSDG"];
 const rank = (symbol) => (CRYPTO_FIRST.includes(symbol) ? CRYPTO_FIRST.indexOf(symbol) : CRYPTO_FIRST.length);
 
 const entries = [];
@@ -43,6 +43,7 @@ for (const file of readdirSync(srcDir).filter((f) => /^\d+\.json$/.test(f))) {
       poolFee: Number(m.poolFee),
       poolTickSpacing: Number(m.poolTickSpacing),
       poolHooks: m.poolHooks,
+      vault: m.vault === true,
     }))
     .sort((a, b) => rank(a.symbol) - rank(b.symbol) || a.symbol.localeCompare(b.symbol));
   entries.push({
@@ -63,6 +64,7 @@ for (const file of readdirSync(srcDir).filter((f) => /^\d+\.json$/.test(f))) {
     accountImplementation: d.accountImplementation ?? null,
     previousAccountFactory: d.previousAccountFactory ?? null,
     previousAccountImplementation: d.previousAccountImplementation ?? null,
+    vaultRouter: d.vaultRouter ?? null,
     markets,
   });
 }

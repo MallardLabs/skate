@@ -107,6 +107,7 @@ describe('per-kind thresholds', () => {
     expect(YIELD_THRESHOLDS).toEqual([1.04, 1.02, 1.01]);
     expect(thresholdFor(1.25, 'syrupUSDG')).toBe(1.04);
     expect(thresholdFor(1.05, 'syrupUSDG')).toBe(1.01);
+    expect(thresholdFor(1.15, 'spUSDG')).toBe(1.02);
     expect(thresholdFor(1.15, 'NVDA')).toBe(1.15);
     // Not a known level: left as is.
     expect(yieldThreshold(1.3)).toBe(1.3);

@@ -319,7 +319,7 @@ function TradeView({ snap, wallet }: { snap: MainnetMarketSnapshot; wallet: Main
       {cmp && (
         <>
           <div className="my-3 h-px bg-line" />
-          <CostPerYear cmp={cmp} open={costOpen} onOpen={setCostOpen} />
+          <CostPerYear cmp={cmp} equityUsd={equity} open={costOpen} onOpen={setCostOpen} />
         </>
       )}
     </Panel>

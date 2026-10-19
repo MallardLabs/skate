@@ -17,12 +17,15 @@ import type { Env } from '../env';
 import { shortError, testnetClient, testnetTransport } from '../keeper/chain';
 import { normalizePrivateKey } from '../keeper/run';
 import { keeperStore, nextStart, pageOrder, rotateStart } from '../state';
+import { redeemAllShares } from '../vaults/run';
 
 /**
  * Gentle trimmer: every minute, find skate9 accounts inside a market's trim band (past where trims start, short of
  * Morpho's liquidation line) and trim each one through the market's PreLiquidation contract: repay the slice it
  * allows and take that much collateral plus its small fee. One trim per position per run, so a position that keeps
- * sliding is trimmed step by step. The keeper pays in USDG; on testnet it keeps the collateral it takes.
+ * sliding is trimmed step by step. The keeper pays in USDG; on testnet it keeps the collateral it takes, except a
+ * vault market's (spUSDG), which it redeems from the vault for USDG again, as there is no pool to sell it in (when
+ * the vault is short of idle USDG, it keeps the shares and tries again next run).
  *
  * Accounts are read a page at a time, with every trimmable market's positions for the page in one multicall. A run
  * stops starting pages and trims after RUN_BUDGET_MS, and the first page rotates between runs (cursor in KEEPER KV
@@ -177,6 +180,23 @@ export async function runTrims(env: Env): Promise<TrimAction[]> {
       }
     }),
   );
+
+  // A vault market's trimmed collateral goes back into USDG through its vault, ready for the next trim. Whatever is
+  // still held (Spark's vault short of idle USDG, or a failed redeem) is tried again every run; it never fails one.
+  for (const snap of snaps.filter((s) => s.market.vault)) {
+    const symbol = snap.market.symbol;
+    try {
+      const r = await redeemAllShares(client, wallet, snap.market.collateral.address, keeper.address);
+      if (r.action === 'short') {
+        console.error(`[trims] ${symbol}: vault has ${r.idle} USDG idle, short of the ${r.needed} the keeper's shares are worth; retrying next run`);
+      } else if (r.action === 'sent') {
+        const receipt = await client.waitForTransactionReceipt({ hash: r.hash, timeout: MIN_RECEIPT_WAIT_MS });
+        if (receipt.status !== 'success') console.error(`[trims] ${symbol}: redeem ${r.hash} reverted; retrying next run`);
+      }
+    } catch (err) {
+      console.error(`[trims] ${symbol}: redeem failed (${shortError(err)}); retrying next run`);
+    }
+  }
 
   const next = nextStart(first, stoppedAt, pages);
   if (next !== (saved ?? 0)) await store.put(START_KEY, next);

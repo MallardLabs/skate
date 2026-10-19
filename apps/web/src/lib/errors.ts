@@ -1,10 +1,20 @@
-import { accountAbi, morphoErrors, PriceDeviationError, StalePriceError, universalRouterAbi } from "@skate/sdk";
+import {
+  accountAbi,
+  morphoErrors,
+  PriceDeviationError,
+  StalePriceError,
+  universalRouterAbi,
+  VaultLiquidityError,
+  vaultRouterAbi,
+} from "@skate/sdk";
 import { BaseError, decodeErrorResult, type Hex, UserRejectedRequestError } from "viem";
 import { isYieldMarket } from "./skate";
 
 const errorAbi = [
   ...universalRouterAbi,
   ...accountAbi.filter((x) => x.type === "error"),
+  // The vault router's own refusals (its TooLittleReceived is the account's, by signature).
+  ...vaultRouterAbi.filter((x) => x.type === "error" && x.name !== "TooLittleReceived"),
   { type: "error", name: "Error", inputs: [{ name: "message", type: "string" }] },
 ] as const;
 
@@ -25,10 +35,14 @@ function fromRevertString(msg: string): string {
   const m = msg.toLowerCase();
   const hit = Object.entries(morphoErrors).find(([k]) => m.includes(k));
   if (hit) return hit[1];
+  if (m.includes("sparkvault/insufficient-liquidity")) return VAULT_SHORT;
   if (m.includes("transfer amount exceeds balance")) return "Balance too low.";
   if (m.includes("allowance")) return "Approval too low. Try again.";
   return `Would revert: ${msg}`;
 }
+
+/** Spark's vault pays out only the USDG it holds idle; a close that repays from the wallet needs no sale. */
+const VAULT_SHORT = "Spark's vault is short of USDG right now. Close with your USDG instead, or wait.";
 
 /**
  * A refused swap, in words. A yield token's oracle is its issuer's exchange rate, so for it the pool is off the rate,
@@ -73,6 +87,12 @@ function accountMessage(name: string, ctx: ErrorContext): string | null {
       return "Price limit is too wide.";
     case "NotSuccessor":
       return "Move isn't ready yet. Try again later.";
+    case "LeftoverBalance":
+    case "NotPaid":
+    case "NothingToDo":
+    case "NoMinimum":
+    case "InvalidReceiver":
+      return "Vault refused the deposit or redeem. Nothing was traded.";
     default:
       return null;
   }
@@ -105,6 +125,7 @@ export function friendlyError(e: unknown, ctx: ErrorContext = {}): string {
   // Raised while planning, before anything is signed: the pool is too far from the oracle to trade safely, or the
   // price is too old to add leverage on. The SDK's other planning errors are already plain and pass through.
   if (e instanceof PriceDeviationError) return deviationMessage(ctx);
+  if (e instanceof VaultLiquidityError) return VAULT_SHORT;
   if (e instanceof StalePriceError) return e.message;
 
   const data = findRevertData(e);
@@ -132,6 +153,7 @@ export function friendlyError(e: unknown, ctx: ErrorContext = {}): string {
 
   const hit = Object.entries(morphoErrors).find(([k]) => text.includes(k));
   if (hit) return hit[1];
+  if (text.includes("sparkvault/insufficient-liquidity")) return VAULT_SHORT;
   if (text.includes("slippage") || text.includes("v4toolittlereceived")) {
     return "Price moved past your limit. Nothing was traded.";
   }

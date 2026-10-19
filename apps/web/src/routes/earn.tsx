@@ -13,7 +13,7 @@ import { useTrade } from "../components/trade/useTrade";
 import { earnRefLeverage, netApy } from "../lib/earn";
 import { useLastSeen } from "../lib/lastSeen";
 import { useViewNetwork } from "../lib/network";
-import { isYieldMarket, sortMarkets, useNetwork, useSnapshots } from "../lib/skate";
+import { isOpenForNew, isYieldMarket, sortMarkets, useNetwork, useSnapshots } from "../lib/skate";
 import { useTitle } from "../lib/useTitle";
 import { useNativeYields } from "../lib/yields";
 
@@ -29,7 +29,16 @@ function Earn() {
   const navigate = useNavigate({ from: "/earn" });
   const { deployment, chainId, status } = useNetwork();
   const net = useViewNetwork();
-  const markets = useMemo(() => (deployment ? sortMarkets(deployment.markets.filter((x) => isYieldMarket(x.symbol))) : []), [deployment]);
+  const snaps = useSnapshots();
+  // A retired or delisted market (syrupUSDG, which spUSDG replaced) takes no new loops; open ones are managed from
+  // Portfolio.
+  const markets = useMemo(
+    () =>
+      deployment
+        ? sortMarkets(deployment.markets.filter((x) => isYieldMarket(x.symbol) && isOpenForNew(x.symbol, snaps.data?.[x.symbol])))
+        : [],
+    [deployment, snaps.data],
+  );
   const market = markets.find((x) => x.symbol.toLowerCase() === wanted?.toLowerCase()) ?? markets[0];
   const select = useCallback((symbol: string) => void navigate({ search: { m: symbol } }), [navigate]);
 
