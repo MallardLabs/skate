@@ -124,14 +124,14 @@ describe("chunk orders", () => {
   });
 
   it("never splits finer than the market's minimum chunk", async () => {
-    const guard = { maxAge: [0, 0, 0, 0] as const, maxPremiumBps: 0, minChunk: 100_000n * 10n ** 6n };
+    const guard = { maxAge: [0, 0, 0, 0] as const, maxPremiumBps: 0, minChunk: 100_000n * 10n ** 6n, poolId: `0x${"0".repeat(64)}` as const };
     const plan = (await planChunks({ snap: snapshot({ guard }), position: empty, addLoan: 300_000n * 10n ** 6n, targetLeverage: 3, quoter: poolQuoter(10_000_000) }))!;
     expect(plan.chunks).toBeLessThanOrEqual(9); // ~900k swapped in all
     expect((plan.rest.depositLoan + plan.rest.borrowAssets) / BigInt(plan.rest.chunks)).toBeGreaterThanOrEqual(guard.minChunk);
   });
 
   it("isn't offered for an order too small for two chunks of the minimum", async () => {
-    const guard = { maxAge: [0, 0, 0, 0] as const, maxPremiumBps: 0, minChunk: 1_000_000n * 10n ** 6n };
+    const guard = { maxAge: [0, 0, 0, 0] as const, maxPremiumBps: 0, minChunk: 1_000_000n * 10n ** 6n, poolId: `0x${"0".repeat(64)}` as const };
     const plan = await planChunks({ snap: snapshot({ guard }), position: empty, addLoan: 30_000n * 10n ** 6n, targetLeverage: 3, quoter: poolQuoter(1_000_000) });
     expect(plan).toBeNull();
   });

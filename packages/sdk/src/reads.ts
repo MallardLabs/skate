@@ -1,4 +1,4 @@
-import { BaseError, ContractFunctionRevertedError, type Address, type PublicClient } from "viem";
+import { BaseError, ContractFunctionRevertedError, type Address, type Hex, type PublicClient } from "viem";
 import { accountFactoryAbi, feedAbi, irmAbi, morphoAbi, oracleAbi, preLiquidationAbi, tokenAbi } from "./abis";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { accrue, rateToApy, supplyApy, toAssetsUp, utilization, type MarketState } from "./math";
@@ -28,6 +28,8 @@ export interface MarketGuard {
   maxPremiumBps: number;
   /** Least loan token per chunk of a chunk order. */
   minChunk: bigint;
+  /** The market's Uniswap v4 pool the factory checks buys against (zero when none). */
+  poolId: Hex;
 }
 
 export interface MarketSnapshot {
@@ -101,6 +103,7 @@ async function readGuard(client: PublicClient, d: SkateDeployment, market: Skate
     maxAge: [g.maxAge[0], g.maxAge[1], g.maxAge[2], g.maxAge[3]],
     maxPremiumBps: g.maxPremiumBps,
     minChunk: g.minChunk,
+    poolId: (g as { poolId?: Hex }).poolId ?? `0x${"0".repeat(64)}`,
   };
 }
 

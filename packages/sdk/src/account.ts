@@ -1,5 +1,5 @@
-import { concat, encodeFunctionData, getContractAddress, keccak256, maxUint256, pad, type Address, type Hex, type PublicClient } from "viem";
-import { accountAbi, accountFactoryAbi, previousAccountAbi } from "./abis";
+import { concat, encodeAbiParameters, encodeFunctionData, getContractAddress, keccak256, maxUint256, pad, type Address, type Hex, type PublicClient } from "viem";
+import { accountAbi, accountFactoryAbi } from "./abis";
 import type { DeleverageArgs, OpenArgs, RepayArgs, SignedAuthorization } from "./bundles";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { BPS, ORACLE_PRICE_SCALE } from "./math";
@@ -106,7 +106,7 @@ function viaAccount(d: SkateDeployment, account: AccountHolder, data: Hex): TxRe
  * The account's oracle tolerance: the plan's on-chain loss limit, in whole bps, within what the account accepts
  * (MAX_BUY_TOLERANCE_BPS buying collateral, MAX_SELL_TOLERANCE_BPS selling it).
  */
-function deviation(maxLossBps: number, side: "buy" | "sell"): number {
+export function accountTolerance(maxLossBps: number, side: "buy" | "sell"): number {
   const v = Math.ceil(maxLossBps);
   const cap = side === "buy" ? MAX_BUY_TOLERANCE_BPS : MAX_SELL_TOLERANCE_BPS;
   if (!Number.isFinite(v) || v < 0 || v > cap) throw new Error(`Invalid oracle tolerance: ${maxLossBps}`);
@@ -139,7 +139,7 @@ export function accountOpenTx(ctx: AccountContext, a: OpenArgs, maxLossBps: numb
         depositLoan: a.equityLoan,
         borrowAssets: a.borrowAssets,
         minCollateralOut: a.minCollateralOut,
-        maxOracleDeviationBps: deviation(maxLossBps, "buy"),
+        maxOracleDeviationBps: accountTolerance(maxLossBps, "buy"),
         deadline: a.deadline,
         swap,
       },
@@ -171,7 +171,7 @@ export function accountReduceTx(ctx: AccountContext, a: DeleverageArgs, maxLossB
         repayShares: closes ? maxUint256 : a.repayShares,
         collateralToSell: a.collateralToSell,
         minLoanOut: a.minLoanOut,
-        maxOracleDeviationBps: deviation(maxLossBps, "sell"),
+        maxOracleDeviationBps: accountTolerance(maxLossBps, "sell"),
         withdrawRest: a.withdrawRest,
         deadline: a.deadline,
         swap,
@@ -226,14 +226,12 @@ export function accountMigrateTx(ctx: AccountContext, source: Address, allow?: S
 
 /**
  * Step 1 of moving positions from the wallet's account on the previous version (`previous`) into the current one
- * (`next`): the old account lets the new one take its positions over. It settles skate9's fee on `markets` (every
- * market the old account holds a position in) and ends their chunk orders first. Sent from the wallet.
+ * (`next`): the old account lets the new one take its positions over, once the factory has named the new version for
+ * its successor delay. It settles skate9's fee on every market it has used and ends its chunk orders first; the new
+ * account then carries any fee still owed. Sent from the wallet.
  */
-export function authorizeSuccessorTx(previous: Address, next: Address, markets: SkateMarket[]): TxRequest {
-  return {
-    to: previous,
-    data: encodeFunctionData({ abi: previousAccountAbi, functionName: "authorizeSuccessor", args: [next, markets.map((m) => m.params)] }),
-  };
+export function authorizeSuccessorTx(previous: Address, next: Address): TxRequest {
+  return { to: previous, data: encodeFunctionData({ abi: accountAbi, functionName: "authorizeSuccessor", args: [next] }) };
 }
 
 /** Step 2, once per market: the new account moves the old account's position in (see accountMigrateTx). */
@@ -266,23 +264,56 @@ export interface AccountFeeState {
   pendingFee: bigint;
   feeCheckpoint: bigint;
   feeRate?: number | null;
+  /**
+   * The position as the account's last action left it (null on an account version without the snapshot). Debt repaid
+   * straight on Morpho since then, with the collateral untouched, still counts toward the fee until a checkpoint.
+   */
+  held?: { borrowShares: bigint; collateral: bigint } | null;
 }
 
 /**
  * skate9's fee owed by a position at the snapshot time: what the account has recorded but not collected, plus its
- * share of the interest since the last checkpoint, at the rate the account stored then. The account settles exactly
- * this at its next action.
+ * share of the interest since the last checkpoint, at the rate the account stored then, on the shares the account
+ * charges (the held ones after an outside repay, as SkateAccount._accrueFee picks them). The account settles exactly
+ * this at its next action. `position` is the live position, or just its borrow shares.
  */
 export function feeOwed(
   snap: Pick<MarketSnapshot, "state" | "skateFeeBps">,
-  borrowShares: bigint,
+  position: bigint | { borrowShares: bigint; collateral: bigint },
   account: AccountFeeState,
 ): bigint {
   const price = borrowSharePrice(snap.state);
   const { pendingFee, feeCheckpoint } = account;
   if (feeCheckpoint === 0n || price <= feeCheckpoint) return pendingFee;
-  const interest = (borrowShares * (price - feeCheckpoint)) / ORACLE_PRICE_SCALE;
+  const live = typeof position === "bigint" ? { borrowShares: position, collateral: null } : position;
+  const h = account.held;
+  const shares =
+    h && live.collateral !== null && live.collateral >= h.collateral && h.borrowShares > live.borrowShares
+      ? h.borrowShares
+      : live.borrowShares;
+  const interest = (shares * (price - feeCheckpoint)) / ORACLE_PRICE_SCALE;
   return pendingFee + (interest * BigInt(account.feeRate ?? snap.skateFeeBps)) / BPS;
+}
+
+/**
+ * Account v5's implementation on Robinhood Chain testnet: it keeps the held snapshot in storage slot 4 but has no
+ * getter (v6 added `held`), so the SDK reads the slot for its accounts.
+ */
+const V5_IMPLEMENTATIONS = new Set(["0x2fb9a09d9c783c45f03575f8ed1522a367273e4d"]);
+const HELD_SLOT = 4n;
+
+async function readHeld(client: PublicClient, account: Address, id: Hex): Promise<AccountFeeState["held"]> {
+  try {
+    const [borrowShares, collateral] = await client.readContract({ address: account, abi: accountAbi, functionName: "held", args: [id] });
+    return { borrowShares, collateral };
+  } catch {
+    // An EIP-1167 clone's code carries its implementation at bytes 10..30.
+    const code = await client.getCode({ address: account });
+    if (!code || code.length < 62 || !V5_IMPLEMENTATIONS.has(`0x${code.slice(22, 62)}`.toLowerCase())) return null;
+    const slot = keccak256(encodeAbiParameters([{ type: "bytes32" }, { type: "uint256" }], [id, HELD_SLOT]));
+    const raw = BigInt((await client.getStorageAt({ address: account, slot })) ?? "0x0");
+    return { borrowShares: raw & ((1n << 128n) - 1n), collateral: raw >> 128n };
+  }
 }
 
 /** An account's recorded fee state for a market (zeros when it isn't deployed yet). */
@@ -291,16 +322,17 @@ export async function readAccountFeeState(
   account: AccountHolder,
   market: SkateMarket,
 ): Promise<AccountFeeState> {
-  if (!account.deployed) return { pendingFee: 0n, feeCheckpoint: 0n, feeRate: null };
-  const [pendingFee, feeCheckpoint, feeRate] = await Promise.all([
+  if (!account.deployed) return { pendingFee: 0n, feeCheckpoint: 0n, feeRate: null, held: null };
+  const [pendingFee, feeCheckpoint, feeRate, held] = await Promise.all([
     client.readContract({ address: account.address, abi: accountAbi, functionName: "pendingFee", args: [market.id] }),
     client.readContract({ address: account.address, abi: accountAbi, functionName: "feeCheckpoint", args: [market.id] }),
     client
       .readContract({ address: account.address, abi: accountAbi, functionName: "feeRate", args: [market.id] })
       .then(Number)
       .catch(() => null),
+    readHeld(client, account.address, market.id).catch(() => null),
   ]);
-  return { pendingFee, feeCheckpoint, feeRate };
+  return { pendingFee, feeCheckpoint, feeRate, held };
 }
 
 /** The borrow rate with skate9's share on top: what a position actually pays, for costs and "% cheaper". */
