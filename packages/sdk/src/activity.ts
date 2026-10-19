@@ -17,7 +17,7 @@ export type ActivityKind =
   | "borrow"
   | "repay"
   | "liquidation"
-  | "fee" // skate9's share of interest, borrowed by the account and sent to skate9
+  | "fee" // skate9's share of interest (accounts before v7), borrowed by the account and sent to skate9
   | "trim" // a gentle trim: skate9's keeper repaid a slice of the debt for a slice of collateral
   | "move" // a position moved from the wallet into its skate9 account
   | "authorize"; // Morpho authorization of Skate's adapter granted or revoked
@@ -47,8 +47,10 @@ export interface ActivityItem {
   collateralDelta: bigint;
   /** Signed change in debt (raw USDG units): borrowed minus repaid, including what a liquidator repaid. */
   debtDelta: bigint;
-  /** skate9's fee borrowed in this transaction (raw USDG units), part of `debtDelta`. */
+  /** skate9's fee in this transaction, in raw USDG units (the part a sale or a buy paid in USDG, or borrowed). */
   fee?: bigint;
+  /** skate9's fee paid in the asset in this transaction (collateral withdrawn), in raw collateral units. */
+  feeCollateral?: bigint;
   /** Whose position changed: the wallet, or its skate9 account. */
   holder?: Address;
   /** A chunk order: every chunk's transaction folded into this one entry. */
@@ -311,13 +313,51 @@ export async function readActivity(
   });
 
   let items = buildActivity(logs, d.markets);
-  if (opts.account) items = foldChunks(items, await readChunkEvents(client, opts.account, ranges));
+  if (opts.account) {
+    items = applyFees(items, await readFeeEvents(client, opts.account, ranges));
+    items = foldChunks(items, await readChunkEvents(client, opts.account, ranges));
+  }
   const blocks = [...new Set(items.map((i) => i.blockNumber))];
   const times = new Map(
     await Promise.all(blocks.map(async (n) => [n, Number((await client.getBlock({ blockNumber: n })).timestamp)] as const)),
   );
   for (const i of items) i.timestamp = times.get(i.blockNumber);
   return items.reverse();
+}
+
+/** skate9's fee as a v7+ account reports it (SkateAccount.FeeCharged). */
+export interface FeeEvent {
+  id: Hex;
+  token: Address;
+  amount: bigint;
+  txHash: Hex;
+}
+
+async function readFeeEvents(client: PublicClient, account: Address, ranges: [bigint, bigint][]): Promise<FeeEvent[]> {
+  const ev = accountAbi.find((x) => x.type === "event" && x.name === "FeeCharged")!;
+  const raw = (
+    await Promise.all(ranges.map(([from, to]) => client.getLogs({ address: account, event: ev, fromBlock: from, toBlock: to } as never)))
+  ).flat() as unknown as { args: { id: Hex; token: Address; amount: bigint }; transactionHash: Hex }[];
+  return raw.map((l) => ({ id: l.args.id, token: l.args.token, amount: l.args.amount, txHash: l.transactionHash }));
+}
+
+/**
+ * Pure: put each transaction's reported fees on its entry (same transaction and market): USDG in `fee`, the asset in
+ * `feeCollateral`. They replace the fee read from borrows, which they include.
+ */
+export function applyFees(items: ActivityItem[], events: FeeEvent[]): ActivityItem[] {
+  const seen = new Set<ActivityItem>();
+  for (const e of events) {
+    const item = items.find((i) => i.txHash === e.txHash && i.market?.id.toLowerCase() === e.id.toLowerCase());
+    if (!item) continue;
+    if (!seen.has(item)) {
+      seen.add(item);
+      delete item.fee;
+    }
+    if (e.token.toLowerCase() === item.market!.loan.address.toLowerCase()) item.fee = (item.fee ?? 0n) + e.amount;
+    else item.feeCollateral = (item.feeCollateral ?? 0n) + e.amount;
+  }
+  return items;
 }
 
 interface ChunkEvent {
@@ -396,6 +436,7 @@ export function foldChunks(items: ActivityItem[], events: ChunkEvent[]): Activit
       head.collateralDelta += item.collateralDelta;
       head.debtDelta += item.debtDelta;
       if (item.fee) head.fee = (head.fee ?? 0n) + item.fee;
+      if (item.feeCollateral) head.feeCollateral = (head.feeCollateral ?? 0n) + item.feeCollateral;
       head.after = item.after;
       drop.add(item);
     }

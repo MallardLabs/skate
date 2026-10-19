@@ -57,7 +57,7 @@ const snapshot = (over: Partial<MarketSnapshot> = {}): MarketSnapshot =>
     openCheck: "ok",
     guard: null,
     trims: null,
-    skateFeeBps: 1_000,
+    tradeFeeBps: 1_000,
     state: { totalSupplyAssets: 0n, totalSupplyShares: 0n, totalBorrowAssets: 0n, totalBorrowShares: 0n, lastUpdate: 0n, fee: 0n },
     ...over,
   }) as unknown as MarketSnapshot;
@@ -138,12 +138,11 @@ describe("chunk orders", () => {
 });
 
 describe("repaying everything from the wallet", () => {
-  it("pulls the fee too, since the account adds it to the debt before repaying", () => {
+  it("pulls the debt with its accrual buffer and burns every share (repaying is free)", () => {
     const position = { collateral: 10n * WAD, borrowShares: 10n ** 12n, debt: 1_000n * 10n ** 6n };
-    const without = planRepay({ snap: snapshot(), position, repayAssets: position.debt });
-    const withFee = planRepay({ snap: snapshot(), position, repayAssets: position.debt, feeOwed: 5n * 10n ** 6n });
-    expect(withFee.args.pull - without.args.pull).toBeGreaterThanOrEqual(5n * 10n ** 6n);
-    expect(withFee.args.repayShares).toBe(maxUint256);
+    const plan = planRepay({ snap: snapshot(), position, repayAssets: position.debt });
+    expect(plan.args.pull).toBe((position.debt * 10_005n + 9_999n) / 10_000n);
+    expect(plan.args.repayShares).toBe(maxUint256);
   });
 });
 

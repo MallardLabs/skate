@@ -61,8 +61,11 @@ export interface MarketSnapshot {
   poolPrice: bigint;
   /** |pool / oracle − 1| in bps: how far the pool trades from the oracle before any trade of ours. */
   poolDeviationBps: number;
-  /** skate9's share of the interest on positions held in a skate9 account, in bps (0 without accounts). */
-  skateFeeBps: number;
+  /**
+   * skate9's fee on each trade of a position held in a skate9 account, in bps: of what a buy puts in, of what a sale
+   * brings back, and of collateral withdrawn (0 without accounts).
+   */
+  tradeFeeBps: number;
   /** Gentle trims on this market (Morpho PreLiquidation), or null when there are none. */
   trims: TrimParams | null;
 }
@@ -134,7 +137,7 @@ export async function readMarketSnapshot(
   d: SkateDeployment,
   market: SkateMarket,
 ): Promise<MarketSnapshot> {
-  const [block, raw, oraclePrice, feed, sqrtPriceX96, skateFeeBps, trims, openCheck, guard] = await Promise.all([
+  const [block, raw, oraclePrice, feed, sqrtPriceX96, tradeFeeBps, trims, openCheck, guard] = await Promise.all([
     client.getBlock(),
     client.readContract({ address: d.morpho, abi: morphoAbi, functionName: "market", args: [market.id] }),
     client.readContract({ address: market.params.oracle, abi: oracleAbi, functionName: "price" }),
@@ -175,7 +178,7 @@ export async function readMarketSnapshot(
     swapFeeBps: market.pool.fee / 100,
     poolPrice,
     poolDeviationBps: priceDeviationBps(poolPrice, oraclePrice),
-    skateFeeBps: Number(skateFeeBps),
+    tradeFeeBps: Number(tradeFeeBps),
     trims,
   };
 }

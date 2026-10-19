@@ -1,22 +1,22 @@
 /**
  * Live smoke test of skate9 accounts on Robinhood Chain Testnet: faucet → approve the (maybe undeployed) account →
- * open 2x through it (deploying it on the first run) → close back to the collateral, paying skate9's fee from the
- * sale. Uses SMOKE_PK (falls back to DEPLOYER_PK) from the environment; never logs it.
+ * open 2x through it (deploying it on the first run) → close back to the collateral, checking skate9's fee on each
+ * trade against the fee recipient's balances. Uses SMOKE_PK (falls back to DEPLOYER_PK) from the environment; never
+ * logs it.
  *
  *   set -a; . contracts/.env; set +a; pnpm --filter @skate/sdk exec tsx scripts/account-smoke.ts
  */
-import { createPublicClient, createWalletClient, encodeFunctionData, http, type Hex, type PublicClient } from "viem";
+import { createPublicClient, createWalletClient, encodeFunctionData, http, type Address, type Hex, type PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   accountOpenTx,
+  accountFactoryAbi,
   accountReduceTx,
-  feeOwed,
   getDeployment,
   getMarket,
   planClose,
   planIncrease,
   positionMetrics,
-  readAccountFeeState,
   readHolder,
   readMarketSnapshot,
   readPosition,
@@ -66,15 +66,32 @@ if (w.collateralAllowance < equity) {
   });
 }
 
+// skate9's fee lands at the factory's fee recipient: compare its balances before and after each trade.
+const recipient = (await client.readContract({ address: d.accounts!.factory, abi: accountFactoryAbi, functionName: "feeRecipient" })) as Address;
+const balances = async () =>
+  Promise.all(
+    [market.loan.address, market.collateral.address].map(
+      (token) => client.readContract({ address: token, abi: tokenAbi, functionName: "balanceOf", args: [recipient] }) as Promise<bigint>,
+    ),
+  );
+function checkFee(label: string, before: bigint[], after: bigint[], usdg: bigint, asset = 0n) {
+  const got = [after[0]! - before[0]!, after[1]! - before[1]!];
+  console.log(`  skate9 fee on ${label}: ${fmt(got[0]!, 6)} USDG, ${fmt(got[1]!, market.collateral.decimals)} ${market.symbol}`);
+  if (got[0] !== usdg || got[1] !== asset) throw new Error(`fee on ${label}: expected ${usdg} USDG and ${asset} ${market.symbol}`);
+}
+
 // Open 2x through the account.
 let snap = await readMarketSnapshot(client, d, market);
 let pos = await readPosition(client, d, snap, holder.address);
-const open = await planIncrease({ snap, position: pos, addCollateral: equity, targetLeverage: 2, quoter });
-console.log(`skate9 fee on ${market.symbol}: ${snap.skateFeeBps / 100}% of interest`);
+const tradeFeeBps = snap.tradeFeeBps;
+const open = await planIncrease({ snap, position: pos, addCollateral: equity, targetLeverage: 2, quoter, tradeFeeBps });
+console.log(`skate9 fee on ${market.symbol}: ${tradeFeeBps} bps a trade; plan's open fee ${fmt(open.preview.skateFee ?? 0n, 6)} USDG`);
+let fees0 = await balances();
 await send(
   holder.deployed ? "open 2x through the account" : "deploy the account and open 2x (one transaction)",
   accountOpenTx({ deployment: d, market, account: holder }, open.args, open.preview.maxLossBps),
 );
+checkFee("the open", fees0, await balances(), open.preview.skateFee ?? 0n);
 
 const account: AccountHolder = { ...holder, deployed: true };
 snap = await readMarketSnapshot(client, d, market);
@@ -84,13 +101,18 @@ const m = positionMetrics(market, pos, snap.oraclePrice);
 console.log(`  account holds ${fmt(pos.collateral, market.collateral.decimals)} ${market.symbol}, owes ${fmt(pos.debt, 6)} USDG, ${m.leverage.toFixed(2)}x`);
 console.log(`  wallet's own Morpho position in ${market.symbol}: ${fmt(walletPos.collateral, market.collateral.decimals)} (untouched)`);
 
-// Close back to the collateral, covering skate9's fee from the sale.
-const fee = feeOwed(snap, pos.borrowShares, await readAccountFeeState(client, account, market));
-const close = await planClose({ snap, position: pos, receive: "collateral", quoter, feeOwed: fee });
+// Close back to the collateral: the sale pays the fee on what it brings back, the rest pays it in the asset.
+const close = await planClose({ snap, position: pos, receive: "collateral", quoter, tradeFeeBps });
+fees0 = await balances();
 await send("close to collateral through the account", accountReduceTx({ deployment: d, market, account }, close.args, close.preview.maxLossBps));
+const fees1 = await balances();
+const usdgFee = fees1[0]! - fees0[0]!;
+const assetFee = fees1[1]! - fees0[1]!;
+console.log(`  skate9 fee on the close: ${fmt(usdgFee, 6)} USDG, ${fmt(assetFee, market.collateral.decimals)} ${market.symbol}; plan ${fmt(close.preview.skateFee ?? 0n, 6)} USDG`);
+if (tradeFeeBps > 0 && (usdgFee === 0n || assetFee === 0n)) throw new Error("the close didn't pay both fees");
 
 snap = await readMarketSnapshot(client, d, market);
 pos = await readPosition(client, d, snap, account.address);
 w = await readWallet(client, d, market, signer.address, account.address);
 console.log(`  account position after close: ${fmt(pos.collateral, market.collateral.decimals)} ${market.symbol}, ${fmt(pos.debt, 6)} USDG`);
-console.log(`  fee owed at close: ${fmt(fee, 6)} USDG; wallet now holds ${fmt(w.collateralBalance, market.collateral.decimals)} ${market.symbol}`);
+console.log(`  wallet now holds ${fmt(w.collateralBalance, market.collateral.decimals)} ${market.symbol}`);
