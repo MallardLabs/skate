@@ -40,7 +40,8 @@ contract DeployLiquidationLab is Script, SkateSystem {
             seedLiquidity: 100_000e6,
             poolFee: 500,
             tickSpacing: 10,
-            poolDepth: 1_000_000e6
+            poolDepth: 1_000_000e6,
+            vaultVsr: 0
         });
 
         vm.startBroadcast();

@@ -50,7 +50,7 @@ contract SetupRateKeeper is Script, SkateSystem {
             uint256 have = d.morpho.position(m.id, keeper).collateral;
             if (have < need) {
                 uint256 add = need - have;
-                m.token.mint(msg.sender, add);
+                mintCollateral(d, m, msg.sender, msg.sender, add);
                 m.token.approve(address(d.morpho), add);
                 d.morpho.supplyCollateral(m.params, add, keeper, "");
                 console2.log(symbol, "keeper collateral added", add);

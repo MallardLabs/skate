@@ -21,7 +21,8 @@
       "poolHooks": "0x0000000000000000000000000000000000000000",
       "poolIndex": 0,
       "poolTickSpacing": 60,
-      "symbol": "MSTR"
+      "symbol": "MSTR",
+      "vault": false
     },
     "NVDA": {
       "collateralDecimals": 18,
@@ -34,7 +35,8 @@
       "poolHooks": "0x0000000000000000000000000000000000000000",
       "poolIndex": 1,
       "poolTickSpacing": 10,
-      "symbol": "NVDA"
+      "symbol": "NVDA",
+      "vault": false
     },
     "cbBTC": {
       "collateralDecimals": 8,
@@ -47,7 +49,21 @@
       "poolHooks": "0x0000000000000000000000000000000000000000",
       "poolIndex": 2,
       "poolTickSpacing": 10,
-      "symbol": "cbBTC"
+      "symbol": "cbBTC",
+      "vault": false
+    },
+    "spUSDG": {
+      "collateralDecimals": 6,
+      "collateralToken": "0x0648D9f42D8DCA4EB3B1f9404Dda30B3Cd0Dfd71",
+      "feed": "0x0000000000000000000000000000000000000000",
+      "id": "0x514572576105cf60316b6095f865f89f4570bf64c2e1f5925b8edb2af6493bb0",
+      "lltv": 915000000000000000,
+      "oracle": "0x3a60bC6A3AcE7B4Ac51DaE6227175ed605FB6fF3",
+      "poolFee": 0,
+      "poolHooks": "0x0000000000000000000000000000000000000000",
+      "poolTickSpacing": 0,
+      "symbol": "spUSDG",
+      "vault": true
     },
     "syrupUSDG": {
       "collateralDecimals": 6,
@@ -60,7 +76,8 @@
       "poolHooks": "0x0000000000000000000000000000000000000000",
       "poolIndex": 4,
       "poolTickSpacing": 5,
-      "symbol": "syrupUSDG"
+      "symbol": "syrupUSDG",
+      "vault": false
     }
   },
   "morpho": "0x75150280a26Fda23697E4B06fe9DB46A4ce1D2A2",
@@ -72,5 +89,6 @@
   "usdg": "0x17BEC468DE58279d5e8Fc73b27913dcD9F88C184",
   "usdgFeed": "0xFae9CB07598c5693fb73940AD0A7aDC23F6e6c92",
   "v4Quoter": "0x8Dc178eFB8111BB0973Dd9d722ebeFF267c98F94",
+  "vaultRouter": "0xc02E9b47d17dA2adECb1cF70d79dD0a96fb4b0B0",
   "wNative": "0x989ca5F45be583c6AFd5171f21bC500c89e8dD6B"
 }
