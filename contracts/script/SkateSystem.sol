@@ -135,6 +135,10 @@ abstract contract SkateSystem {
         SkateAccountFactory previousAccountFactory; // the version accountFactory replaced (zero if none)
     }
 
+    /// @notice The factory a redeploy replaces, when users move from an older one instead (DeployAccounts PREVIOUS): its
+    /// trim contracts are reused too.
+    SkateAccountFactory internal replacedAccountFactory;
+
     /// @notice skate9's fee on each trade per market (docs/fees.md): 10 bps on longs, 1 bp on Earn's yield loops.
     uint16 internal constant LONG_FEE_BPS = 10;
     uint16 internal constant EARN_FEE_BPS = 1;
@@ -229,6 +233,10 @@ abstract contract SkateSystem {
         address pl = address(prev) != address(0) && prev.PRE_LIQUIDATION_FACTORY() == plFactory
             ? prev.preLiquidationOf(m.id)
             : address(0);
+        SkateAccountFactory replaced = replacedAccountFactory;
+        if (pl == address(0) && address(replaced) != address(0) && replaced.PRE_LIQUIDATION_FACTORY() == plFactory) {
+            pl = replaced.preLiquidationOf(m.id);
+        }
         if (pl == address(0)) pl = IPreLiquidationFactory(plFactory).createPreLiquidation(m.id, trimParams(m.params));
         d.accountFactory.setPreLiquidation(m.params, pl);
     }

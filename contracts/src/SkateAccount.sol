@@ -633,6 +633,8 @@ contract SkateAccount {
         if (!FACTORY.isListed(id)) revert MarketNotListed();
         if (source != owner && !FACTORY.isPredecessorAccount(source, owner)) revert NotOwner();
         _applySignature(allow);
+        // Bring the market's interest up to date, so the debt read below is what the repay will take.
+        MORPHO.accrueInterest(mp);
 
         Position memory src = MORPHO.position(id, source);
         if (src.collateral == 0 && src.borrowShares == 0) revert NothingToDo();

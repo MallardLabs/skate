@@ -16,6 +16,10 @@ import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
 /// RETIRE_PREVIOUS=true it also delists every market on the old factory and sets its fee to zero: positions there can
 /// still be reduced, closed and moved in, but no longer opened or added to, so the old version can't be used to skip
 /// the new one's fee.
+///
+/// PREVIOUS=<factory> names an older version for users to move from instead of the one being replaced, for when the
+/// replaced version is abandoned before anyone used it (one that shipped with a bug): the new factory takes moves
+/// from PREVIOUS, PREVIOUS names it its successor, and with RETIRE_PREVIOUS the abandoned version is retired too.
 /// @dev Usage: forge script script/DeployAccounts.s.sol --rpc-url $RH_TESTNET_RPC_URL --broadcast --private-key ...
 /// Optional env: FEE_RECIPIENT (defaults to the broadcaster), REDEPLOY=true to replace an existing factory. On mainnet,
 /// FINAL_OWNER (a timelock or multisig) is required: the broadcaster sets the factory up, then hands it over (the new
@@ -36,21 +40,23 @@ contract DeployAccounts is Script, SkateSystem {
             require(finalOwner.code.length > 0, "mainnet: FINAL_OWNER must be a timelock or multisig");
         }
 
+        // The version users move from: the one being replaced, or an older one when the replaced one is abandoned.
+        SkateAccountFactory prev = SkateAccountFactory(vm.envOr("PREVIOUS", address(old)));
+        bool retire = vm.envOr("RETIRE_PREVIOUS", false);
+
         vm.startBroadcast();
         if (address(old) != address(0)) {
-            d.previousAccountFactory = old;
+            d.previousAccountFactory = prev;
+            replacedAccountFactory = old;
             deployAccountFactory(
-                d, msg.sender, feeRecipient, vm.parseJsonAddress(json, ".keeper"), old.PRE_LIQUIDATION_FACTORY()
+                d, msg.sender, feeRecipient, vm.parseJsonAddress(json, ".keeper"), prev.PRE_LIQUIDATION_FACTORY()
             );
-            d.accountFactory.setPredecessor(address(old), true);
-            if (old.owner() == msg.sender) {
-                old.setSuccessor(address(d.accountFactory));
-                if (vm.envOr("RETIRE_PREVIOUS", false)) {
-                    for (uint256 i; i < d.markets.length; ++i) {
-                        old.setMarket(d.markets[i].params, false, 0);
-                    }
-                }
+            d.accountFactory.setPredecessor(address(prev), true);
+            if (prev.owner() == msg.sender) {
+                prev.setSuccessor(address(d.accountFactory));
+                if (retire) retireFactory(prev, d);
             }
+            if (prev != old && retire && old.owner() == msg.sender) retireFactory(old, d);
         } else {
             deployAccountFactory(d, msg.sender, feeRecipient, vm.parseJsonAddress(json, ".keeper"));
         }
@@ -60,6 +66,7 @@ contract DeployAccounts is Script, SkateSystem {
         console2.log("SkateAccountFactory", address(d.accountFactory));
         console2.log("Account implementation", d.accountFactory.IMPLEMENTATION());
         if (address(old) != address(0)) console2.log("Replaces", address(old));
+        if (prev != old) console2.log("Moves from", address(prev));
         path = writeDeployment(
             d,
             vm.parseJsonUint(json, ".deployedAtBlock"),
@@ -67,5 +74,13 @@ contract DeployAccounts is Script, SkateSystem {
             vm.parseJsonAddress(json, ".keeper")
         );
         console2.log("Wrote", path);
+    }
+
+    /// @dev Delist every market on `f` and set its fee to zero: positions there can still be reduced, closed and
+    /// moved, but no longer opened.
+    function retireFactory(SkateAccountFactory f, Deployment memory d) internal {
+        for (uint256 i; i < d.markets.length; ++i) {
+            f.setMarket(d.markets[i].params, false, 0);
+        }
     }
 }
