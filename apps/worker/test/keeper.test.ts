@@ -17,6 +17,9 @@ import {
   decideUpdate,
   isStale,
   isUsEquity24x5Open,
+  jumpBps,
+  MAINNET_MAX_AGE_S,
+  MAX_JUMP_BPS,
   nextUsEquityOpen,
   type RoundData,
 } from '../src/keeper/decide';
@@ -110,6 +113,53 @@ describe('decideUpdate', () => {
       expect(decide(round(5n, 0n), round(1n, 0n), open)).toMatchObject({ update: false, reason: 'mainnet feed has no round' });
       expect(decide(round(5n, BLOCK - 1n, 18), round(1n, 0n, 8), open)).toMatchObject({ update: false });
     }
+  });
+});
+
+describe('decideUpdate guards (a bad mainnet read never reaches the testnet feed)', () => {
+  const decide = (mainnet: RoundData, testnet: RoundData, marketOpen = true) =>
+    decideUpdate({ mainnet, testnet, testnetBlockTimestamp: BLOCK, marketOpen, refreshSeconds: 300n });
+  const PRICE = 18_000_000_000n;
+
+  it('measures a jump in bps of the testnet answer', () => {
+    expect(jumpBps(100n, 120n)).toBe(2_000n);
+    expect(jumpBps(100n, 80n)).toBe(2_000n);
+    expect(jumpBps(100n, 1n)).toBe(9_900n);
+  });
+
+  it('copies a move up to 20% either way', () => {
+    for (const open of [true, false]) {
+      expect(decide(round((PRICE * 12n) / 10n, BLOCK - 10n), round(PRICE, BLOCK - 20n), open)).toMatchObject({ update: true });
+      expect(decide(round((PRICE * 8n) / 10n, BLOCK - 10n), round(PRICE, BLOCK - 20n), open)).toMatchObject({ update: true });
+    }
+  });
+
+  it('skips an answer more than 20% from the testnet round, and says why', () => {
+    for (const open of [true, false]) {
+      const up = decide(round((PRICE * 12n) / 10n + 1n, BLOCK - 10n), round(PRICE, BLOCK - 20n), open);
+      expect(up).toEqual({ update: false, reason: expect.stringContaining('jumps 20% from the testnet round') });
+      expect(decide(round(1n, BLOCK - 10n), round(PRICE, BLOCK - 20n), open)).toEqual({
+        update: false,
+        reason: 'answer jumps 99.99% from the testnet round (max 20%)',
+      });
+      expect(decide(round(PRICE * 1000n, BLOCK - 10n), round(PRICE, BLOCK - 20n), open)).toMatchObject({ update: false });
+    }
+    expect(MAX_JUMP_BPS).toBe(2_000n);
+  });
+
+  it('takes any answer while the testnet feed has no round yet', () => {
+    expect(decide(round(PRICE, BLOCK - 10n), round(0n, 0n))).toMatchObject({ update: true, answer: PRICE });
+  });
+
+  it('skips a mainnet round older than the 24h heartbeat plus 2h grace, open or closed', () => {
+    expect(MAINNET_MAX_AGE_S).toBe(26n * 3600n);
+    expect(decide(round(PRICE, BLOCK - MAINNET_MAX_AGE_S), round(PRICE, BLOCK - 600n))).toMatchObject({ update: true, reason: 'refresh' });
+    const stale = decide(round(PRICE, BLOCK - MAINNET_MAX_AGE_S - 1n), round(PRICE, BLOCK - 600n));
+    expect(stale).toEqual({ update: false, reason: expect.stringContaining('mainnet round is stale') });
+    expect(decide(round(PRICE + 1n, BLOCK - MAINNET_MAX_AGE_S - 1n), round(PRICE, BLOCK - 600n), false)).toMatchObject({
+      update: false,
+      reason: expect.stringContaining('stale'),
+    });
   });
 });
 
