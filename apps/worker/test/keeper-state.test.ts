@@ -1,7 +1,7 @@
 import { deployments } from '@skate/sdk';
 import { afterEach, describe, expect, it } from 'vitest';
 import { clearMemoryCache } from '../src/cache';
-import { toChunkOrders } from '../src/chunks/run';
+import { BACKOFF_S, backoffKey, canBack, pruneBackoff, toChunkOrders } from '../src/chunks/run';
 import { DOWN_KEY, RESUMED_KEY, SEQUENCER_GRACE_MS, sequencerGate } from '../src/chunks/sequencer';
 import { keeperStore, nextStart, pageOrder, rotateStart } from '../src/state';
 import { asKv, fakeKv } from './fake-kv';
@@ -144,5 +144,34 @@ describe('chunk orders from a liveOrders multicall', () => {
         maxLtv: 10n ** 17n,
       },
     ]);
+  });
+});
+
+describe('cheap orders cost the filler little (DOS-1 follow-up)', () => {
+  const market = deployments[46630]!.markets.find((m) => m.symbol === 'NVDA')!;
+  // 200 USDG per NVDA, at Morpho's 1e36 scale for 18-decimal collateral and 6-decimal USDG.
+  const snap = { market, oraclePrice: 200n * 10n ** 24n };
+  const usdg = (n: number) => BigInt(n) * 10n ** 6n;
+
+  it('a few wei of collateral and a borrow-only chunk can never be backed', () => {
+    const position = { collateral: 1n, debt: 0n };
+    expect(canBack(position, snap, { maxLtv: 0n }, usdg(1_000), usdg(1_000))).toBe(false);
+  });
+
+  it('a real order with its deposit can', () => {
+    const position = { collateral: 10n ** 18n, debt: usdg(100) };
+    expect(canBack(position, snap, { maxLtv: 0n }, usdg(100), usdg(200))).toBe(true);
+  });
+
+  it("the order's own ceiling applies when tighter than the LLTV", () => {
+    const position = { collateral: 10n ** 18n, debt: usdg(100) };
+    expect(canBack(position, snap, { maxLtv: 10n ** 17n }, usdg(100), usdg(200))).toBe(false);
+  });
+
+  it('a failed order waits out its backoff, then is tried again', () => {
+    const key = backoffKey('0x00000000000000000000000000000000000000Aa', market.id);
+    const b = { [key]: 1_000 + BACKOFF_S };
+    expect(pruneBackoff(b, 1_000)).toEqual(b);
+    expect(pruneBackoff(b, 1_000 + BACKOFF_S)).toEqual({});
   });
 });

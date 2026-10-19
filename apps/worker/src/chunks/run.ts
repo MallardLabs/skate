@@ -11,6 +11,7 @@ import {
   accountAbi,
   accountFactoryAbi,
   type ChunkOrder,
+  type MarketSnapshot,
   type SkateDeployment,
 } from '@skate/sdk';
 import { createWalletClient, encodeFunctionData, type Address, type Hex, type PublicClient } from 'viem';
@@ -34,6 +35,10 @@ import { sequencerGate } from './sequencer';
  * checked before every account and order. The first page rotates between runs (cursor in KEEPER KV when bound), so
  * accounts that eat the budget can't keep the ones after them from ever being filled. Fills pause while the sequencer
  * is down and for an hour after it resumes (./sequencer.ts); expiries still run.
+ *
+ * Orders are cheap to place (a first chunk can be a few wei of collateral), so an order costs the run as little as
+ * possible until it looks fillable: each market's snapshot is read once a run, an order the position can't back at
+ * the market's LLTV waits without a quote, and an order whose fill failed is skipped for BACKOFF_S.
  */
 
 const CHAIN_ID = robinhoodTestnet.id;
@@ -47,6 +52,9 @@ const RUN_BUDGET_MS = 30_000;
 /** Accounts per page of the factory's order set. */
 const PAGE = 200;
 const START_KEY = 'chunks:startPage:v1';
+/** After a failed fill or expiry, skip that order this long. */
+export const BACKOFF_S = 15 * 60;
+const BACKOFF_KEY = 'chunks:backoff:v1';
 const WAD = 10n ** 18n;
 const ORACLE_PRICE_SCALE = 10n ** 36n;
 
@@ -92,6 +100,15 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
     return hash;
   };
 
+  const snaps = new Map<Hex, Promise<MarketSnapshot>>();
+  const snapshot = (market: ChunkOrder['market']) => {
+    let s = snaps.get(market.id);
+    if (!s) snaps.set(market.id, (s = readMarketSnapshot(client as PublicClient, d, market)));
+    return s;
+  };
+  const backoff = pruneBackoff((await store.get<Backoff>(BACKOFF_KEY)) ?? {}, now);
+  const backoffBefore = JSON.stringify(backoff);
+
   const pages = Math.ceil(count / PAGE);
   const saved = await store.get<number>(START_KEY);
   const first = rotateStart(saved, pages);
@@ -128,6 +145,11 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
       for (const o of orders) {
         const symbol = o.market.symbol;
         const chunk = `${o.chunksTotal - o.chunksLeft + 1}/${o.chunksTotal}`;
+        const key = backoffKey(account, o.market.id);
+        if (backoff[key]) {
+          actions.push({ account, symbol, action: 'waiting', chunk, reason: 'backing off' });
+          continue;
+        }
         try {
           if (overBudget()) {
             actions.push({ account, symbol, action: 'waiting', chunk, reason: 'next run' });
@@ -142,7 +164,7 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
             actions.push({ account, symbol, action: 'waiting', chunk, reason: 'interval' });
             continue;
           }
-          const snap = await readMarketSnapshot(client as PublicClient, d, o.market);
+          const snap = await snapshot(o.market);
           const position = await readPosition(client as PublicClient, d, snap, account);
           // A delisted market or a position that's gone: the fill ends the order and refunds the deposit.
           if (snap.openCheck === 'unlisted' || (position.collateral === 0n && position.borrowShares === 0n)) {
@@ -166,6 +188,10 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
           }
           const { loanIn, borrow } = nextChunk(o);
           const amountIn = loanIn + borrow;
+          if (!canBack(position, snap, o, borrow, amountIn)) {
+            actions.push({ account, symbol, action: 'waiting', chunk, reason: 'over the LTV ceiling' });
+            continue;
+          }
           const quoted = await quoter.quote(o.market.pool, o.market.loan.address, amountIn);
           const fair = oracleAmountOut(amountIn, snap.oraclePrice, 'buyCollateral');
           const floor = (fair * BigInt(10_000 - o.maxOracleDeviationBps)) / 10_000n;
@@ -193,11 +219,13 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
           const txHash = await send(tx.to, tx.data);
           actions.push({ account, symbol, action: 'filled', chunk, txHash });
         } catch (err) {
+          backoff[key] = now + BACKOFF_S;
           actions.push({ account, symbol, action: 'failed', chunk, reason: shortError(err) });
         }
       }
     }
   }
+  if (JSON.stringify(backoff) !== backoffBefore) await store.put(BACKOFF_KEY, backoff, 2 * BACKOFF_S);
   const next = nextStart(first, stoppedAt, pages);
   if (next !== (saved ?? 0)) await store.put(START_KEY, next);
   if (stoppedAt !== null) console.log(`[chunks] budget spent on page ${stoppedAt + 1}/${pages}`);
@@ -205,6 +233,34 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
     `[chunks] ${actions.map((a) => `${a.symbol} ${a.chunk ?? ''} ${a.action}${a.reason ? ` (${a.reason})` : ''}${a.txHash ? ` ${a.txHash}` : ''}`).join(' | ')}`,
   );
   return actions;
+}
+
+/** Orders skipped until a unix time, keyed `account:marketId`. */
+export type Backoff = Record<string, number>;
+
+export const backoffKey = (account: Address, id: Hex) => `${account.toLowerCase()}:${id.toLowerCase()}`;
+
+/** Drops the entries whose wait is over. */
+export function pruneBackoff(b: Backoff, now: number): Backoff {
+  return Object.fromEntries(Object.entries(b).filter(([, until]) => until > now));
+}
+
+/**
+ * Whether the position could back the next chunk at the oracle price, under the order's LTV ceiling or, without one,
+ * the market's LLTV. Optimistic (a real fill gets less than the oracle amount), so it only rules out orders that can't
+ * fill: those wait without a quote.
+ */
+export function canBack(
+  position: { collateral: bigint; debt: bigint },
+  snap: Pick<MarketSnapshot, 'oraclePrice' | 'market'>,
+  o: Pick<ChunkOrder, 'maxLtv'>,
+  borrow: bigint,
+  amountIn: bigint,
+): boolean {
+  const lltv = snap.market.params.lltv;
+  const ceiling = o.maxLtv > 0n && o.maxLtv < lltv ? o.maxLtv : lltv;
+  const value = ((position.collateral + oracleAmountOut(amountIn, snap.oraclePrice, 'buyCollateral')) * snap.oraclePrice) / ORACLE_PRICE_SCALE;
+  return (position.debt + borrow) * WAD <= value * ceiling;
 }
 
 /** Raw `liveOrders()` output as ChunkOrders, for markets this deployment lists (others are never filled). */
