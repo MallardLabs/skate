@@ -107,6 +107,41 @@ export const feedAbi = parseAbi([
   "event AnswerUpdated(int256 indexed current, uint256 indexed roundId, uint256 updatedAt)",
 ]);
 
+/**
+ * Morpho Vault V2 (morpho-org/vault-v2), read only. An ERC-4626 vault whose adapters supply its asset to Morpho
+ * markets; caps are kept per id (see vaultCapIds). Fees are WAD: performance on interest, management per second.
+ */
+export const vaultV2Abi = parseAbi([
+  "function name() view returns (string)",
+  "function symbol() view returns (string)",
+  "function decimals() view returns (uint8)",
+  "function asset() view returns (address)",
+  "function owner() view returns (address)",
+  "function totalAssets() view returns (uint256)",
+  "function totalSupply() view returns (uint256)",
+  "function balanceOf(address) view returns (uint256)",
+  "function convertToAssets(uint256 shares) view returns (uint256)",
+  "function adaptersLength() view returns (uint256)",
+  "function adapters(uint256 index) view returns (address)",
+  "function allocation(bytes32 id) view returns (uint256)",
+  "function absoluteCap(bytes32 id) view returns (uint256)",
+  "function relativeCap(bytes32 id) view returns (uint256)",
+  "function performanceFee() view returns (uint96)",
+  "function managementFee() view returns (uint96)",
+]);
+
+/** Vault V2's MorphoMarketV1AdapterV2: supplies the vault's asset to Morpho Blue markets, read only. */
+export const morphoMarketV1AdapterV2Abi = parseAbi([
+  "function morpho() view returns (address)",
+  "function parentVault() view returns (address)",
+  "function adapterId() view returns (bytes32)",
+  "function marketIdsLength() view returns (uint256)",
+  "function marketIds(uint256 index) view returns (bytes32)",
+  "function supplyShares(bytes32 marketId) view returns (uint256)",
+  "function expectedSupplyAssets(bytes32 marketId) view returns (uint256)",
+  "function realAssets() view returns (uint256)",
+]);
+
 /** Morpho Blue custom revert strings, mapped to friendly messages. */
 export const morphoErrors: Record<string, string> = {
   "insufficient collateral": "Position would exceed the market's liquidation LTV.",

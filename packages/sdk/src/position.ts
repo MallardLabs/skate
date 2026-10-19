@@ -1,5 +1,12 @@
 import { collateralValue, mulDivDown, toHuman, WAD } from "./math";
-import type { SkateMarket } from "./deployments";
+import type { MarketParams } from "./deployments";
+
+/** What position math needs of a market: its LLTV and token decimals (a SkateMarket, or a mainnet view market). */
+export interface PricedMarket {
+  params: Pick<MarketParams, "lltv">;
+  loan: { decimals: number };
+  collateral: { decimals: number };
+}
 
 export interface PositionAmounts {
   /** Collateral units. */
@@ -28,7 +35,7 @@ export interface PositionMetrics {
 /**
  * @param oraclePrice Morpho oracle price: USDG raw units per collateral raw unit, scaled 1e36.
  */
-export function positionMetrics(market: SkateMarket, p: PositionAmounts, oraclePrice: bigint): PositionMetrics {
+export function positionMetrics(market: PricedMarket, p: PositionAmounts, oraclePrice: bigint): PositionMetrics {
   const value = collateralValue(p.collateral, oraclePrice);
   const equity = value - p.debt;
   const lltv = Number(market.params.lltv) / 1e18;
@@ -50,14 +57,14 @@ export function positionMetrics(market: SkateMarket, p: PositionAmounts, oracleP
 }
 
 /** Morpho oracle price -> USD per whole collateral token (assuming USDG = $1). */
-export function oraclePriceToUsd(market: SkateMarket, oraclePrice: bigint): number {
+export function oraclePriceToUsd(market: PricedMarket, oraclePrice: bigint): number {
   // price = usd * 1e36 * 10^loanDec / 10^collDec
   const scale = 36 + market.loan.decimals - market.collateral.decimals;
   return Number(oraclePrice) / 10 ** scale;
 }
 
 /** Inverse of oraclePriceToUsd, for previews and tests. */
-export function usdToOraclePrice(market: SkateMarket, usd: number): bigint {
+export function usdToOraclePrice(market: PricedMarket, usd: number): bigint {
   const scale = 36 + market.loan.decimals - market.collateral.decimals;
   // Split to keep precision: usd in 1e8 fixed point.
   return (BigInt(Math.round(usd * 1e8)) * 10n ** BigInt(scale)) / 10n ** 8n;

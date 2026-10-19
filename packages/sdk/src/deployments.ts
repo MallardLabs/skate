@@ -13,6 +13,18 @@ export const robinhoodTestnet = defineChain({
   testnet: true,
 });
 
+/** Robinhood Chain mainnet. No skate9 contracts here yet: the app only reads it (see mainnet.ts). */
+export const robinhoodMainnet = defineChain({
+  id: 4663,
+  name: "Robinhood Chain",
+  nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+  rpcUrls: { default: { http: ["https://rpc.mainnet.chain.robinhood.com"] } },
+  blockExplorers: {
+    default: { name: "Blockscout", url: "https://robinhoodchain.blockscout.com" },
+  },
+  contracts: { multicall3: { address: "0xcA11bde05977b3631167028862bE2a173976CA11" } },
+});
+
 export const localAnvil = defineChain({
   id: 31337,
   name: "Anvil",
