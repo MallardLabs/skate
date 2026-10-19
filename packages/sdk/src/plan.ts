@@ -287,6 +287,7 @@ export async function planIncrease(
       minCollateralOut,
       minPriceX36,
       deadline: guard.deadline,
+      routeIn: swapIn,
     },
     preview: {
       collateral,
@@ -368,6 +369,7 @@ export async function planDecrease(
       minPriceX36,
       deadline: guard.deadline,
       withdrawRest: false,
+      routeIn: collateralToSell,
     },
     preview: {
       collateral,
@@ -429,6 +431,7 @@ export async function planClose(
         minPriceX36,
         deadline: guard.deadline,
         withdrawRest: false,
+        routeIn: position.collateral,
       },
       preview: {
         collateral: 0n,
@@ -484,6 +487,7 @@ export async function planClose(
       minPriceX36,
       deadline: guard.deadline,
       withdrawRest: true,
+      routeIn: collateralToSell,
     },
     preview: {
       collateral: 0n,

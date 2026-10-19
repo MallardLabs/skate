@@ -5,14 +5,14 @@
 import { decodeFunctionData, getAddress, maxUint256, type Hex, type PublicClient } from "viem";
 import { describe, expect, it } from "vitest";
 import { accountAbi, vaultAbi, vaultRouterAbi } from "../src/abis";
-import { accountOpenTx, accountReduceTx, marketLeg, vaultLeg, type AccountHolder } from "../src/account";
+import { accountOpenTx, accountReduceTx, marketLeg, routeTolerance, vaultLeg, type AccountHolder } from "../src/account";
 import { planChunks } from "../src/chunks";
 import { poolKeyFor, type SkateDeployment, type SkateMarket } from "../src/deployments";
 import { toAssetsUp } from "../src/math";
 import { planClose, planIncrease } from "../src/plan";
 import { usdToOraclePrice } from "../src/position";
 import type { MarketSnapshot, UserPosition } from "../src/reads";
-import { assertSkatePool, isVaultPool, marketQuoter, vaultQuoter, type Quoter } from "../src/swap";
+import { assertSkatePool, isVaultPool, marketQuoter, VaultLiquidityError, vaultQuoter, type Quoter } from "../src/swap";
 
 const USDG = getAddress("0x5000000000000000000000000000000000000005");
 const SPUSDG = getAddress("0x0648D9f42D8DCA4EB3B1f9404Dda30B3Cd0Dfd71");
@@ -105,25 +105,34 @@ const empty: UserPosition = { collateral: 0n, borrowShares: 0n, debt: 0n };
 describe("vault legs", () => {
   const router = (data: Hex) => decodeFunctionData({ abi: vaultRouterAbi, data });
 
-  it("buys shares with a router deposit and sells them with a redeem, paid to the account", () => {
-    const buy = vaultLeg(deployment, spUSDG, USDG, ACCOUNT, 990n);
+  it("buys shares with a router deposit and sells them with a redeem of exact amounts, paid to the account", () => {
+    const buy = vaultLeg(deployment, spUSDG, USDG, ACCOUNT, 1_000n, 990n);
     expect(buy).toMatchObject({ target: VAULT_ROUTER, spender: ZERO, prefund: true });
-    expect(router(buy.data)).toEqual({ functionName: "deposit", args: [SPUSDG, ACCOUNT, 990n] });
-    const sell = vaultLeg(deployment, spUSDG, SPUSDG, ACCOUNT, 1_010n);
-    expect(router(sell.data)).toEqual({ functionName: "redeem", args: [SPUSDG, ACCOUNT, 1_010n] });
+    expect(router(buy.data)).toEqual({ functionName: "deposit", args: [SPUSDG, ACCOUNT, 1_000n, 990n] });
+    const sell = vaultLeg(deployment, spUSDG, SPUSDG, ACCOUNT, 1_000n, 1_010n);
+    expect(router(sell.data)).toEqual({ functionName: "redeem", args: [SPUSDG, ACCOUNT, 1_000n, 1_010n] });
   });
 
-  it("refuses a market that isn't a vault, a deployment without a router, no minimum, and a foreign token", () => {
-    expect(() => vaultLeg(deployment, nvda, USDG, ACCOUNT, 1n)).toThrow(/isn't a vault market/);
-    expect(() => vaultLeg({ ...deployment, vaultRouter: null }, spUSDG, USDG, ACCOUNT, 1n)).toThrow(/no vault router/);
-    expect(() => vaultLeg(deployment, spUSDG, USDG, ACCOUNT, 0n)).toThrow(/no minimum/);
-    expect(() => vaultLeg(deployment, spUSDG, NVDA, ACCOUNT, 1n)).toThrow(/is not in spUSDG/);
+  it("refuses a market that isn't a vault, a deployment without a router, no amount or minimum, and a foreign token", () => {
+    expect(() => vaultLeg(deployment, nvda, USDG, ACCOUNT, 1n, 1n)).toThrow(/isn't a vault market/);
+    expect(() => vaultLeg({ ...deployment, vaultRouter: null }, spUSDG, USDG, ACCOUNT, 1n, 1n)).toThrow(/no vault router/);
+    expect(() => vaultLeg(deployment, spUSDG, USDG, ACCOUNT, 0n, 1n)).toThrow(/no amount/);
+    expect(() => vaultLeg(deployment, spUSDG, USDG, ACCOUNT, 1n, 0n)).toThrow(/no minimum/);
+    expect(() => vaultLeg(deployment, spUSDG, NVDA, ACCOUNT, 1n, 1n)).toThrow(/is not in spUSDG/);
   });
 
-  it("marketLeg picks the vault for a vault market and UniversalRouter for a pool market", () => {
+  it("marketLeg picks the vault for a vault market (which needs the amount) and UniversalRouter for a pool market", () => {
     const b = { minAmountOut: 5n, minPriceX36: 1n, deadline: NOW + 600n };
-    expect(marketLeg(deployment, spUSDG, USDG, ACCOUNT, b).target).toBe(VAULT_ROUTER);
+    expect(marketLeg(deployment, spUSDG, USDG, ACCOUNT, b, 7n).target).toBe(VAULT_ROUTER);
+    expect(() => marketLeg(deployment, spUSDG, USDG, ACCOUNT, b)).toThrow(/needs the amount/);
     expect(marketLeg(deployment, nvda, USDG, ACCOUNT, b).target).toBe(UNIVERSAL_ROUTER);
+  });
+
+  it("asks the account for at least 1 bp of oracle tolerance on a vault market", () => {
+    expect(routeTolerance(spUSDG, 0, "buy")).toBe(1);
+    expect(routeTolerance(spUSDG, 0.2, "sell")).toBe(1);
+    expect(routeTolerance(spUSDG, 12, "buy")).toBe(12);
+    expect(routeTolerance(nvda, 0, "buy")).toBe(0);
   });
 
   it("a vault market has no pool to swap in", () => {
@@ -134,14 +143,18 @@ describe("vault legs", () => {
 });
 
 describe("vault quotes", () => {
-  /** A client whose readContract answers the vault's preview functions at RATE, recording what was asked. */
-  function fakeClient() {
-    const calls: { address: string; functionName: string; amount: bigint }[] = [];
+  /**
+   * A client whose readContract answers the vault's previews at RATE and USDG's balanceOf with `idle` USDG in the vault,
+   * recording what was asked.
+   */
+  function fakeClient(idle = 10n ** 18n) {
+    const calls: { address: string; functionName: string }[] = [];
     const client = {
       readContract: async ({ address, functionName, args }: { address: string; functionName: string; args: [bigint] }) => {
-        calls.push({ address, functionName, amount: args[0] });
+        calls.push({ address, functionName });
         const a = args[0];
-        return functionName === "previewDeposit" ? (a * 10n ** 6n) / RATE : functionName === "previewRedeem" ? (a * RATE) / 10n ** 6n : a;
+        if (functionName === "balanceOf") return idle;
+        return functionName === "previewDeposit" ? (a * 10n ** 6n) / RATE : functionName === "convertToAssets" ? (a * RATE) / 10n ** 6n : a;
       },
     } as unknown as PublicClient;
     return { client, calls };
@@ -156,12 +169,24 @@ describe("vault quotes", () => {
     await q.quoteIn(spUSDG.pool, SPUSDG, 9n);
     expect(calls.map((c) => [c.address, c.functionName])).toEqual([
       [SPUSDG, "previewDeposit"],
-      [SPUSDG, "previewRedeem"],
+      [SPUSDG, "convertToAssets"],
+      [USDG, "balanceOf"],
       [SPUSDG, "previewMint"],
+      [USDG, "balanceOf"],
       [SPUSDG, "previewWithdraw"],
     ]);
     expect(await q.quote(spUSDG.pool, USDG, 0n)).toBe(0n);
-    expect(calls).toHaveLength(4);
+    expect(calls).toHaveLength(6);
+  });
+
+  it("refuses a sale the vault can't pay from its idle USDG, with a typed error", async () => {
+    const { client } = fakeClient(1_000_000n);
+    const q = vaultQuoter(client, USDG);
+    await expect(q.quote(spUSDG.pool, SPUSDG, 1_000_000n)).rejects.toBeInstanceOf(VaultLiquidityError);
+    await expect(q.quoteIn(spUSDG.pool, SPUSDG, 1_000_001n)).rejects.toThrow(/short of USDG right now/);
+    // Buying is unaffected, and so is a sale within what's idle.
+    expect(await q.quote(spUSDG.pool, USDG, 1_011_447n)).toBe(1_000_000n);
+    expect(await q.quoteIn(spUSDG.pool, SPUSDG, 1_000_000n)).toBe(1_000_000n);
   });
 
   it("marketQuoter sends vault markets to the vault, pool markets to V4Quoter", async () => {
@@ -198,7 +223,10 @@ describe("planning a vault loop", () => {
     expect(p.swap.prefund).toBe(true);
     const leg = decodeFunctionData({ abi: vaultRouterAbi, data: p.swap.data });
     expect(leg.functionName).toBe("deposit");
-    expect(leg.args).toEqual([SPUSDG, ACCOUNT, p.minCollateralOut]);
+    // Exactly what the account prefunds: the 10,000-odd USDG put in, less skate9's 1 bp.
+    const amountIn = plan.args.borrowAssets + plan.args.equityLoan;
+    expect(plan.args.routeIn).toBe(amountIn - (amountIn * 1n) / 10_000n);
+    expect(leg.args).toEqual([SPUSDG, ACCOUNT, plan.args.routeIn, p.minCollateralOut]);
   });
 
   it("closes by redeeming through the router", async () => {
@@ -216,7 +244,8 @@ describe("planning a vault loop", () => {
     expect(p.swap.target).toBe(VAULT_ROUTER);
     const leg = decodeFunctionData({ abi: vaultRouterAbi, data: p.swap.data });
     expect(leg.functionName).toBe("redeem");
-    expect(leg.args).toEqual([SPUSDG, ACCOUNT, p.minLoanOut]);
+    // Selling everything: the router redeems exactly the whole position.
+    expect(leg.args).toEqual([SPUSDG, ACCOUNT, position.collateral, p.minLoanOut]);
   });
 
   it("offers no chunks: a vault fills any size at one rate", async () => {

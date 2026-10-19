@@ -170,7 +170,8 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
           const position = await readPosition(client as PublicClient, d, snap, account);
           // A delisted market or a position that's gone: the fill ends the order and refunds the deposit.
           if (snap.openCheck === 'unlisted' || (position.collateral === 0n && position.borrowShares === 0n)) {
-            const tx = fillChunkTx(account, o.market, 0n, marketLeg(d, o.market, o.market.loan.address, account, { minAmountOut: 1n, minPriceX36: 1n, deadline: block.timestamp + 300n }));
+            // Nothing is bought: the leg is a placeholder the account never calls.
+            const tx = fillChunkTx(account, o.market, 0n, marketLeg(d, o.market, o.market.loan.address, account, { minAmountOut: 1n, minPriceX36: 1n, deadline: block.timestamp + 300n }, 1n));
             const txHash = await send(tx.to, tx.data);
             actions.push({ account, symbol, action: 'expired', chunk, txHash, reason: 'order ended' });
             continue;
@@ -193,12 +194,20 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
             actions.push({ account, symbol, action: 'waiting', chunk, reason: plan.wait });
             continue;
           }
-          const { minOut } = plan;
-          const leg = marketLeg(d, o.market, o.market.loan.address, account, {
-            minAmountOut: minOut,
-            minPriceX36: oracleFloorX36(snap.oraclePrice, 'buyCollateral', o.maxOracleDeviationBps),
-            deadline: block.timestamp + 300n,
-          });
+          const { minOut, swapIn } = plan;
+          // swapIn is exactly what the account sends the route (the chunk less skate9's fee): the vault router needs it.
+          const leg = marketLeg(
+            d,
+            o.market,
+            o.market.loan.address,
+            account,
+            {
+              minAmountOut: minOut,
+              minPriceX36: oracleFloorX36(snap.oraclePrice, 'buyCollateral', o.maxOracleDeviationBps),
+              deadline: block.timestamp + 300n,
+            },
+            swapIn,
+          );
           const tx = fillChunkTx(account, o.market, minOut, leg);
           const txHash = await send(tx.to, tx.data);
           actions.push({ account, symbol, action: 'filled', chunk, txHash });
@@ -239,7 +248,7 @@ export async function planFill(
   o: ChunkOrder,
   snap: Pick<MarketSnapshot, 'oraclePrice' | 'market' | 'tradeFeeBps'>,
   position: { collateral: bigint; debt: bigint },
-): Promise<{ minOut: bigint } | { wait: string }> {
+): Promise<{ minOut: bigint; swapIn: bigint } | { wait: string }> {
   const { borrow } = nextChunk(o);
   const swapIn = nextChunkSwapIn(o, snap.tradeFeeBps);
   if (!canBack(position, snap, o, borrow, swapIn)) return { wait: 'over the LTV ceiling' };
@@ -254,7 +263,7 @@ export async function planFill(
     const value = ((position.collateral + quoted) * snap.oraclePrice) / ORACLE_PRICE_SCALE;
     if ((position.debt + borrow) * WAD > value * o.maxLtv) return { wait: 'over the LTV ceiling' };
   }
-  return { minOut: planned > floor ? planned : floor };
+  return { minOut: planned > floor ? planned : floor, swapIn };
 }
 
 /**

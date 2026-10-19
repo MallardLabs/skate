@@ -6,7 +6,7 @@ import {
   type Hex,
   type PublicClient,
 } from "viem";
-import { poolManagerAbi, universalRouterAbi, v4QuoterAbi, vaultAbi } from "./abis";
+import { poolManagerAbi, tokenAbi, universalRouterAbi, v4QuoterAbi, vaultAbi } from "./abis";
 import type { PoolKey, SkateDeployment, SkateMarket } from "./deployments";
 import { BPS, ORACLE_PRICE_SCALE } from "./math";
 
@@ -137,22 +137,50 @@ export interface Quoter {
 export const isVaultPool = (pool: PoolKey): boolean => pool.tickSpacing === 0;
 
 /**
+ * A sale the vault can't pay right now. Spark's vault pays out only the USDG it holds idle (the rest is deployed), and
+ * redeeming past that reverts "SparkVault/insufficient-liquidity". Closing by repaying from the wallet needs no sale.
+ */
+export class VaultLiquidityError extends Error {
+  constructor(
+    public readonly idle: bigint,
+    public readonly needed: bigint,
+  ) {
+    super("The vault is short of USDG right now. Close by repaying from your wallet.");
+    this.name = "VaultLiquidityError";
+  }
+}
+
+/**
  * Quotes for buying and selling a vault's shares at its own rate, as SkateVaultRouter deposits and redeems: the vault is
- * whichever of the pool's currencies isn't `loanToken`. Selling shares is previewRedeem (exact in) or previewWithdraw
- * (exact out), buying them previewDeposit or previewMint.
+ * whichever of the pool's currencies isn't `loanToken`. Buying shares is previewDeposit (exact in) or previewMint (exact
+ * out). Selling them is convertToAssets (what previewRedeem returns) or previewWithdraw, after checking the vault holds
+ * that much idle: a sale it can't pay throws VaultLiquidityError rather than a revert.
  */
 export function vaultQuoter(client: PublicClient, loanToken: Address): Quoter {
   const vaultOf = (pool: PoolKey) => (lower(pool.currency0) === lower(loanToken) ? pool.currency1 : pool.currency0);
-  const call = async (
-    functionName: "previewDeposit" | "previewMint" | "previewRedeem" | "previewWithdraw",
-    pool: PoolKey,
-    amount: bigint,
-  ) => (amount === 0n ? 0n : client.readContract({ address: vaultOf(pool), abi: vaultAbi, functionName, args: [amount] }));
+  const read = (address: Address, functionName: "previewDeposit" | "previewMint" | "previewWithdraw" | "convertToAssets", amount: bigint) =>
+    client.readContract({ address, abi: vaultAbi, functionName, args: [amount] });
+  const idle = (vault: Address) => client.readContract({ address: loanToken, abi: tokenAbi, functionName: "balanceOf", args: [vault] });
+  const paid = async (vault: Address, assets: bigint) => {
+    const held = await idle(vault);
+    if (held < assets) throw new VaultLiquidityError(held, assets);
+  };
   return {
-    quote: (pool, tokenIn, amountIn) =>
-      call(lower(tokenIn) === lower(vaultOf(pool)) ? "previewRedeem" : "previewDeposit", pool, amountIn),
-    quoteIn: (pool, tokenIn, amountOut) =>
-      call(lower(tokenIn) === lower(vaultOf(pool)) ? "previewWithdraw" : "previewMint", pool, amountOut),
+    quote: async (pool, tokenIn, amountIn) => {
+      if (amountIn === 0n) return 0n;
+      const vault = vaultOf(pool);
+      if (lower(tokenIn) !== lower(vault)) return read(vault, "previewDeposit", amountIn);
+      const assets = await read(vault, "convertToAssets", amountIn);
+      await paid(vault, assets);
+      return assets;
+    },
+    quoteIn: async (pool, tokenIn, amountOut) => {
+      if (amountOut === 0n) return 0n;
+      const vault = vaultOf(pool);
+      if (lower(tokenIn) !== lower(vault)) return read(vault, "previewMint", amountOut);
+      await paid(vault, amountOut);
+      return read(vault, "previewWithdraw", amountOut);
+    },
   };
 }
 

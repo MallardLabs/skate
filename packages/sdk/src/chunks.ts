@@ -1,6 +1,6 @@
 import { encodeFunctionData, type Address, type Hex, type PublicClient } from "viem";
 import { accountAbi, accountFactoryAbi } from "./abis";
-import { accountTolerance, marketLeg, type AccountContext, type SwapLeg, type TxRequest } from "./account";
+import { marketLeg, routeTolerance, type AccountContext, type SwapLeg, type TxRequest } from "./account";
 import type { OpenArgs } from "./bundles";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { BPS, collateralValue, leverageToBps, mulDivDown, ORACLE_PRICE_SCALE } from "./math";
@@ -219,6 +219,7 @@ export async function planChunks(p: {
       minCollateralOut: planned > oracleMin ? planned : oracleMin,
       minPriceX36: oracleFloorX36(snap.oraclePrice, "buyCollateral", firstMaxLossBps),
       deadline,
+      routeIn: firstIn,
     },
     firstMaxLossBps,
     rest: {
@@ -251,7 +252,7 @@ export function accountOpenChunkedTx(ctx: AccountContext, plan: ChunkPlan, leg?:
   const a = plan.first;
   const swap =
     leg ??
-    marketLeg(d, m, m.loan.address, account.address, { minAmountOut: a.minCollateralOut, minPriceX36: a.minPriceX36, deadline: a.deadline });
+    marketLeg(d, m, m.loan.address, account.address, { minAmountOut: a.minCollateralOut, minPriceX36: a.minPriceX36, deadline: a.deadline }, a.routeIn);
   const data = encodeFunctionData({
     abi: accountAbi,
     functionName: "openChunked",
@@ -262,7 +263,7 @@ export function accountOpenChunkedTx(ctx: AccountContext, plan: ChunkPlan, leg?:
         depositLoan: a.equityLoan,
         borrowAssets: a.borrowAssets,
         minCollateralOut: a.minCollateralOut,
-        maxOracleDeviationBps: accountTolerance(plan.firstMaxLossBps, "buy"),
+        maxOracleDeviationBps: routeTolerance(m, plan.firstMaxLossBps, "buy"),
         deadline: a.deadline,
         swap,
       },
@@ -270,7 +271,7 @@ export function accountOpenChunkedTx(ctx: AccountContext, plan: ChunkPlan, leg?:
         depositLoan: plan.rest.depositLoan,
         borrowAssets: plan.rest.borrowAssets,
         chunks: plan.rest.chunks,
-        maxOracleDeviationBps: accountTolerance(plan.rest.maxOracleDeviationBps, "buy"),
+        maxOracleDeviationBps: routeTolerance(m, plan.rest.maxOracleDeviationBps, "buy"),
         minInterval: plan.rest.minInterval,
         deadline: Number(plan.rest.deadline),
         maxLtv: plan.rest.maxLtv,

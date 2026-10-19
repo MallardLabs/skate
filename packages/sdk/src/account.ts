@@ -80,27 +80,49 @@ export function uniswapLeg(d: SkateDeployment, m: SkateMarket, tokenIn: Address,
 }
 
 /**
- * A vault market's own vault through SkateVaultRouter, paying `recipient` (the account): deposit the loan token for
- * shares, or redeem shares for the loan token, at the vault's rate. The router refuses less than `minOut`; the account
- * checks the oracle bounds on top, as for a pool. Vaults have no deadline of their own: the account's applies.
+ * A vault market's own vault through SkateVaultRouter, paying `recipient` (the account): deposit `amountIn` of the loan
+ * token for shares, or redeem `amountIn` shares for the loan token, at the vault's rate. `amountIn` must be exactly
+ * what the account sends the route (the plan's `routeIn`): the router spends that and returns any more. It refuses
+ * less than `minOut`; the account checks the oracle bounds on top, as for a pool. Vaults have no deadline of their
+ * own: the account's applies.
  */
-export function vaultLeg(d: SkateDeployment, m: SkateMarket, tokenIn: Address, recipient: Address, minOut: bigint): SwapLeg {
+export function vaultLeg(
+  d: SkateDeployment,
+  m: SkateMarket,
+  tokenIn: Address,
+  recipient: Address,
+  amountIn: bigint,
+  minOut: bigint,
+): SwapLeg {
   if (!m.vault) throw new Error(`${m.symbol} isn't a vault market`);
   if (!d.vaultRouter) throw new Error("This deployment has no vault router");
+  if (amountIn <= 0n) throw new Error("Swap has no amount");
   if (minOut <= 0n) throw new Error("Swap has no minimum");
   const selling = tokenIn.toLowerCase() === m.collateral.address.toLowerCase();
   if (!selling && tokenIn.toLowerCase() !== m.loan.address.toLowerCase()) throw new Error(`Token ${tokenIn} is not in ${m.symbol}`);
   const data = encodeFunctionData({
     abi: vaultRouterAbi,
     functionName: selling ? "redeem" : "deposit",
-    args: [m.collateral.address, recipient, minOut],
+    args: [m.collateral.address, recipient, amountIn, minOut],
   });
   return { target: d.vaultRouter, spender: ZERO_ADDRESS, prefund: true, data };
 }
 
-/** The route for any market: its vault (vaultLeg) or its Uniswap pool (uniswapLeg). */
-export function marketLeg(d: SkateDeployment, m: SkateMarket, tokenIn: Address, recipient: Address, b: SwapBounds): SwapLeg {
-  return m.vault ? vaultLeg(d, m, tokenIn, recipient, b.minAmountOut) : uniswapLeg(d, m, tokenIn, recipient, b);
+/**
+ * The route for any market: its vault (vaultLeg, which needs `amountIn`, the plan's `routeIn`) or its Uniswap pool
+ * (uniswapLeg).
+ */
+export function marketLeg(
+  d: SkateDeployment,
+  m: SkateMarket,
+  tokenIn: Address,
+  recipient: Address,
+  b: SwapBounds,
+  amountIn?: bigint,
+): SwapLeg {
+  if (!m.vault) return uniswapLeg(d, m, tokenIn, recipient, b);
+  if (amountIn === undefined) throw new Error(`${m.symbol} needs the amount the account sends its vault`);
+  return vaultLeg(d, m, tokenIn, recipient, amountIn, b.minAmountOut);
 }
 
 /** A placeholder for actions with nothing to swap (the account never calls it). */
@@ -137,6 +159,15 @@ export function accountTolerance(maxLossBps: number, side: "buy" | "sell"): numb
 }
 
 /**
+ * accountTolerance for `m`, at least 1 bp on a vault market: a vault fills at its own rate, which the oracle's rounding
+ * can put a hair under the oracle value, so a 0 tolerance would never fill.
+ */
+export function routeTolerance(m: SkateMarket, maxLossBps: number, side: "buy" | "sell"): number {
+  const t = accountTolerance(maxLossBps, side);
+  return m.vault && t < 1 ? 1 : t;
+}
+
+/**
  * Open or increase through the account. `a` and `maxLossBps` come from planIncrease (its args and preview); `leg`
  * defaults to the market's own route (marketLeg: its Uniswap pool, or its vault).
  */
@@ -151,7 +182,7 @@ export function accountOpenTx(ctx: AccountContext, a: OpenArgs, maxLossBps: numb
           minAmountOut: a.minCollateralOut,
           minPriceX36: a.minPriceX36,
           deadline: a.deadline,
-        }));
+        }, a.routeIn));
   const data = encodeFunctionData({
     abi: accountAbi,
     functionName: "open",
@@ -162,7 +193,7 @@ export function accountOpenTx(ctx: AccountContext, a: OpenArgs, maxLossBps: numb
         depositLoan: a.equityLoan,
         borrowAssets: a.borrowAssets,
         minCollateralOut: a.minCollateralOut,
-        maxOracleDeviationBps: accountTolerance(maxLossBps, "buy"),
+        maxOracleDeviationBps: routeTolerance(m, maxLossBps, "buy"),
         deadline: a.deadline,
         swap,
       },
@@ -184,7 +215,7 @@ export function accountReduceTx(ctx: AccountContext, a: DeleverageArgs, maxLossB
       minAmountOut: a.minLoanOut,
       minPriceX36: a.minPriceX36,
       deadline: a.deadline,
-    });
+    }, a.routeIn);
   const data = encodeFunctionData({
     abi: accountAbi,
     functionName: "reduce",
@@ -194,7 +225,7 @@ export function accountReduceTx(ctx: AccountContext, a: DeleverageArgs, maxLossB
         repayShares: closes ? maxUint256 : a.repayShares,
         collateralToSell: a.collateralToSell,
         minLoanOut: a.minLoanOut,
-        maxOracleDeviationBps: accountTolerance(maxLossBps, "sell"),
+        maxOracleDeviationBps: routeTolerance(m, maxLossBps, "sell"),
         withdrawRest: a.withdrawRest,
         deadline: a.deadline,
         swap,

@@ -94,7 +94,7 @@ export const rawDeployments: RawDeployment[] = [
     "accountImplementation": "0xECcCD668d307a27DBac537f76405f5B89a4A7C49",
     "previousAccountFactory": "0xEBae54421f6a9c9B5f5a3635D4c77DacDC2F0931",
     "previousAccountImplementation": "0xdEDB6B95B079Fd7d6309cD3224556292C8273726",
-    "vaultRouter": "0xc02E9b47d17dA2adECb1cF70d79dD0a96fb4b0B0",
+    "vaultRouter": "0x562311214B3CfF5537911Ed47eF34A301fa0745b",
     "markets": [
       {
         "symbol": "cbBTC",

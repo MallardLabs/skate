@@ -20,9 +20,12 @@ export const SPARK_VAULT_ABI = parseAbi([
   'function vsr() view returns (uint256)',
   'function maxVsr() view returns (uint256)',
   'function setVsr(uint256 newVsr)',
+  'function asset() view returns (address)',
   'function balanceOf(address owner) view returns (uint256)',
+  'function convertToAssets(uint256 shares) view returns (uint256)',
   'function redeem(uint256 shares, address receiver, address owner) returns (uint256 assets)',
 ]);
+const ERC20_ABI = parseAbi(['function balanceOf(address owner) view returns (uint256)']);
 
 export type VaultRateAction =
   | { symbol: string; action: 'updated'; vsr: string; txHash: Hex }
@@ -84,14 +87,23 @@ export async function runVaultRates(env: Env, opts: { deployment?: SkateDeployme
   return actions;
 }
 
+export type RedeemResult = { action: 'none' } | { action: 'short'; idle: bigint; needed: bigint } | { action: 'sent'; hash: Hex };
+
 /**
  * Redeem every share of `vault` that `owner` holds, for its asset to `owner`: what the trimmer does with a vault
- * market's collateral, so its USDG comes back for the next trim. Null when it holds none.
+ * market's collateral, so its USDG comes back for the next trim. Nothing to do when it holds none; 'short' (no
+ * transaction) when the vault doesn't hold that much USDG idle, as Spark's may not: the shares wait for a later run.
  */
-export async function redeemAllShares(client: PublicClient, wallet: WalletClient, vault: Address, owner: Address): Promise<Hex | null> {
+export async function redeemAllShares(client: PublicClient, wallet: WalletClient, vault: Address, owner: Address): Promise<RedeemResult> {
   const shares = await client.readContract({ address: vault, abi: SPARK_VAULT_ABI, functionName: 'balanceOf', args: [owner] });
-  if (shares === 0n) return null;
-  return wallet.writeContract({
+  if (shares === 0n) return { action: 'none' };
+  const [asset, needed] = await Promise.all([
+    client.readContract({ address: vault, abi: SPARK_VAULT_ABI, functionName: 'asset' }),
+    client.readContract({ address: vault, abi: SPARK_VAULT_ABI, functionName: 'convertToAssets', args: [shares] }),
+  ]);
+  const idle = await client.readContract({ address: asset, abi: ERC20_ABI, functionName: 'balanceOf', args: [vault] });
+  if (idle < needed) return { action: 'short', idle, needed };
+  const hash = await wallet.writeContract({
     address: vault,
     abi: SPARK_VAULT_ABI,
     functionName: 'redeem',
@@ -99,4 +111,5 @@ export async function redeemAllShares(client: PublicClient, wallet: WalletClient
     account: wallet.account!,
     chain: wallet.chain,
   });
+  return { action: 'sent', hash };
 }

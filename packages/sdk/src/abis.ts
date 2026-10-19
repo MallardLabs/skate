@@ -157,13 +157,17 @@ export const vaultAbi = parseAbi([
   "function vsr() view returns (uint256)",
 ]);
 
-/** SkateVaultRouter: deposits or redeems its whole balance for the receiver; accounts prefund it like UniversalRouter. */
+/**
+ * SkateVaultRouter: deposits or redeems exactly the amount it is given (and paid beforehand) for the receiver, sending
+ * any more it holds back to the caller; accounts prefund it like UniversalRouter.
+ */
 export const vaultRouterAbi = parseAbi([
-  "function deposit(address vault, address receiver, uint256 minShares) returns (uint256 shares)",
-  "function redeem(address vault, address receiver, uint256 minAssets) returns (uint256 assets)",
+  "function deposit(address vault, address receiver, uint256 assets, uint256 minShares) returns (uint256 shares)",
+  "function redeem(address vault, address receiver, uint256 shares, uint256 minAssets) returns (uint256 assets)",
   "error InvalidReceiver()",
   "error NoMinimum()",
   "error NothingToDo()",
+  "error NotPaid(uint256 held, uint256 needed)",
   "error TooLittleReceived(uint256 received, uint256 minimum)",
   "error LeftoverBalance(address token, uint256 amount)",
 ]);
