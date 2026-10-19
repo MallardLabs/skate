@@ -10,7 +10,9 @@ import {IOracle} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IOracle.so
 import {MarketParamsLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/MarketParamsLib.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
-import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
+import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 
 import {
@@ -38,7 +40,7 @@ interface IFeedLike {
 /// compute it without a lookup) and holds the settings every account reads: listed markets, skate9's fee per market,
 /// each market's price guard, the fee recipient and the router allowlist.
 ///
-/// The owner (a timelock on mainnet) can list markets, set fees up to MAX_FEE_BPS, set price guards, change the fee
+/// The owner (a timelock on mainnet) can list markets, set trade fees up to MAX_FEE_BPS, set price guards, change the fee
 /// recipient and edit the router allowlist. It can't move funds, upgrade accounts, or stop an owner from repaying and
 /// withdrawing. The one setting that can reach a position is the successor factory: its accounts may take positions
 /// over once an account's owner allows it, so a new successor only counts SUCCESSOR_DELAY after it is named.
@@ -46,8 +48,8 @@ contract SkateAccountFactory is ISkateAccountFactory {
     using MarketParamsLib for MarketParams;
     using EnumerableSet for EnumerableSet.AddressSet;
 
-    /// @notice skate9's share of a position's interest can never exceed 25%.
-    uint16 public constant MAX_FEE_BPS = 2_500;
+    /// @notice skate9's fee on a trade can never exceed 1%.
+    uint16 public constant MAX_FEE_BPS = 100;
     /// @notice Bounds on a feed's max age: under an hour would stop opens between routine updates, and past 5 days a
     /// dead feed would go unnoticed (stock feeds need 100 hours to cover a long weekend).
     uint32 public constant MIN_PRICE_AGE = 1 hours;
@@ -63,17 +65,11 @@ contract SkateAccountFactory is ISkateAccountFactory {
     uint256 public constant MAX_CHUNKS = 120;
     uint256 public constant MIN_CHUNK_INTERVAL = 30;
     uint256 public constant MAX_ORDER_LIFETIME = 7 days;
-    /// @notice Accounts only borrow their fee while the debt stays under this share of the max borrow, so collecting it
-    /// never pushes a position into liquidation (or, see trimmerFor, into a trim).
-    uint256 public constant FEE_BORROW_HEADROOM_BPS = 9_500;
     /// @notice Bounds on a PreLiquidation contract accounts will authorize: trims start at most 10 LTV points before
     /// liquidation, repay at most half the debt per step, and pay the trimmer at most 3%.
     uint256 public constant MAX_TRIM_EARLY = 0.1e18;
     uint256 public constant MAX_TRIM_CLOSE = 0.5e18;
     uint256 public constant MAX_TRIM_INCENTIVE = 1.03e18;
-    /// @notice How far past the fee's headroom a trim line must start: a fee borrow rounds Morpho's debt up by up to an
-    /// atom, which must not land the position over the trim line.
-    uint256 public constant TRIM_HEADROOM_MARGIN_BPS = 10;
 
     uint256 internal constant BPS = 10_000;
     uint256 internal constant ORACLE_PRICE_SCALE = 1e36;
@@ -97,6 +93,8 @@ contract SkateAccountFactory is ISkateAccountFactory {
 
     struct MarketConfig {
         bool listed;
+        /// skate9's fee on each trade, in bps: of the loan token a buy puts in, of what a sale returns, and of the
+        /// collateral withdrawn.
         uint16 feeBps;
     }
 
@@ -231,26 +229,33 @@ contract SkateAccountFactory is ISkateAccountFactory {
     }
 
     /// @notice Whether a position may grow on `mp` by buying with `amountIn` loan token right now (checkOpen, and the
-    /// market's pool no more than its max premium under the oracle), and the least collateral the buy must return
-    /// (swapBounds). Returns the market's max premium for the swap check.
+    /// market's pool no more than its max premium under the oracle), skate9's `fee` on it, and the least collateral
+    /// the rest must buy (swapBounds on `amountIn - fee`). Returns the market's max premium for the swap check.
     /// @dev The pool check is what makes the premium hold for routes that send part of their output elsewhere: the
-    /// account only sees what reaches it, but the pool price shows what the market pays.
+    /// account only sees what reaches it, but the pool price shows what the market pays. Only a pool that isn't
+    /// initialized counts as no pool; one whose price rounds to zero is far under the oracle.
     function checkBuy(MarketParams calldata mp, uint256 amountIn, uint256 tolerance, uint256 minOut)
         external
         view
-        returns (uint16 maxPremiumBps, uint256 minimum)
+        returns (uint16 maxPremiumBps, uint256 minimum, uint256 fee)
     {
         maxPremiumBps = checkOpen(mp);
-        (, minimum) = swapBounds(mp, amountIn, false, tolerance, minOut);
-        bytes32 poolId = _guards[mp.id()].poolId;
+        Id id = mp.id();
+        fee = amountIn * marketConfig[id].feeBps / BPS;
+        (, minimum) = swapBounds(mp, amountIn - fee, false, tolerance, minOut);
+        bytes32 poolId = _guards[id].poolId;
         if (maxPremiumBps > 0 && poolId != bytes32(0) && address(POOL_MANAGER) != address(0)) {
-            uint256 pool = poolPrice(mp, poolId);
-            if (pool > 0 && pool * (BPS + maxPremiumBps) < IOracle(mp.oracle).price() * BPS) revert PoolBelowOracle();
+            (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(POOL_MANAGER, PoolId.wrap(poolId));
+            if (
+                sqrtPriceX96 != 0
+                    && poolPrice(mp, poolId)
+                        < Math.mulDiv(IOracle(mp.oracle).price(), BPS, BPS + maxPremiumBps, Math.Rounding.Ceil)
+            ) revert PoolBelowOracle();
         }
     }
 
     /// @notice The pool's current price in the oracle's terms (loan token raw units per collateral raw unit, scaled
-    /// 1e36); zero for a pool that isn't initialized.
+    /// 1e36); zero for a pool that isn't initialized (or whose price rounds to zero).
     function poolPrice(MarketParams calldata mp, bytes32 poolId) public view returns (uint256) {
         (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(POOL_MANAGER, PoolId.wrap(poolId));
         if (sqrtPriceX96 == 0) return 0;
@@ -315,15 +320,16 @@ contract SkateAccountFactory is ISkateAccountFactory {
         if (minOut > minimum) minimum = minOut;
     }
 
-    /// @notice Reverts unless a chunk order is on a listed market and bounded: fewer than MAX_CHUNKS later chunks, each
-    /// non-zero and at least
-    /// the market's minimum (so dust orders can't make the keeper pay for fills), fills at least MIN_CHUNK_INTERVAL
-    /// apart, a deadline within MAX_ORDER_LIFETIME, a buy tolerance, and an LTV ceiling under liquidation.
-    function checkOrder(MarketParams calldata mp, ChunkParams calldata rest) external view {
+    /// @notice Reverts unless a chunk order is on a listed market and bounded: a first chunk (`firstIn`, loan token put
+    /// in) and fewer than MAX_CHUNKS later chunks, each non-zero and at least the market's minimum (so dust orders
+    /// can't make the keeper pay for fills), fills at least MIN_CHUNK_INTERVAL apart, a deadline within
+    /// MAX_ORDER_LIFETIME, a buy tolerance, and an LTV ceiling under liquidation.
+    function checkOrder(MarketParams calldata mp, uint256 firstIn, ChunkParams calldata rest) external view {
         uint256 n = rest.chunks;
         Id id = mp.id();
         if (
-            !marketConfig[id].listed || n == 0 || n >= MAX_CHUNKS || rest.minInterval < MIN_CHUNK_INTERVAL
+            !marketConfig[id].listed || n == 0 || n >= MAX_CHUNKS || firstIn < _guards[id].minChunk
+                || rest.minInterval < MIN_CHUNK_INTERVAL
                 || rest.deadline <= block.timestamp || rest.deadline > block.timestamp + MAX_ORDER_LIFETIME
                 || rest.maxOracleDeviationBps > MAX_BUY_TOLERANCE_BPS || rest.depositLoan > type(uint128).max
                 || rest.borrowAssets > type(uint128).max || (rest.depositLoan < n && rest.borrowAssets < n)
@@ -334,9 +340,8 @@ contract SkateAccountFactory is ISkateAccountFactory {
 
     /// @notice The PreLiquidation contract accounts on `mp` should let trim: the listed one, if Morpho's
     /// PreLiquidation factory made it for this market and oracle and it trims gently (starting at most MAX_TRIM_EARLY
-    /// before liquidation and clear of the fee's headroom by TRIM_HEADROOM_MARGIN_BPS, repaying at most MAX_TRIM_CLOSE
-    /// of the debt per step, paying at most MAX_TRIM_INCENTIVE). Zero otherwise, so a compromised admin can't list a
-    /// harmful one.
+    /// before liquidation, repaying at most MAX_TRIM_CLOSE of the debt per step, paying at most MAX_TRIM_INCENTIVE).
+    /// Zero otherwise, so a compromised admin can't list a harmful one.
     function trimmerFor(MarketParams calldata mp) external view returns (address) {
         Id id = mp.id();
         address pl = preLiquidationOf[id];
@@ -346,9 +351,7 @@ contract SkateAccountFactory is ISkateAccountFactory {
                 || Id.unwrap(IPreLiquidationLike(pl).ID()) != Id.unwrap(id)
         ) return address(0);
         PreLiquidationParams memory p = IPreLiquidationLike(pl).preLiquidationParams();
-        bool gentle = p.preLltv + MAX_TRIM_EARLY >= mp.lltv
-            && p.preLltv * BPS >= mp.lltv * (FEE_BORROW_HEADROOM_BPS + TRIM_HEADROOM_MARGIN_BPS)
-            && p.preLCF2 <= MAX_TRIM_CLOSE && p.preLIF2 <= MAX_TRIM_INCENTIVE && p.preLiquidationOracle == mp.oracle;
+        bool gentle = p.preLltv + MAX_TRIM_EARLY >= mp.lltv && p.preLCF2 <= MAX_TRIM_CLOSE && p.preLIF2 <= MAX_TRIM_INCENTIVE && p.preLiquidationOracle == mp.oracle;
         return gentle ? pl : address(0);
     }
 
@@ -368,28 +371,11 @@ contract SkateAccountFactory is ISkateAccountFactory {
         } catch {}
     }
 
-    /// @notice Assets per borrow share on market `id`, scaled 1e36: what one share of debt is worth now (Morpho's
-    /// virtual shares and assets included). Only ever rises with interest; accounts charge their fee against it.
-    function borrowSharePrice(Id id) external view returns (uint256) {
-        Market memory m = MORPHO.market(id);
-        return (uint256(m.totalBorrowAssets) + VIRTUAL_ASSETS) * ORACLE_PRICE_SCALE
-            / (uint256(m.totalBorrowShares) + VIRTUAL_SHARES);
-    }
-
     /// @notice Whether `next` is `owner_`'s account on the next skate9 version, named at least SUCCESSOR_DELAY ago.
     function isSuccessorAccount(address next, address owner_) external view returns (bool) {
         address f = successorFactory;
         return f != address(0) && block.timestamp >= successorFrom && SkateAccountFactory(f).isAccount(next)
             && SkateAccount(next).owner() == owner_;
-    }
-
-    /// @notice For an account moving a position in from `source`, `owner_`'s account on an older skate9 version: bring
-    /// the source's fee up to date while it still holds the position, and return what it owes there, which the new
-    /// account takes on. Reverts if `source` isn't such an account.
-    function predecessorFee(MarketParams calldata mp, address source, address owner_) external returns (uint256) {
-        if (!isPredecessorAccount(source, owner_)) revert NotOwner();
-        try SkateAccount(source).checkpoint(mp) {} catch {}
-        return SkateAccount(source).pendingFee(mp.id());
     }
 
     /// @notice Whether `source` is `owner_`'s account on an older skate9 version.
@@ -446,9 +432,8 @@ contract SkateAccountFactory is ISkateAccountFactory {
 
     /* ADMIN */
 
-    /// @notice List or delist a market and set skate9's share of its interest. Delisting stops new opens and chunk
-    /// fills; existing positions can still be reduced, repaid and withdrawn. A fee change applies from each account's
-    /// next action on: interest before it is charged at the old rate.
+    /// @notice List or delist a market and set skate9's fee on each trade there. Delisting stops new opens and chunk
+    /// fills; existing positions can still be reduced, repaid and withdrawn. A fee change applies from the next trade.
     function setMarket(MarketParams calldata mp, bool listed, uint16 fee) external onlyOwner {
         if (fee > MAX_FEE_BPS) revert FeeTooHigh();
         Id id = mp.id();
@@ -458,9 +443,19 @@ contract SkateAccountFactory is ISkateAccountFactory {
 
     /// @notice Set a market's price guard. Every feed its oracle uses needs a max age within [MIN_PRICE_AGE,
     /// MAX_PRICE_AGE], and unused feeds none; or all zero to switch the age check off (oracles that aren't
-    /// MorphoChainlinkOracleV2).
-    function setGuard(MarketParams calldata mp, Guard calldata g) external onlyOwner {
+    /// MorphoChainlinkOracleV2). A pool (`g.poolId`) must be `key`'s, a pool of the market's two tokens; with no pool,
+    /// `key` is ignored.
+    function setGuard(MarketParams calldata mp, Guard calldata g, PoolKey calldata key) external onlyOwner {
         if (g.maxPremiumBps > MAX_PREMIUM_BPS) revert BadGuard();
+        if (g.poolId != bytes32(0)) {
+            (address c0, address c1) = mp.collateralToken < mp.loanToken
+                ? (mp.collateralToken, mp.loanToken)
+                : (mp.loanToken, mp.collateralToken);
+            if (
+                PoolId.unwrap(PoolIdLibrary.toId(key)) != g.poolId || Currency.unwrap(key.currency0) != c0
+                    || Currency.unwrap(key.currency1) != c1
+            ) revert BadGuard();
+        }
         bool any = (g.maxAge[0] | g.maxAge[1] | g.maxAge[2] | g.maxAge[3]) != 0;
         if (any) {
             for (uint256 i; i < 4; ++i) {

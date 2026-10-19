@@ -89,6 +89,9 @@ abstract contract SkateAccountV5Base is SkateAccountBase {
         "Authorization(address authorizer,address authorized,bool isAuthorized,uint256 nonce,uint256 deadline)"
     );
 
+    /// @dev A first chunk well over any market's minimum, for checkOrder calls about the later chunks.
+    uint256 internal constant FIRST_IN = 1_000e6;
+
     function _id() internal view returns (Id) {
         return market(NVDA).id;
     }
@@ -231,14 +234,6 @@ abstract contract SkateAccountV5Base is SkateAccountBase {
         seedUtilization(d, d.markets[NVDA], address(this), 9_000);
     }
 
-    /// @dev The fee the account's next action on NVDA will accrue on its current shares.
-    function _feeDue() internal returns (uint256) {
-        d.morpho.accrueInterest(mp());
-        uint256 price = factory.borrowSharePrice(_id());
-        return uint256(pos(NVDA, acct).borrowShares) * (price - account().feeCheckpoint(_id())) / 1e36
-            * account().feeRate(_id()) / 10_000;
-    }
-
     function _empty() internal pure returns (SignedAuthorization memory e) {}
 
     function _signed(uint256 pk, address authorizer, address authorized, bool on, uint256 nonce)
@@ -363,8 +358,9 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         SpyRoute spy = _spy();
         SkateAccount.OpenParams memory p = openArgs(10e18, 30_000, urSwap(address(d.usdg)));
         p.minCollateralOut = 1;
-        p.swap = _spySwap(spy, p.borrowAssets);
-        (, uint256 floor) = factory.swapBounds(mp(), p.borrowAssets, false, DEV_BPS, 1);
+        // The swap gets the borrow less skate9's fee, and the floor is on that.
+        p.swap = _spySwap(spy, afterFee(p.borrowAssets));
+        (, uint256 floor) = factory.swapBounds(mp(), afterFee(p.borrowAssets), false, DEV_BPS, 1);
         vm.prank(user);
         factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
         // While the route ran, Morpho already held the deposit plus the oracle floor of the borrow, not 1 wei.
@@ -379,13 +375,14 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         d.marketMaker.alignAll();
         vm.warp(vm.getBlockTimestamp() + 61);
         (uint256 loanIn, uint256 borrow) = _next();
-        (, uint256 floor) = factory.swapBounds(mp(), loanIn + borrow, false, 100, 1);
+        uint256 amountIn = afterFee(loanIn + borrow);
+        (, uint256 floor) = factory.swapBounds(mp(), amountIn, false, 100, 1);
         uint256 before = pos(NVDA, acct).collateral;
         vm.prank(keeper);
-        uint256 bought = account().fillChunk(_id(), 1, _spySwap(spy, loanIn + borrow));
-        // The order's 1% floor, whatever minimum the keeper passed.
+        uint256 bought = account().fillChunk(_id(), 1, _spySwap(spy, amountIn));
+        // The order's 1% floor on what's swapped, whatever minimum the keeper passed.
         assertEq(spy.seen() - before, floor);
-        assertApproxEqRel(value(NVDA, floor), (loanIn + borrow) * 99 / 100, 0.0001e18);
+        assertApproxEqRel(value(NVDA, floor), amountIn * 99 / 100, 0.0001e18);
         assertGe(bought, floor);
     }
 
@@ -494,7 +491,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         rest.maxLtv = uint64(mp().lltv);
         _badOrder(rest);
         rest.maxLtv = uint64(mp().lltv) - 1;
-        factory.checkOrder(mp(), rest);
+        factory.checkOrder(mp(), FIRST_IN, rest);
     }
 
     /* LEND-3 / GEN-2 / AMM-3: delisting ends orders instead of filling them */
@@ -539,7 +536,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         r.borrowAssets = 2;
         _badOrder(r);
         r.borrowAssets = 3;
-        factory.checkOrder(mp(), r);
+        factory.checkOrder(mp(), FIRST_IN, r);
     }
 
     function test_MATH3_deadlineWithinSevenDays() public {
@@ -551,7 +548,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         r.deadline = uint40(vm.getBlockTimestamp());
         _badOrder(r);
         r.deadline = uint40(vm.getBlockTimestamp() + 7 days);
-        factory.checkOrder(mp(), r);
+        factory.checkOrder(mp(), FIRST_IN, r);
     }
 
     function test_MATH4_uint128OverflowRefused() public {
@@ -563,7 +560,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         _badOrder(r);
         r = _rest();
         r.borrowAssets = type(uint128).max;
-        factory.checkOrder(mp(), r);
+        factory.checkOrder(mp(), FIRST_IN, r);
     }
 
     function test_GEN3_chunkCountAndInterval() public {
@@ -573,18 +570,18 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         r.chunks = 0;
         _badOrder(r);
         r.chunks = 119;
-        factory.checkOrder(mp(), r);
+        factory.checkOrder(mp(), FIRST_IN, r);
         r.chunks = 3;
         r.minInterval = 29;
         _badOrder(r);
         r.minInterval = 30;
-        factory.checkOrder(mp(), r);
+        factory.checkOrder(mp(), FIRST_IN, r);
     }
 
     function test_GEN3_chunkBelowMarketMinimumRefused() public {
         SkateAccountFactory.Guard memory g;
         g.minChunk = 100e6;
-        factory.setGuard(mp(), g);
+        factory.setGuard(mp(), g, market(NVDA).poolKey);
         assertEq(factory.minChunk(_id()), 100e6);
         ChunkParams memory r = _rest();
         r.depositLoan = 150e6;
@@ -592,7 +589,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         r.chunks = 2; // 75 USDG a chunk
         _badOrder(r);
         r.borrowAssets = 50e6; // 100 USDG a chunk
-        factory.checkOrder(mp(), r);
+        factory.checkOrder(mp(), FIRST_IN, r);
     }
 
     function test_ACL1_dustOrderRefused() public {
@@ -614,14 +611,15 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         r.maxOracleDeviationBps = 501;
         _badOrder(r);
         r.maxOracleDeviationBps = 500;
-        factory.checkOrder(mp(), r);
+        factory.checkOrder(mp(), FIRST_IN, r);
     }
 
     /* SK-09: no action can spend a live order's reserve */
 
     function test_SK09_reduceCantSpendTheReserve() public {
         _place();
-        // Repay all ~20k of debt but sell only ~900 USDG of NVDA: Morpho would pull the rest from the reserve.
+        // Repay all ~20k of debt but sell only ~900 USDG of NVDA: Morpho would pull the rest from the reserve. The
+        // sale's proceeds don't cover the repayment, so it reverts before anything else looks at the reserve.
         SkateAccount.ReduceParams memory p = SkateAccount.ReduceParams({
             market: mp(),
             repayShares: type(uint256).max,
@@ -633,24 +631,14 @@ contract SkateAccountV5Test is SkateAccountV5Base {
             swap: urSwap(address(nvda()))
         });
         vm.prank(user);
-        vm.expectRevert(SkateAccount.ReservedSpent.selector);
+        vm.expectPartialRevert(SkateAccount.TooLittleReceived.selector);
         account().reduce(p);
         assertEq(usdg().balanceOf(acct), 30_000e6);
     }
 
-    /* ACL-2: authorizeSuccessor settles every market and every order, and can be taken back */
+    /* ACL-2: authorizeSuccessor ends every order, and can be taken back */
 
-    function _charged(Vm.Log[] memory logs, Id id) internal view returns (bool) {
-        for (uint256 i; i < logs.length; ++i) {
-            if (
-                logs[i].emitter == acct && logs[i].topics[0] == SkateAccount.FeeCharged.selector
-                    && logs[i].topics[1] == Id.unwrap(id)
-            ) return true;
-        }
-        return false;
-    }
-
-    function test_ACL2_successorEndsEveryOrderAndCollectsEveryFee() public {
+    function test_ACL2_successorEndsEveryOrder() public {
         factory.setKeeper(keeper);
         deal(address(d.usdg), user, 80_000e6);
         (SkateAccount.OpenParams memory f1, ChunkParams memory r1) = _orderOn(NVDA, 40_000e6, 2, 0.72e18);
@@ -660,35 +648,24 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         factory.createAndCall(abi.encodeCall(SkateAccount.openChunked, (f1, r1)));
         vm.prank(user);
         account().openChunked(f2, r2);
-        Id nv = market(NVDA).id;
-        Id ms = market(MSTR).id;
         (Id[] memory ids,) = account().liveOrders();
         assertEq(ids.length, 2);
-        assertEq(account().markets().length, 2);
 
         vm.warp(vm.getBlockTimestamp() + 30 days);
         // A delisted market's order ends too.
         factory.setMarket(market(MSTR).params, false, FEE_BPS);
-        SkateAccountFactory next = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, d.uniswap.poolManager);
+        SkateAccountFactory next =
+            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, d.uniswap.poolManager);
         factory.setSuccessor(address(next));
         address b = next.createAccount(user);
 
         uint256 bal = usdg().balanceOf(user);
-        uint256 nvCheckpoint = account().feeCheckpoint(nv);
-        uint256 msCheckpoint = account().feeCheckpoint(ms);
-        vm.recordLogs();
+        uint256 fees = usdg().balanceOf(treasury);
         vm.prank(user);
         account().authorizeSuccessor(b);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
 
-        assertTrue(_charged(logs, nv), "NVDA fee collected");
-        assertTrue(_charged(logs, ms), "MSTR fee collected");
-        assertEq(account().pendingFee(nv), 0);
-        assertEq(account().pendingFee(ms), 0);
-        // Brought up to date (the fee borrow itself then nudges the share price a hair down, by rounding).
-        assertGt(account().feeCheckpoint(nv), nvCheckpoint);
-        assertGt(account().feeCheckpoint(ms), msCheckpoint);
-        assertGt(usdg().balanceOf(treasury), 0);
+        assertEq(usdg().balanceOf(treasury), fees, "authorizing charges nothing");
+        assertEq(pos(NVDA, acct).collateral > 0 && pos(MSTR, acct).collateral > 0, true);
         (ids,) = account().liveOrders();
         assertEq(ids.length, 0, "every order ended");
         assertEq(account().reserved(address(d.usdg)), 0);
@@ -742,7 +719,8 @@ contract SkateAccountV5Test is SkateAccountV5Base {
     }
 
     function test_ACL2_successorNeedsTheDelay() public {
-        SkateAccountFactory slow = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 7 days, d.uniswap.poolManager);
+        SkateAccountFactory slow =
+            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 7 days, d.uniswap.poolManager);
         SkateAccount a = SkateAccount(slow.createAccount(user));
         (SkateAccountFactory next, address b) = _nextVersion();
         slow.setSuccessor(address(next));
@@ -780,7 +758,8 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         openFirst(10e18, 30_000);
         Position memory before = pos(NVDA, acct);
         // An older factory the admin did list as a predecessor, and a contract that claims it.
-        SkateAccountFactory old = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, d.uniswap.poolManager);
+        SkateAccountFactory old =
+            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, d.uniswap.poolManager);
         factory.setPredecessor(address(old), true);
         FakeSource src = new FakeSource(user, address(old));
         // Someone gives the fake source a position: collateral, and a borrow taken out to themselves.
@@ -858,7 +837,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke)));
         assertEq(pos(NVDA, w).collateral, 0);
         assertEq(pos(NVDA, w).borrowShares, 0);
-        assertEq(pos(NVDA, a).collateral, before.collateral);
+        assertEq(pos(NVDA, a).collateral, afterFee(before.collateral));
         assertFalse(d.morpho.isAuthorized(w, a), "revoked in the same transaction");
     }
 

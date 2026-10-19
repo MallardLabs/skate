@@ -74,13 +74,16 @@ contract SkateAccountMovesTest is SkateAccountBase {
 
         assertEq(pos(NVDA, w).collateral, 0, "wallet emptied");
         assertEq(pos(NVDA, w).borrowShares, 0);
-        assertEq(pos(NVDA, a).collateral, before.collateral, "same collateral, no swap");
+        // No swap; skate9's fee comes out of the collateral, as if the position had been opened here.
+        assertEq(pos(NVDA, a).collateral, afterFee(before.collateral), "same collateral less the fee");
+        assertEq(market(NVDA).token.balanceOf(treasury), before.collateral - afterFee(before.collateral));
         assertApproxEqAbs(d.morpho.expectedBorrowAssets(mp(), a), debt, 2, "same debt");
         assertFalse(d.morpho.isAuthorized(w, a), "permission switched off in the same transaction");
         assertEq(d.usdg.balanceOf(a), 0);
-        // The fee only counts interest from the move on.
+        // Interest accrued later isn't charged: the fee is on trades only.
+        assertEq(d.usdg.balanceOf(treasury), 0);
         vm.warp(block.timestamp + 30 days);
-        uint256 interest = d.morpho.expectedBorrowAssets(mp(), a) - debt;
+        assertGt(d.morpho.expectedBorrowAssets(mp(), a), debt + 2);
         vm.prank(w);
         market(NVDA).token.approve(a, 1);
         SkateAccount.OpenParams memory p;
@@ -89,7 +92,7 @@ contract SkateAccountMovesTest is SkateAccountBase {
         p.deadline = type(uint256).max;
         vm.prank(w);
         SkateAccount(a).open(p);
-        assertApproxEqAbs(d.usdg.balanceOf(treasury), interest / 10, 3);
+        assertEq(d.usdg.balanceOf(treasury), 0);
     }
 
     function test_migrate_onlyFromTheOwnersOwnWallet() public {
@@ -114,7 +117,8 @@ contract SkateAccountMovesTest is SkateAccountBase {
         Position memory before = pos(NVDA, acct);
         uint256 debt = owed();
 
-        SkateAccountFactory next = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, d.uniswap.poolManager);
+        SkateAccountFactory next =
+            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, d.uniswap.poolManager);
         next.setMarket(mp(), true, FEE_BPS);
         next.setPredecessor(address(factory), true);
         address b = next.accountOf(user);

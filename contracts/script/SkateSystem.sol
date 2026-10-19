@@ -26,7 +26,7 @@ import {SkateMockToken} from "../src/mocks/SkateMockToken.sol";
 import {SkateMockFeed} from "../src/mocks/SkateMockFeed.sol";
 import {SkateMarketMaker, IMorphoOracle} from "../src/mocks/SkateMarketMaker.sol";
 
-// skate9 accounts: one per wallet, holding the Morpho position and collecting skate9's share of interest.
+// skate9 accounts: one per wallet, holding the Morpho position and taking skate9's fee on each trade.
 import {SkateAccountFactory, IChainlinkOracleLike} from "../src/SkateAccountFactory.sol";
 import {PreLiquidationParams} from "../src/SkateAccount.sol";
 
@@ -135,9 +135,9 @@ abstract contract SkateSystem {
         SkateAccountFactory previousAccountFactory; // the version accountFactory replaced (zero if none)
     }
 
-    /// @notice skate9's share of interest per market (docs/fees.md): 10% on longs, 1% on Earn's yield loops.
-    uint16 internal constant LONG_FEE_BPS = 1_000;
-    uint16 internal constant EARN_FEE_BPS = 100;
+    /// @notice skate9's fee on each trade per market (docs/fees.md): 10 bps on longs, 1 bp on Earn's yield loops.
+    uint16 internal constant LONG_FEE_BPS = 10;
+    uint16 internal constant EARN_FEE_BPS = 1;
 
     function accountFeeBps(string memory symbol) internal pure returns (uint16) {
         return keccak256(bytes(symbol)) == keccak256("syrupUSDG") ? EARN_FEE_BPS : LONG_FEE_BPS;
@@ -221,7 +221,7 @@ abstract contract SkateSystem {
     /// trims (one per market and parameter set: an existing one is reused).
     function listAccountMarket(Deployment memory d, MarketDeployment memory m) internal {
         d.accountFactory.setMarket(m.params, true, accountFeeBps(m.token.symbol()));
-        d.accountFactory.setGuard(m.params, accountGuard(m));
+        d.accountFactory.setGuard(m.params, accountGuard(m), m.poolKey);
         address plFactory = d.accountFactory.PRE_LIQUIDATION_FACTORY();
         if (plFactory == address(0)) return;
         // PreLiquidation contracts are CREATE2-deployed per (market, params), so a second create reverts.

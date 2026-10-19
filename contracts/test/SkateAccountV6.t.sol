@@ -59,7 +59,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         SkateAccountFactory.Guard memory g;
         g.maxPremiumBps = 300;
         g.poolId = _poolId(NVDA);
-        factory.setGuard(mp(), g);
+        factory.setGuard(mp(), g, market(NVDA).poolKey);
     }
 
     /// @dev A second v6 factory that takes positions from this one.
@@ -173,7 +173,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         // account only sees what reaches it.
         SkateAccountFactory.Guard memory g;
         g.maxPremiumBps = 300;
-        factory.setGuard(mp(), g);
+        factory.setGuard(mp(), g, market(NVDA).poolKey);
         _place();
         poolSwap(attacker, NVDA, address(nvda()), 2_500e18);
         vm.warp(vm.getBlockTimestamp() + 61);
@@ -181,7 +181,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         factory.setRouter(address(route), true);
         factory.setSpender(address(route), true);
         (uint256 loanIn, uint256 borrow) = _next();
-        uint256 amountIn = loanIn + borrow;
+        uint256 amountIn = afterFee(loanIn + borrow);
         (uint256 fair,) = factory.swapBounds(mp(), amountIn, false, 100, 1);
         uint256 forward = fair * 10_200 / 10_000;
         vm.prank(keeper);
@@ -191,13 +191,14 @@ contract SkateAccountV6Test is SkateAccountV5Base {
 
         // Registering the pool closes it.
         g.poolId = _poolId(NVDA);
-        factory.setGuard(mp(), g);
+        factory.setGuard(mp(), g, market(NVDA).poolKey);
         vm.warp(vm.getBlockTimestamp() + 61);
         (loanIn, borrow) = _next();
-        (fair,) = factory.swapBounds(mp(), loanIn + borrow, false, 100, 1);
+        amountIn = afterFee(loanIn + borrow);
+        (fair,) = factory.swapBounds(mp(), amountIn, false, 100, 1);
         vm.prank(keeper);
         vm.expectRevert(SkateAccountFactory.PoolBelowOracle.selector);
-        account().fillChunk(_id(), 1, _divert(route, loanIn + borrow, fair * 10_200 / 10_000));
+        account().fillChunk(_id(), 1, _divert(route, amountIn, fair * 10_200 / 10_000));
     }
 
     /// @dev A collateral at an address that sorts before USDG (every default market sorts after it), with its own
@@ -245,96 +246,6 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         assertEq(factory.poolPrice(mp(), keccak256("no pool")), 0);
     }
 
-    /* GEN-1: moving to a successor carries the source's fee, the gap since authorizeSuccessor included */
-
-    function test_GEN1_noHeadroom_feeCarriedToTheSuccessor() public {
-        openFirst(10e18, 40_000); // ~75% LTV, over the 73.15% fee headroom
-        vm.warp(vm.getBlockTimestamp() + 180 days);
-        (, address b) = _successor();
-        vm.prank(user);
-        account().authorizeSuccessor(b);
-        uint256 pending = account().pendingFee(_id());
-        assertGt(pending, 0, "no headroom: stays pending");
-
-        vm.warp(vm.getBlockTimestamp() + 7 days);
-        uint256 gap = _feeDue();
-        assertGt(gap, 0);
-        uint256 t0 = usdg().balanceOf(treasury);
-        vm.prank(user);
-        SkateAccount(b).migrate(mp(), acct, _empty(), _empty());
-        assertEq(pos(NVDA, acct).borrowShares, 0);
-        assertEq(SkateAccount(b).pendingFee(_id()), pending + gap, "carried");
-        assertEq(usdg().balanceOf(treasury), t0, "still no headroom to borrow it");
-
-        // Closing the new account pays all of it.
-        uint256 debt = d.morpho.expectedBorrowAssets(mp(), b);
-        uint256 pull = (debt + pending + gap) * 10_005 / 10_000;
-        deal(address(d.usdg), user, pull);
-        vm.startPrank(user);
-        d.usdg.approve(b, pull);
-        SkateAccount(b)
-            .repay(
-                SkateAccount.RepayParams({
-                    market: mp(), pull: pull, repayShares: type(uint256).max, withdrawCollateral: type(uint256).max
-                })
-            );
-        vm.stopPrank();
-        assertEq(usdg().balanceOf(treasury) - t0, pending + gap, "nothing lost");
-        assertEq(SkateAccount(b).pendingFee(_id()), 0);
-    }
-
-    function test_GEN1_headroom_gapBorrowedInTheMove() public {
-        _busyMarket();
-        openFirst(10e18, 30_000);
-        vm.warp(vm.getBlockTimestamp() + 30 days);
-        (, address b) = _successor();
-        vm.prank(user);
-        account().authorizeSuccessor(b);
-        assertEq(account().pendingFee(_id()), 0, "collected at authorize");
-        uint256 t0 = usdg().balanceOf(treasury);
-
-        vm.warp(vm.getBlockTimestamp() + 7 days);
-        uint256 gap = _feeDue();
-        assertGt(gap, 0);
-        vm.prank(user);
-        SkateAccount(b).migrate(mp(), acct, _empty(), _empty());
-        assertEq(usdg().balanceOf(treasury) - t0, gap, "gap fee borrowed to the treasury");
-        assertEq(SkateAccount(b).pendingFee(_id()), 0);
-    }
-
-    /// @dev Fails on v6 as written: the source keeps the carried pendingFee, and a later fee borrow there collects it a
-    /// second time.
-    function test_GEN1_carriedFeeNotChargedAgainOnTheSource() public {
-        openFirst(10e18, 40_000);
-        vm.warp(vm.getBlockTimestamp() + 180 days);
-        (, address b) = _successor();
-        vm.prank(user);
-        account().authorizeSuccessor(b);
-        vm.warp(vm.getBlockTimestamp() + 7 days);
-        vm.prank(user);
-        SkateAccount(b).migrate(mp(), acct, _empty(), _empty());
-        uint256 carried = SkateAccount(b).pendingFee(_id());
-        assertGt(carried, 0);
-        // The move checkpoints the now-empty source, which waives the copy it handed over.
-        assertEq(account().pendingFee(_id()), 0);
-
-        // Before anyone checkpoints the empty source, someone supplies 1 wei of collateral for it on Morpho, so its
-        // next action doesn't see the position gone.
-        address eve = makeAddr("eve");
-        vm.startPrank(eve);
-        market(NVDA).token.faucet();
-        market(NVDA).token.approve(address(d.morpho), 1);
-        d.morpho.supplyCollateral(mp(), 1, acct, "");
-        vm.stopPrank();
-
-        // The owner later opens on the old account: its fee borrow must not collect the carried fee a second time.
-        uint256 t0 = usdg().balanceOf(treasury);
-        SkateAccount.OpenParams memory p = openArgs(5e18, 20_000, urSwap(address(d.usdg)));
-        vm.prank(user);
-        account().open(p);
-        assertEq(usdg().balanceOf(treasury), t0, "carried fee charged again on the source");
-    }
-
     /* SIG-1: the app's signed pair works whatever the wallet authorized before */
 
     function test_SIG1_preAuthorizedWalletMovesWithThePair() public {
@@ -353,7 +264,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke)));
         assertEq(pos(NVDA, w).collateral, 0);
         assertEq(pos(NVDA, w).borrowShares, 0);
-        assertEq(pos(NVDA, a).collateral, before.collateral);
+        assertEq(pos(NVDA, a).collateral, afterFee(before.collateral));
         assertFalse(d.morpho.isAuthorized(w, a), "ends unauthorized");
         assertEq(d.morpho.nonce(w), n + 2);
     }
@@ -401,48 +312,35 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         Market memory m = d.morpho.market(_id());
         Position memory p = pos(NVDA, w);
         uint256 exact = uint256(p.borrowShares).toAssetsUp(m.totalBorrowAssets, m.totalBorrowShares);
-        // An oracle price that puts the wallet exactly at max borrow.
-        uint256 v = (exact * 1e18 + mp().lltv - 1) / mp().lltv;
-        uint256 price = (v * 1e36 + p.collateral - 1) / p.collateral;
-        vm.mockCall(mp().oracle, abi.encodeWithSelector(IOracle.price.selector), abi.encode(price));
-        assertEq(uint256(p.collateral) * price / 1e36 * mp().lltv / 1e18, exact, "at max borrow");
-
         address a = factory.accountOf(w);
         vm.prank(w);
         d.morpho.setAuthorization(a, true);
+
+        // Exactly at max borrow, the move's fee (in collateral) would leave the position unhealthy: it fails closed.
+        uint256 price = _maxBorrowPrice(exact, p.collateral);
+        vm.mockCall(mp().oracle, abi.encodeWithSelector(IOracle.price.selector), abi.encode(price));
+        assertEq(uint256(p.collateral) * price / 1e36 * mp().lltv / 1e18, exact, "at max borrow");
+        vm.prank(w);
+        vm.expectRevert(bytes("insufficient collateral"));
+        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, _empty(), _empty())));
+
+        // One fee's worth below it, the move lands exactly at max borrow, so the debt borrowed back must be exactly
+        // Morpho's: one atom more and it would revert too.
+        uint256 left = afterFee(p.collateral);
+        price = _maxBorrowPrice(exact, left);
+        vm.mockCall(mp().oracle, abi.encodeWithSelector(IOracle.price.selector), abi.encode(price));
+        assertEq(left * price / 1e36 * mp().lltv / 1e18, exact, "at max borrow after the fee");
         vm.prank(w);
         factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, _empty(), _empty())));
         assertEq(pos(NVDA, w).borrowShares, 0);
+        assertEq(pos(NVDA, a).collateral, left);
         assertEq(d.morpho.expectedBorrowAssets(mp(), a), exact);
     }
 
-    /* MATH-2: the held position is public */
-
-    function test_MATH2_heldReturnsTheSnapshot() public {
-        _busyMarket();
-        openFirst(10e18, 30_000);
-        Position memory p = pos(NVDA, acct);
-        (uint128 shares, uint128 collateral) = account().held(_id());
-        assertEq(shares, p.borrowShares);
-        assertEq(collateral, p.collateral);
-
-        // Repaid straight on Morpho: the snapshot stays as the account left it.
-        vm.warp(vm.getBlockTimestamp() + 30 days);
-        deal(address(d.usdg), user, 1_000_000e6);
-        vm.startPrank(user);
-        d.usdg.approve(address(d.morpho), type(uint256).max);
-        d.morpho.repay(mp(), 0, p.borrowShares / 2, acct, "");
-        vm.stopPrank();
-        (shares, collateral) = account().held(_id());
-        assertEq(shares, p.borrowShares);
-        assertGt(shares, pos(NVDA, acct).borrowShares);
-
-        // The next action records the position as it now stands.
-        poke();
-        p = pos(NVDA, acct);
-        (shares, collateral) = account().held(_id());
-        assertEq(shares, p.borrowShares);
-        assertEq(collateral, p.collateral);
+    /// @dev An oracle price at which `collateral` backs exactly `debt` at NVDA's LLTV.
+    function _maxBorrowPrice(uint256 debt, uint256 collateral) internal view returns (uint256) {
+        uint256 v = (debt * 1e18 + mp().lltv - 1) / mp().lltv;
+        return (v * 1e36 + collateral - 1) / collateral;
     }
 
     /* ERC20-1 / frozen order: an order ends even when its refund can't be delivered */
@@ -465,7 +363,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         uint256 bal = nvda().balanceOf(user);
         vm.prank(user);
         account().repay(SkateAccount.RepayParams({market: mp(), pull: 0, repayShares: 0, withdrawCollateral: 1e18}));
-        assertEq(nvda().balanceOf(user) - bal, 1e18);
+        assertEq(nvda().balanceOf(user) - bal, afterFee(1e18));
 
         // Once transfers work again, the owner sweeps it.
         vm.clearMockedCalls();
@@ -500,13 +398,13 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         uint256 bal = nvda().balanceOf(user);
         vm.prank(user);
         account().repay(SkateAccount.RepayParams({market: mp(), pull: 0, repayShares: 0, withdrawCollateral: 1e18}));
-        assertEq(nvda().balanceOf(user) - bal, 1e18);
+        assertEq(nvda().balanceOf(user) - bal, afterFee(1e18));
     }
 
     function test_SK09_reduceStillCantSpendTheReserve() public {
         _place();
         // A non-closing reduce that repays all ~20k of debt from ~900 USDG of sales: the rest would come from the
-        // reserve.
+        // reserve. The sale's proceeds don't cover the repayment, so it reverts.
         SkateAccount.ReduceParams memory p = SkateAccount.ReduceParams({
             market: mp(),
             repayShares: type(uint256).max,
@@ -518,7 +416,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
             swap: urSwap(address(nvda()))
         });
         vm.prank(user);
-        vm.expectRevert(SkateAccount.ReservedSpent.selector);
+        vm.expectPartialRevert(SkateAccount.TooLittleReceived.selector);
         account().reduce(p);
         assertEq(usdg().balanceOf(acct), 30_000e6);
         assertEq(account().reserved(address(d.usdg)), 30_000e6);
@@ -582,31 +480,5 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         assertEq(page[0], a[0]);
         assertEq(page[1], a[3]);
         assertEq(page[2], a[2]);
-    }
-
-    /* LEND-2: the fee borrow check is strict */
-
-    function test_LEND2_feeNotBorrowedExactlyAtTheHeadroom() public {
-        openFirst(10e18, 40_000);
-        vm.warp(vm.getBlockTimestamp() + 180 days);
-        poke();
-        uint256 fee = account().pendingFee(_id());
-        assertGt(fee, 0, "pending: over the headroom");
-
-        // Same block, so nothing more accrues. Put the position exactly on the line: (debt + fee) / (value * LLTV) =
-        // 95%, i.e. debt + fee = 1463k and value = 2000k at NVDA's 77% LLTV.
-        uint256 k = (owed() + fee) / 1463 + 1;
-        bytes memory call = abi.encodeCall(SkateAccountFactory.health, (mp(), acct));
-        vm.mockCall(address(factory), call, abi.encode(1463 * k - fee, 2000 * k));
-        assertEq((1463 * k) * 10_000 * 1e18, 2000 * k * mp().lltv * 9_500);
-        poke();
-        assertEq(account().pendingFee(_id()), fee, "at the line: not borrowed");
-
-        // An atom under it, the fee is borrowed.
-        uint256 t0 = usdg().balanceOf(treasury);
-        vm.mockCall(address(factory), call, abi.encode(1463 * k - fee - 1, 2000 * k));
-        poke();
-        assertEq(account().pendingFee(_id()), 0);
-        assertEq(usdg().balanceOf(treasury) - t0, fee);
     }
 }

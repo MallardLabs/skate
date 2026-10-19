@@ -54,7 +54,7 @@ interface IPreLiquidate {
 }
 
 /// @dev Shared setup for the account tests: a factory with UniversalRouter and a mock aggregator allowed, every
-/// market listed at a 10% fee, and the test user's approvals to its (not yet deployed) account.
+/// market listed at a 5 bps trade fee, and the test user's approvals to its (not yet deployed) account.
 abstract contract SkateAccountBase is SkateTestBase {
     using MorphoBalancesLib for IMorpho;
 
@@ -64,7 +64,7 @@ abstract contract SkateAccountBase is SkateTestBase {
     address internal acct;
     MockAggregator internal aggregator;
 
-    uint16 internal constant FEE_BPS = 1_000;
+    uint16 internal constant FEE_BPS = 5;
     uint16 internal constant DEV_BPS = 150;
 
     function setUp() public {
@@ -129,6 +129,11 @@ abstract contract SkateAccountBase is SkateTestBase {
         factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
     }
 
+    /// @dev What's left of `amount` after skate9's fee: what a buy swaps, and what a withdrawal sends the owner.
+    function afterFee(uint256 amount) internal pure returns (uint256) {
+        return amount - amount * FEE_BPS / 10_000;
+    }
+
     function owed() internal view returns (uint256) {
         return d.morpho.expectedBorrowAssets(mp(), acct);
     }
@@ -148,7 +153,7 @@ abstract contract SkateAccountBase is SkateTestBase {
         });
     }
 
-    /// @dev The smallest owner action: add 1 wei of collateral, which settles skate9's fee like any action.
+    /// @dev The smallest owner action: add 1 wei of collateral (free: nothing is bought).
     function poke() internal {
         SkateAccount.OpenParams memory p;
         p.market = mp();

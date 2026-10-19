@@ -6,13 +6,16 @@ import {SkateSystem} from "./SkateSystem.sol";
 import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
 
 /// @notice Adds skate9 accounts to an existing deployment, or replaces them with a new version: deploys
-/// SkateAccountFactory (which deploys the account implementation), lists every market at its fee (10% of interest on
-/// longs, 1% on syrupUSDG) and price guard, allows UniversalRouter, and rewrites deployments/<chainId>.json with
+/// SkateAccountFactory (which deploys the account implementation), lists every market at its trade fee (10 bps on
+/// longs, 1 bp on syrupUSDG) and price guard, allows UniversalRouter, and rewrites deployments/<chainId>.json with
 /// `accountFactory`. Fresh DeploySkate runs include it.
 ///
 /// Replacing a version (REDEPLOY=true): the new factory reuses the old one's PreLiquidationFactory and trim contracts,
 /// accepts the old accounts as predecessors (their owners can move positions in), and, when the broadcaster owns the
-/// old factory, names the new one its successor. The file keeps the old factory as `previousAccountFactory`.
+/// old factory, names the new one its successor. The file keeps the old factory as `previousAccountFactory`. With
+/// RETIRE_PREVIOUS=true it also delists every market on the old factory and sets its fee to zero: positions there can
+/// still be reduced, closed and moved in, but no longer opened or added to, so the old version can't be used to skip
+/// the new one's fee.
 /// @dev Usage: forge script script/DeployAccounts.s.sol --rpc-url $RH_TESTNET_RPC_URL --broadcast --private-key ...
 /// Optional env: FEE_RECIPIENT (defaults to the broadcaster), REDEPLOY=true to replace an existing factory. On mainnet,
 /// FINAL_OWNER (a timelock or multisig) is required: the broadcaster sets the factory up, then hands it over (the new
@@ -40,7 +43,14 @@ contract DeployAccounts is Script, SkateSystem {
                 d, msg.sender, feeRecipient, vm.parseJsonAddress(json, ".keeper"), old.PRE_LIQUIDATION_FACTORY()
             );
             d.accountFactory.setPredecessor(address(old), true);
-            if (old.owner() == msg.sender) old.setSuccessor(address(d.accountFactory));
+            if (old.owner() == msg.sender) {
+                old.setSuccessor(address(d.accountFactory));
+                if (vm.envOr("RETIRE_PREVIOUS", false)) {
+                    for (uint256 i; i < d.markets.length; ++i) {
+                        old.setMarket(d.markets[i].params, false, 0);
+                    }
+                }
+            }
         } else {
             deployAccountFactory(d, msg.sender, feeRecipient, vm.parseJsonAddress(json, ".keeper"));
         }
