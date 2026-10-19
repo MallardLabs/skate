@@ -1,8 +1,8 @@
 /**
  * Move a wallet's positions from its skate9 account on the previous version into its current one, with no swap: the
  * same steps as Portfolio's Move button. Creates the new account if needed, lets the old account hand its positions
- * over (authorizeSuccessor, settling skate9's fee on every market and ending chunk orders), then moves each market in
- * its own transaction. Uses MOVE_PK (the wallet's key); never logs it.
+ * over (authorizeSuccessor, ending chunk orders), then moves each market in its own transaction, free. Uses MOVE_PK
+ * (the wallet's key); never logs it.
  *
  *   set -a; . contracts/.env.demo; set +a; MOVE_PK=$DEMO_PK pnpm --filter @skate/sdk exec tsx scripts/move-previous-account.ts
  */
