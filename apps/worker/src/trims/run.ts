@@ -16,6 +16,7 @@ import { robinhoodTestnet } from 'viem/chains';
 import type { Env } from '../env';
 import { shortError, testnetClient, testnetTransport } from '../keeper/chain';
 import { normalizePrivateKey } from '../keeper/run';
+import { keeperStore, nextStart, pageOrder, rotateStart } from '../state';
 
 /**
  * Gentle trimmer: every minute, find skate9 accounts inside a market's trim band (past where trims start, short of
@@ -23,14 +24,22 @@ import { normalizePrivateKey } from '../keeper/run';
  * allows and take that much collateral plus its small fee. One trim per position per run, so a position that keeps
  * sliding is trimmed step by step. The keeper pays in USDG; on testnet it keeps the collateral it takes.
  *
- * Accounts are listed a page at a time and their positions read in batches (multicall), so the scan stays a handful
- * of calls however many accounts exist, including ones created only to slow it down. Accounts on the previous skate9
- * version are scanned too until their owners move them.
+ * Accounts are read a page at a time, with every trimmable market's positions for the page in one multicall. A run
+ * stops starting pages and trims after RUN_BUDGET_MS, and the first page rotates between runs (cursor in KEEPER KV
+ * when bound), so a large set of empty accounts can't hold up the rest of the cron or starve the accounts after
+ * them. Trims are sent back to back and their receipts awaited together, never longer than the budget's remainder.
+ * Accounts on the previous skate9 version are scanned too until their owners move them.
  */
 
 const CHAIN_ID = robinhoodTestnet.id;
 const RECEIPT_TIMEOUT_MS = 20_000;
-const PAGE = 500;
+/** Accounts per page. */
+const PAGE = 250;
+/** Stop starting pages and trims this long into a run. */
+const RUN_BUDGET_MS = 20_000;
+/** Receipts get at least this long, even when the budget is spent. */
+const MIN_RECEIPT_WAIT_MS = 5_000;
+const START_KEY = 'trims:startPage:v1';
 
 /** The previous account factory listed every account in one call. */
 const previousFactoryAbi = parseAbi(['function allAccounts() view returns (address[])']);
@@ -44,24 +53,7 @@ export interface TrimAction {
   reason?: string;
 }
 
-/** Every account on the current factory (paged) and on the previous one. */
-async function listAccounts(client: PublicClient, d: SkateDeployment): Promise<Address[]> {
-  const out: Address[] = [];
-  if (d.accounts) {
-    const factory = d.accounts.factory;
-    const n = await client.readContract({ address: factory, abi: accountFactoryAbi, functionName: 'accountCount' });
-    for (let start = 0n; start < n; start += BigInt(PAGE)) {
-      out.push(...(await client.readContract({ address: factory, abi: accountFactoryAbi, functionName: 'accountsPage', args: [start, BigInt(PAGE)] })));
-    }
-  }
-  if (d.previousAccounts) {
-    const old = await client
-      .readContract({ address: d.previousAccounts.factory, abi: previousFactoryAbi, functionName: 'allAccounts' })
-      .catch(() => [] as readonly Address[]);
-    out.push(...old);
-  }
-  return out;
-}
+type TrimSnap = MarketSnapshot & { trims: NonNullable<MarketSnapshot['trims']> };
 
 export async function runTrims(env: Env): Promise<TrimAction[]> {
   const d: SkateDeployment | undefined = deployments[CHAIN_ID];
@@ -70,64 +62,139 @@ export async function runTrims(env: Env): Promise<TrimAction[]> {
   const keeper = privateKeyToAccount(pk);
   const client = testnetClient(env) as PublicClient;
   const wallet = createWalletClient({ account: keeper, chain: robinhoodTestnet, transport: testnetTransport(env) });
+  const started = Date.now();
+  const overBudget = () => Date.now() - started > RUN_BUDGET_MS;
+  const factory = d.accounts.factory;
 
-  const accounts = await listAccounts(client, d);
-  if (accounts.length === 0) return [];
-  const snaps = (await Promise.all(d.markets.map((m) => readMarketSnapshot(client, d, m)))).filter(
-    (s): s is MarketSnapshot & { trims: NonNullable<MarketSnapshot['trims']> } => !!s.trims,
-  );
+  const [count, previous, allSnaps] = await Promise.all([
+    client.readContract({ address: factory, abi: accountFactoryAbi, functionName: 'accountCount' }),
+    d.previousAccounts
+      ? client
+          .readContract({ address: d.previousAccounts.factory, abi: previousFactoryAbi, functionName: 'allAccounts' })
+          .catch(() => [] as readonly Address[])
+      : Promise.resolve([] as readonly Address[]),
+    Promise.all(d.markets.map((m) => readMarketSnapshot(client, d, m))),
+  ]);
+  const snaps = allSnaps.filter((s): s is TrimSnap => !!s.trims);
+  // Pages on the current factory first, then the previous version's accounts in pages of the same size.
+  const currentPages = Math.ceil(Number(count) / PAGE);
+  const pages = currentPages + Math.ceil(previous.length / PAGE);
+  if (pages === 0 || snaps.length === 0) return [];
+  const readPage = async (page: number): Promise<readonly Address[]> =>
+    page < currentPages
+      ? client.readContract({ address: factory, abi: accountFactoryAbi, functionName: 'accountsPage', args: [BigInt(page * PAGE), BigInt(PAGE)] })
+      : previous.slice((page - currentPages) * PAGE, (page - currentPages + 1) * PAGE);
+
+  const store = keeperStore(env);
+  const saved = await store.get<number>(START_KEY);
+  const first = rotateStart(saved, pages);
   const actions: TrimAction[] = [];
+  const sent: { index: number; hash: Hex }[] = [];
+  let balance: bigint | null = null;
+  const approved = new Set<Address>();
+  let nonce: number | null = null;
+  let stoppedAt: number | null = null;
 
-  for (const snap of snaps) {
-    const symbol = snap.market.symbol;
-    const pl = snap.trims.address;
-    const positions = await client.multicall({
-      contracts: accounts.map((a) => ({ address: d.morpho, abi: morphoAbi, functionName: 'position', args: [snap.market.id, a] }) as const),
-      allowFailure: true,
-    });
-    for (const [i, account] of accounts.entries()) {
-      const r = positions[i];
-      if (!r || r.status !== 'success') continue;
-      const [, borrowShares, collateral] = r.result;
-      if (borrowShares === 0n) continue;
-      try {
-        const position = {
+  scan: for (const page of pageOrder(first, pages)) {
+    if (overBudget()) {
+      stoppedAt = page;
+      break;
+    }
+    let accounts: readonly Address[];
+    let positions: Awaited<ReturnType<typeof readPositions>>;
+    try {
+      accounts = await readPage(page);
+      positions = await readPositions(client, d, snaps, accounts);
+    } catch (err) {
+      console.error(`[trims] page ${page} unreadable:`, shortError(err));
+      continue;
+    }
+    for (const [s, snap] of snaps.entries()) {
+      const symbol = snap.market.symbol;
+      const pl = snap.trims.address;
+      for (const [i, account] of accounts.entries()) {
+        const r = positions[s * accounts.length + i];
+        if (!r || r.status !== 'success') continue;
+        const [, borrowShares, collateral] = r.result;
+        if (borrowShares === 0n) continue;
+        const plan = planTrim(snap, {
           collateral,
           borrowShares,
           debt: toAssetsUp(borrowShares, snap.state.totalBorrowAssets, snap.state.totalBorrowShares),
-        };
-        const plan = planTrim(snap, position);
-        if (!plan) continue;
-        const [balance, allowance] = await Promise.all([
-          client.readContract({ address: d.usdg, abi: tokenAbi, functionName: 'balanceOf', args: [keeper.address] }),
-          client.readContract({ address: d.usdg, abi: tokenAbi, functionName: 'allowance', args: [keeper.address, pl] }),
-        ]);
-        if (balance < plan.repaidAssets) {
-          actions.push({ account, symbol, action: 'short', reason: 'keeper needs USDG' });
-          continue;
-        }
-        if (allowance < plan.repaidAssets) {
-          const hash = await wallet.writeContract({ address: d.usdg, abi: tokenAbi, functionName: 'approve', args: [pl, maxUint256] });
-          await client.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
-        }
-        const hash = await wallet.writeContract({
-          address: pl,
-          abi: preLiquidationAbi,
-          functionName: 'preLiquidate',
-          args: [account, 0n, plan.repaidShares, '0x'],
         });
-        const receipt = await client.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
-        if (receipt.status !== 'success') throw new Error(`tx ${hash} reverted`);
-        actions.push({ account, symbol, action: 'trimmed', repaid: (Number(plan.repaidAssets) / 1e6).toFixed(2), txHash: hash });
-      } catch (err) {
-        actions.push({ account, symbol, action: 'failed', reason: shortError(err) });
+        if (!plan) continue;
+        if (overBudget()) {
+          stoppedAt = page;
+          break scan;
+        }
+        try {
+          balance ??= await client.readContract({ address: d.usdg, abi: tokenAbi, functionName: 'balanceOf', args: [keeper.address] });
+          if (balance < plan.repaidAssets) {
+            actions.push({ account, symbol, action: 'short', reason: 'keeper needs USDG' });
+            continue;
+          }
+          if (!approved.has(pl)) {
+            const allowance = await client.readContract({ address: d.usdg, abi: tokenAbi, functionName: 'allowance', args: [keeper.address, pl] });
+            if (allowance < maxUint256 / 2n) {
+              // Once per market, ever: wait for it, since the trim's gas estimate needs it in place.
+              nonce ??= await client.getTransactionCount({ address: keeper.address, blockTag: 'pending' });
+              const hash = await wallet.writeContract({ address: d.usdg, abi: tokenAbi, functionName: 'approve', args: [pl, maxUint256], nonce });
+              nonce++;
+              await client.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
+            }
+            approved.add(pl);
+          }
+          nonce ??= await client.getTransactionCount({ address: keeper.address, blockTag: 'pending' });
+          const hash = await wallet.writeContract({
+            address: pl,
+            abi: preLiquidationAbi,
+            functionName: 'preLiquidate',
+            args: [account, 0n, plan.repaidShares, '0x'],
+            nonce,
+          });
+          nonce++;
+          balance -= plan.repaidAssets;
+          sent.push({ index: actions.length, hash });
+          actions.push({ account, symbol, action: 'trimmed', repaid: (Number(plan.repaidAssets) / 1e6).toFixed(2), txHash: hash });
+        } catch (err) {
+          actions.push({ account, symbol, action: 'failed', reason: shortError(err) });
+          nonce = null; // resync from the chain before the next send
+        }
       }
     }
   }
+
+  // Receipts together, for whatever the budget has left (at least MIN_RECEIPT_WAIT_MS).
+  const timeout = Math.min(RECEIPT_TIMEOUT_MS, Math.max(MIN_RECEIPT_WAIT_MS, RUN_BUDGET_MS - (Date.now() - started)));
+  await Promise.all(
+    sent.map(async ({ index, hash }) => {
+      const a = actions[index]!;
+      try {
+        const receipt = await client.waitForTransactionReceipt({ hash, timeout });
+        if (receipt.status !== 'success') actions[index] = { account: a.account, symbol: a.symbol, action: 'failed', reason: `tx ${hash} reverted` };
+      } catch (err) {
+        actions[index] = { account: a.account, symbol: a.symbol, action: 'failed', txHash: hash, reason: `no receipt yet: ${shortError(err)}` };
+      }
+    }),
+  );
+
+  const next = nextStart(first, stoppedAt, pages);
+  if (next !== (saved ?? 0)) await store.put(START_KEY, next);
+  if (stoppedAt !== null) console.log(`[trims] budget spent on page ${stoppedAt + 1}/${pages}`);
   if (actions.length) {
     console.log(
       `[trims] ${actions.map((a) => `${a.symbol} ${a.account.slice(0, 8)} ${a.action}${a.repaid ? ` ${a.repaid} USDG` : ''}${a.reason ? ` (${a.reason})` : ''}`).join(' | ')}`,
     );
   }
   return actions;
+}
+
+/** Every trimmable market's position for every account on the page, in one multicall (market-major order). */
+function readPositions(client: PublicClient, d: SkateDeployment, snaps: readonly TrimSnap[], accounts: readonly Address[]) {
+  return client.multicall({
+    contracts: snaps.flatMap((snap) =>
+      accounts.map((a) => ({ address: d.morpho, abi: morphoAbi, functionName: 'position', args: [snap.market.id, a] }) as const),
+    ),
+    allowFailure: true,
+  });
 }

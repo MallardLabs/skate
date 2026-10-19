@@ -32,6 +32,11 @@ export interface Env {
   MARKET_MAKER?: string;
   /** Secret. Testnet keeper key: updater on every mock feed, and the rate keeper's borrower (SetupRateKeeper). */
   KEEPER_PK?: string;
+  /**
+   * Keeper state that must outlive a run: fee cursor and retries, chunk and trim scan cursors, the sequencer pause.
+   * Unset = the best-effort cache (isolate memory + Cache API), which can forget between runs.
+   */
+  KEEPER?: KVNamespace;
   /** Telegram liquidation alerts: link tokens, subscriptions and rate limits. Unset = alerts off. */
   ALERTS?: KVNamespace;
   /** Secret. The alert bot's token from @BotFather. */

@@ -11,6 +11,7 @@ import { fmtUnits } from "../portfolio/fmt";
 import { DepositTile } from "../trade/DepositTile";
 import { fmtLevShort } from "../trade/lib";
 import { TradeSettings } from "../trade/TradeForm";
+import { SendsTo } from "../SendsTo";
 import type { Trade } from "../trade/useTrade";
 import { ActionButton, AnimatedNumber, AssetMark, Notice, Skeleton } from "../ui";
 import { fmtApy } from "./fmt";
@@ -116,7 +117,7 @@ export function EarnForm({
         <Notice tone="danger" icon={TriangleAlert} lead={`Only ${fmtUsd(liquidityUsd, { cents: liquidityUsd < 100 })} left to borrow`} />
       )}
 
-      <div className="pt-2">
+      <div className="flex flex-col gap-2.5 pt-2">
         <ActionButton
           chainId={t.chainId}
           label={t.existingMetrics ? `Increase to ${fmtLev(t.lev)}` : `Loop ${fmtLevShort(t.lev)}`}
@@ -124,6 +125,7 @@ export function EarnForm({
           running={t.runner.running}
           onClick={onSubmit}
         />
+        {t.connected && <SendsTo chainId={t.chainId} deployment={t.deployment} holder={t.holder} />}
       </div>
     </div>
   );

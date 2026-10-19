@@ -1,9 +1,10 @@
 import { encodeFunctionData, type Address, type Hex, type PublicClient } from "viem";
 import { accountAbi, accountFactoryAbi } from "./abis";
-import { uniswapLeg, type AccountContext, type SwapLeg, type TxRequest } from "./account";
+import { accountTolerance, uniswapLeg, type AccountContext, type SwapLeg, type TxRequest } from "./account";
 import type { OpenArgs } from "./bundles";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { BPS, collateralValue, leverageToBps, mulDivDown, ORACLE_PRICE_SCALE } from "./math";
+import { assertFreshPrice } from "./plan";
 import { positionMetrics, type PositionMetrics } from "./position";
 import type { MarketSnapshot, UserPosition } from "./reads";
 import {
@@ -109,8 +110,16 @@ export async function planChunks(p: {
   slippageBps?: number;
   maxOracleDeviationBps?: number;
   deadlineSeconds?: number;
+  /**
+   * Cap the whole order's worst case at this share of the position's equity, in bps, as planIncrease does: both chunk
+   * tolerances are tightened to fit, and planning refuses when even the expected fills can't. Default: no cap.
+   */
+  maxEquityLossBps?: number;
+  /** As in planIncrease: how old a price may be (default: the factory's price guard). */
+  maxStalenessSeconds?: number;
 }): Promise<ChunkPlan | null> {
   const { snap, position, quoter } = p;
+  assertFreshPrice(snap, p);
   const m = snap.market;
   const addC = p.addCollateral ?? 0n;
   const addU = p.addLoan ?? 0n;
@@ -132,6 +141,12 @@ export async function planChunks(p: {
   const totalBorrow = totalIn - addU;
 
   const fair = (x: bigint) => oracleAmountOut(x, snap.oraclePrice, "buyCollateral");
+  // Same on-chain limit as planIncrease's lossLimitBps: maxDev + slippage, capped so the whole order (totalIn) can't
+  // lose more than maxEquityLossBps of equity. Under a cap the slippage folds into the floor, as in planIncrease.
+  const swapLoss = maxDev + Number(slip);
+  const limit = p.maxEquityLossBps === undefined ? swapLoss : Math.min(swapLoss, Number((BigInt(p.maxEquityLossBps) * eq) / totalIn));
+  const budget = Math.min(maxDev, limit);
+  const slipRoom = Math.min(Number(slip), limit - budget);
   const singleOut = await quoter.quote(m.pool, m.loan.address, totalIn);
   const singleDeviationBps = shortfallBps(fair(totalIn), singleOut, "received");
 
@@ -140,7 +155,7 @@ export async function planChunks(p: {
   const impact = Math.max(0, singleDeviationBps - snap.swapFeeBps);
   // Impact a chunk can afford: the oracle limit less slippage, the pool fee and a margin for the pool not fully
   // recovering between chunks.
-  const room = Math.max(maxDev - Number(slip) - snap.swapFeeBps - 15, 10);
+  const room = Math.max(budget - slipRoom - snap.swapFeeBps - 15, 10);
   const needed = Math.ceil(impact / room);
   const wanted = Math.min(Math.ceil(impact / CHUNK_TARGET_IMPACT_BPS), COMFORT_CHUNKS);
   // The account refuses chunks under the market's minimum, which caps how finely an order can be split.
@@ -153,27 +168,28 @@ export async function planChunks(p: {
   let perIn = totalIn / BigInt(chunks);
   let perOut = await quoter.quote(m.pool, m.loan.address, perIn);
   let chunkDeviationBps = shortfallBps(fair(perIn), perOut, "received");
-  for (let tries = 0; chunkDeviationBps + Number(slip) > maxDev && chunks < cap && tries < 4; tries++) {
+  for (let tries = 0; chunkDeviationBps + slipRoom > budget && chunks < cap && tries < 4; tries++) {
     const over = Math.max(chunkDeviationBps - snap.swapFeeBps, 1) / room;
     chunks = Math.min(cap, Math.ceil(chunks * over * 1.1) + 1);
     perIn = totalIn / BigInt(chunks);
     perOut = await quoter.quote(m.pool, m.loan.address, perIn);
     chunkDeviationBps = shortfallBps(fair(perIn), perOut, "received");
   }
-  if (chunkDeviationBps > maxDev) throw new PriceDeviationError(chunkDeviationBps, maxDev);
+  if (chunkDeviationBps > budget) throw new PriceDeviationError(chunkDeviationBps, budget);
   const n = BigInt(chunks);
   const chunkedOut = perOut * n;
   const saving = chunkedOut > singleOut ? collateralValue(chunkedOut - singleOut, snap.oraclePrice) : 0n;
-  const singleRefused = singleDeviationBps > maxDev;
+  const singleRefused = singleDeviationBps > budget;
 
   // First chunk: the collateral deposit, 1/n of the USDG deposit and 1/n of the borrow.
   const firstLoan = addU / n;
   const firstBorrow = totalBorrow / n;
   const firstIn = firstLoan + firstBorrow;
   const firstOut = firstIn === perIn ? perOut : await quoter.quote(m.pool, m.loan.address, firstIn);
-  const firstMaxLossBps = maxDev + Number(slip);
+  const firstMaxLossBps = limit;
   const planned = (firstOut * (BPS - slip)) / BPS;
   const oracleMin = oracleMinOut(firstIn, snap.oraclePrice, "buyCollateral", firstMaxLossBps);
+  if (firstOut < oracleMin) throw new PriceDeviationError(shortfallBps(fair(firstIn), firstOut, "received"), limit);
   const deadline = snap.timestamp + BigInt(p.deadlineSeconds ?? DEFAULT_DEADLINE_SECONDS);
 
   const collateral = baseCollateral + chunkedOut;
@@ -201,7 +217,7 @@ export async function planChunks(p: {
       borrowAssets: totalBorrow - firstBorrow,
       chunks: chunks - 1,
       // The keeper picks the timing, so its fills get a tighter limit: this chunk's expected fill plus slippage.
-      maxOracleDeviationBps: Math.min(maxDev, chunkDeviationBps + Number(slip) + 20),
+      maxOracleDeviationBps: Math.min(budget, chunkDeviationBps + Number(slip) + 20),
       minInterval: CHUNK_MIN_INTERVAL_S,
       deadline: snap.timestamp + BigInt(CHUNK_ORDER_LIFETIME_S),
       maxLtv,
@@ -236,7 +252,7 @@ export function accountOpenChunkedTx(ctx: AccountContext, plan: ChunkPlan, leg?:
         depositLoan: a.equityLoan,
         borrowAssets: a.borrowAssets,
         minCollateralOut: a.minCollateralOut,
-        maxOracleDeviationBps: Math.ceil(plan.firstMaxLossBps),
+        maxOracleDeviationBps: accountTolerance(plan.firstMaxLossBps, "buy"),
         deadline: a.deadline,
         swap,
       },
@@ -244,7 +260,7 @@ export function accountOpenChunkedTx(ctx: AccountContext, plan: ChunkPlan, leg?:
         depositLoan: plan.rest.depositLoan,
         borrowAssets: plan.rest.borrowAssets,
         chunks: plan.rest.chunks,
-        maxOracleDeviationBps: plan.rest.maxOracleDeviationBps,
+        maxOracleDeviationBps: accountTolerance(plan.rest.maxOracleDeviationBps, "buy"),
         minInterval: plan.rest.minInterval,
         deadline: Number(plan.rest.deadline),
         maxLtv: plan.rest.maxLtv,

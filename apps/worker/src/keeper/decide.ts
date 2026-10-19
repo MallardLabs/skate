@@ -22,6 +22,17 @@ export interface DecideInput {
   refreshSeconds: bigint;
 }
 
+/** An answer this far (bps) from the testnet round is not copied: a bad or lying mainnet RPC can't move the feed. */
+export const MAX_JUMP_BPS = 2_000n;
+/** The mainnet feeds' 24h heartbeat plus 2h grace: an older mainnet round is not copied or re-stamped as fresh. */
+export const MAINNET_MAX_AGE_S = 26n * 3_600n;
+
+/** How far `next` is from `prev`, in bps of `prev` (rounded down). */
+export function jumpBps(prev: bigint, next: bigint): bigint {
+  const diff = next > prev ? next - prev : prev - next;
+  return (diff * 10_000n) / prev;
+}
+
 /**
  * SkateMockFeed.setAnswer reverts with FutureTimestamp if publishedAt > block.timestamp. The mainnet and testnet
  * sequencers' clocks can disagree by a few seconds, so never publish later than the latest testnet block. The tx
@@ -42,6 +53,8 @@ export function clampPublishedAt(mainnetUpdatedAt: bigint, testnetBlockTimestamp
  *   round is older than `refreshSeconds`. The feed stays fresh all session.
  * - Closed: never refresh. Only push a changed answer, stamped with mainnet's own publish time (clamped), so the
  *   feed goes genuinely stale ~30 min after the close.
+ * - Either way: skip a mainnet round older than MAINNET_MAX_AGE_S, and an answer more than MAX_JUMP_BPS from the
+ *   testnet round. A real move that big needs a manual setAnswer.
  */
 export function decideUpdate({ mainnet, testnet, testnetBlockTimestamp, marketOpen, refreshSeconds }: DecideInput): Decision {
   if (mainnet.decimals !== testnet.decimals) {
@@ -49,6 +62,18 @@ export function decideUpdate({ mainnet, testnet, testnetBlockTimestamp, marketOp
   }
   if (mainnet.updatedAt === 0n) return { update: false, reason: 'mainnet feed has no round' };
   if (mainnet.answer <= 0n) return { update: false, reason: 'mainnet answer is not positive' };
+  const mainnetAge = testnetBlockTimestamp - mainnet.updatedAt;
+  if (mainnetAge > MAINNET_MAX_AGE_S) {
+    return { update: false, reason: `mainnet round is stale (${Number(mainnetAge / 60n)} min old)` };
+  }
+  // A testnet feed with no round yet takes any answer.
+  if (testnet.answer > 0n && testnet.updatedAt > 0n) {
+    const diff = mainnet.answer > testnet.answer ? mainnet.answer - testnet.answer : testnet.answer - mainnet.answer;
+    if (diff * 10_000n > testnet.answer * MAX_JUMP_BPS) {
+      const jump = jumpBps(testnet.answer, mainnet.answer);
+      return { update: false, reason: `answer jumps ${Number(jump) / 100}% from the testnet round (max ${Number(MAX_JUMP_BPS) / 100}%)` };
+    }
+  }
 
   const answerChanged = mainnet.answer !== testnet.answer;
 

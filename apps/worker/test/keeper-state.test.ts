@@ -1,0 +1,148 @@
+import { deployments } from '@skate/sdk';
+import { afterEach, describe, expect, it } from 'vitest';
+import { clearMemoryCache } from '../src/cache';
+import { toChunkOrders } from '../src/chunks/run';
+import { DOWN_KEY, RESUMED_KEY, SEQUENCER_GRACE_MS, sequencerGate } from '../src/chunks/sequencer';
+import { keeperStore, nextStart, pageOrder, rotateStart } from '../src/state';
+import { asKv, fakeKv } from './fake-kv';
+
+afterEach(() => clearMemoryCache());
+
+describe('keeper store', () => {
+  it('keeps JSON in KV when KEEPER is bound', async () => {
+    const kv = fakeKv();
+    const store = keeperStore({ KEEPER: asKv(kv) });
+    expect(store.durable).toBe(true);
+    await store.put('a', { n: 1 });
+    expect(await store.get('a')).toEqual({ n: 1 });
+    await store.delete('a');
+    expect(await store.get('a')).toBeNull();
+  });
+
+  it('falls back to the cache without the binding', async () => {
+    const store = keeperStore({});
+    expect(store.durable).toBe(false);
+    await store.put('b', 5);
+    expect(await store.get('b')).toBe(5);
+    await store.delete('b');
+    expect(await store.get('b')).toBeNull();
+  });
+});
+
+describe('rotating scans', () => {
+  it('starts at the saved page while it is still in range', () => {
+    expect(rotateStart(null, 5)).toBe(0);
+    expect(rotateStart(3, 5)).toBe(3);
+    expect(rotateStart(5, 5)).toBe(0);
+    expect(rotateStart(-1, 5)).toBe(0);
+    expect(rotateStart(1.5, 5)).toBe(0);
+  });
+
+  it('visits every page once, wrapping around', () => {
+    expect(pageOrder(2, 4)).toEqual([2, 3, 0, 1]);
+    expect(pageOrder(0, 1)).toEqual([0]);
+    expect(pageOrder(0, 0)).toEqual([]);
+  });
+
+  it('picks up where the budget ran out, and never sticks on a page that eats the whole budget', () => {
+    expect(nextStart(1, 3, 5)).toBe(3);
+    expect(nextStart(1, 1, 5)).toBe(2);
+    expect(nextStart(4, null, 5)).toBe(0);
+    expect(nextStart(0, null, 1)).toBe(0);
+    expect(nextStart(0, null, 0)).toBe(0);
+  });
+
+  it('a poisoned first page cannot starve the rest', () => {
+    // Page 0 always eats the budget. Every page is still reached within a few runs.
+    const reached = new Set<number>();
+    let start = 0;
+    for (let run = 0; run < 4; run++) {
+      const order = pageOrder(start, 4);
+      let stopped: number | null = null;
+      for (const p of order) {
+        reached.add(p);
+        if (p === 0) {
+          stopped = p;
+          break;
+        }
+      }
+      start = nextStart(start, stopped, 4);
+    }
+    expect([...reached].sort()).toEqual([0, 1, 2, 3]);
+  });
+});
+
+describe('sequencer gate', () => {
+  const T = 1_791_780_000_000;
+  const block = (lagS: number, nowMs = T) => Math.floor(nowMs / 1000) - lagS;
+
+  it('fills while blocks keep up with the clock', async () => {
+    const store = keeperStore({ KEEPER: asKv(fakeKv(() => T)) });
+    expect(await sequencerGate(store, block(30), T)).toEqual({ fill: true, down: false });
+  });
+
+  it('treats a block more than 5 minutes behind as down, then pauses fills for an hour after it resumes', async () => {
+    let now = T;
+    const kv = fakeKv(() => now);
+    const store = keeperStore({ KEEPER: asKv(kv) });
+    expect(await sequencerGate(store, block(301, now), now)).toMatchObject({ fill: false, down: true, reason: 'sequencer 5 min behind' });
+    expect(await store.get(DOWN_KEY)).toBe(T);
+
+    now = T + 20 * 60_000;
+    expect(await sequencerGate(store, block(1_500, now), now)).toMatchObject({ fill: false, down: true });
+    expect(await store.get(DOWN_KEY)).toBe(T); // first sighting kept
+
+    now = T + 30 * 60_000;
+    expect(await sequencerGate(store, block(2, now), now)).toEqual({ fill: false, down: false, reason: 'sequencer just resumed' });
+    expect(await store.get(RESUMED_KEY)).toBe(now);
+    expect(await store.get(DOWN_KEY)).toBeNull();
+    const resumedAt = now;
+
+    now = resumedAt + 30 * 60_000;
+    expect(await sequencerGate(store, block(2, now), now)).toEqual({ fill: false, down: false, reason: 'sequencer resumed 30 min ago' });
+
+    now = resumedAt + SEQUENCER_GRACE_MS;
+    expect(await sequencerGate(store, block(2, now), now)).toEqual({ fill: true, down: false });
+  });
+
+  it('works on the cache without KV', async () => {
+    const store = keeperStore({});
+    expect((await sequencerGate(store, block(600), T)).down).toBe(true);
+    expect((await sequencerGate(store, block(1, T + 60_000), T + 60_000)).fill).toBe(false);
+    expect(await store.get(RESUMED_KEY)).toBe(T + 60_000);
+  });
+});
+
+describe('chunk orders from a liveOrders multicall', () => {
+  const d = deployments[46630]!;
+  const listed = d.markets[0]!;
+  const raw = {
+    loanLeft: 900n,
+    borrowLeft: 1_800n,
+    chunksLeft: 9,
+    chunksTotal: 10,
+    maxOracleDeviationBps: 100,
+    minInterval: 60,
+    lastFill: 1_000n,
+    deadline: 2_000n,
+    maxLtv: 10n ** 17n,
+  };
+
+  it('keeps listed markets only, so an unlisted order costs the run nothing', () => {
+    const orders = toChunkOrders(d, [listed.id, `0x${'ee'.repeat(32)}`], [raw, raw]);
+    expect(orders).toEqual([
+      {
+        market: listed,
+        loanLeft: 900n,
+        borrowLeft: 1_800n,
+        chunksLeft: 9,
+        chunksTotal: 10,
+        maxOracleDeviationBps: 100,
+        minInterval: 60,
+        lastFill: 1_000,
+        deadline: 2_000,
+        maxLtv: 10n ** 17n,
+      },
+    ]);
+  });
+});

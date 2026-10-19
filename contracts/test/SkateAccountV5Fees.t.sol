@@ -186,10 +186,12 @@ contract SkateAccountV5FeesTest is SkateAccountV5Base {
         assertEq(account().trimmer(_id()), address(0));
         assertFalse(d.morpho.isAuthorized(acct, early));
 
-        address under = _trimmer(0.7314e18);
+        // LEND-2: exactly at the headroom (73.15%) is refused too; the line must clear it by 10 bps of LLTV (73.227%),
+        // so a fee borrow's rounding can't land the position over it.
+        address under = _trimmer(0.7315e18);
         factory.setPreLiquidation(mp(), under);
         assertEq(factory.trimmerFor(mp()), address(0));
-        address at = _trimmer(0.7315e18);
+        address at = _trimmer(0.73227e18);
         factory.setPreLiquidation(mp(), at);
         assertEq(factory.trimmerFor(mp()), at);
         account().syncTrims(mp());

@@ -61,7 +61,7 @@ if (!holder.deployed) {
   });
 }
 const allowed = await client.readContract({ address: d.morpho, abi: morphoAbi, functionName: "isAuthorized", args: [previous, holder.address] });
-if (!allowed) await send("old account hands over", authorizeSuccessorTx(previous, holder.address, d.markets));
+if (!allowed) await send("old account hands over", authorizeSuccessorTx(previous, holder.address));
 
 for (const { snap, p } of held) {
   const m = positionMetrics(snap.market, p, snap.oraclePrice);

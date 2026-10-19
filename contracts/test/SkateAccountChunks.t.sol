@@ -70,7 +70,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
         // The first chunk is in; the rest of the deposit waits in the account, reserved.
         assertEq(account().reserved(address(d.usdg)), 30_000e6);
         assertEq(d.usdg.balanceOf(acct), 30_000e6);
-        assertEq(factory.accountsWithOrders().length, 1);
+        assertEq(factory.ordersCount(), 1);
         assertGt(pos(NVDA, acct).collateral, 0);
 
         for (uint256 i; i < 3; ++i) {
@@ -82,7 +82,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
         assertEq(orderOf(market(NVDA).id).chunksLeft, 0);
         assertEq(account().reserved(address(d.usdg)), 0);
         assertEq(d.usdg.balanceOf(acct), 0);
-        assertEq(factory.accountsWithOrders().length, 0);
+        assertEq(factory.ordersCount(), 0);
         // 120k USDG of NVDA at 180, less pool fees and impact: about 3x the 40k deposit.
         assertApproxEqRel(value(NVDA, pos(NVDA, acct).collateral), 120_000e6, 0.01e18);
         assertApproxEqRel(owed(), 80_000e6, 0.001e18);
@@ -126,7 +126,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
         account().cancelOrder(market(NVDA).id);
         assertEq(d.usdg.balanceOf(user) - before, 20_000e6, "two chunks of deposit back");
         assertEq(account().reserved(address(d.usdg)), 0);
-        assertEq(factory.accountsWithOrders().length, 0);
+        assertEq(factory.ordersCount(), 0);
     }
 
     function test_chunks_expireAfterDeadline() public {

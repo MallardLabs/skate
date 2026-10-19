@@ -129,6 +129,7 @@ const FACTORY_ERRORS = [
   "error OracleUnavailable()",
   "error BadOrder()",
   "error BadGuard()",
+  "error PoolBelowOracle()",
 ] as const;
 
 /** A chunk order's later chunks (SkateAccount ChunkParams). */
@@ -165,6 +166,7 @@ export const accountAbi = parseAbi([
   "function pendingFee(bytes32 id) view returns (uint256)",
   "function feeCheckpoint(bytes32 id) view returns (uint256)",
   "function feeRate(bytes32 id) view returns (uint16)",
+  "function held(bytes32 id) view returns (uint128 borrowShares, uint128 collateral)",
   "event Opened(bytes32 indexed id, uint256 depositCollateral, uint256 depositLoan, uint256 borrowed, uint256 collateralBought)",
   "event Reduced(bytes32 indexed id, uint256 sharesRepaid, uint256 assetsRepaid, uint256 collateralSold, uint256 loanReceived)",
   "event Repaid(bytes32 indexed id, uint256 sharesRepaid, uint256 assetsRepaid, uint256 collateralWithdrawn)",
@@ -198,18 +200,6 @@ export const accountAbi = parseAbi([
   ...FACTORY_ERRORS,
 ]);
 
-/**
- * The previous account version (v4), for moving its positions into the current one: its successor call took the
- * markets to settle as a list.
- */
-export const previousAccountAbi = parseAbi([
-  `function authorizeSuccessor(address next, ${MP}[] markets)`,
-  "function owner() view returns (address)",
-  "function pendingFee(bytes32 id) view returns (uint256)",
-  "error NotSuccessor()",
-  "error NotOwner()",
-]);
-
 /** SkateAccountFactory: deploys accounts and holds the listed markets, fees, price guards and router allowlist. */
 export const accountFactoryAbi = parseAbi([
   "function accountOf(address user) view returns (address)",
@@ -218,14 +208,16 @@ export const accountFactoryAbi = parseAbi([
   "function marketConfig(bytes32 id) view returns (bool listed, uint16 feeBps)",
   "function feeBps(bytes32 id) view returns (uint16)",
   "function isListed(bytes32 id) view returns (bool)",
-  "function guardOf(bytes32 id) view returns ((uint32[4] maxAge, uint16 maxPremiumBps, uint128 minChunk))",
+  "function guardOf(bytes32 id) view returns ((uint32[4] maxAge, uint16 maxPremiumBps, uint128 minChunk, bytes32 poolId))",
+  `function poolPrice(${MP} mp, bytes32 poolId) view returns (uint256)`,
   `function checkOpen(${MP} mp) view returns (uint16 maxPremiumBps)`,
   `function trimmerFor(${MP} mp) view returns (address)`,
   "function isRouter(address target) view returns (bool)",
   "function isSpender(address spender) view returns (bool)",
   "function feeRecipient() view returns (address)",
   "function keeper() view returns (address)",
-  "function accountsWithOrders() view returns (address[])",
+  "function ordersCount() view returns (uint256)",
+  "function accountsWithOrdersPage(uint256 start, uint256 count) view returns (address[])",
   "function accountCount() view returns (uint256)",
   "function accountsPage(uint256 start, uint256 count) view returns (address[])",
   "function isAccount(address account) view returns (bool)",

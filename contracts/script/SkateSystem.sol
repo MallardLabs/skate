@@ -18,6 +18,7 @@ import {MarketParamsLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/Mar
 // at the same addresses; local chains deploy the same code, compiled through src/deps/UniswapDeps.sol.
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {RouterParameters} from "../lib/universal-router/contracts/types/RouterParameters.sol";
 
 // Testnet-only mocks.
@@ -185,6 +186,7 @@ abstract contract SkateSystem {
         if (o.QUOTE_FEED_2() != address(0)) g.maxAge[3] = DAILY_PRICE_AGE;
         g.maxPremiumBps = yield ? YIELD_PREMIUM_BPS : PREMIUM_BPS;
         g.minChunk = MIN_CHUNK_USDG;
+        if (m.poolKey.tickSpacing != 0) g.poolId = PoolId.unwrap(PoolIdLibrary.toId(m.poolKey));
     }
 
     /// @notice Deploys Morpho's PreLiquidationFactory and the account factory with `owner` as admin and `keeper` as
@@ -205,7 +207,9 @@ abstract contract SkateSystem {
         address keeper,
         address plFactory
     ) internal {
-        d.accountFactory = new SkateAccountFactory(d.morpho, owner, feeRecipient, plFactory, successorDelay());
+        d.accountFactory = new SkateAccountFactory(
+            d.morpho, owner, feeRecipient, plFactory, successorDelay(), d.uniswap.poolManager
+        );
         d.accountFactory.setKeeper(keeper);
         for (uint256 i; i < d.markets.length; ++i) {
             listAccountMarket(d, d.markets[i]);

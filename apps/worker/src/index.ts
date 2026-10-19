@@ -71,29 +71,32 @@ export default {
       );
       return;
     }
-    // The rate keeper shares the keeper's key, so it runs once the price keeper's transactions have landed (no nonce
-    // races), and in its own catch: nothing it does can stop or fail a price update.
+    // Every step shares the keeper's key, so they run one after another (no nonce races), each in its own catch:
+    // nothing one does can stop or fail the next. Each bounds its own time (trims and fees 20 s, chunks 30 s, a receipt
+    // 20 s), so one slow step can't hold up the rest for long.
     ctx.waitUntil(
       (async () => {
-        await runKeeper(env).catch((err) => {
-          console.error('[keeper] run crashed:', err);
-        });
+        await step('keeper', () => runKeeper(env));
         // Gentle trims for positions sliding toward liquidation, before anything that could hold them up.
-        await runTrims(env).catch((err) => {
-          console.error('[trims] run crashed:', err);
-        });
+        await step('trims', () => runTrims(env));
         // Debt repaid outside an account stops counting toward skate9's fee as soon as it's seen.
-        await runFeeCheckpoints(env).catch((err) => {
-          console.error('[fees] run crashed:', err);
-        });
-        // Chunk orders fill once the pools are pulled back to the oracle (each run has a time budget).
-        await runChunks(env).catch((err) => {
-          console.error('[chunks] run crashed:', err);
-        });
-        await runRates(env).catch((err) => {
-          console.error('[rates] run crashed:', err);
-        });
+        await step('fees', () => runFeeCheckpoints(env));
+        // Chunk orders fill once the pools are pulled back to the oracle.
+        await step('chunks', () => runChunks(env));
+        await step('rates', () => runRates(env));
       })(),
     );
   },
 } satisfies ExportedHandler<Env>;
+
+/** Runs one cron step: logs a crash instead of throwing, and flags a step that ran past a minute. */
+async function step(name: string, run: () => Promise<unknown>): Promise<void> {
+  const started = Date.now();
+  try {
+    await run();
+  } catch (err) {
+    console.error(`[${name}] run crashed:`, err);
+  }
+  const ms = Date.now() - started;
+  if (ms > 60_000) console.warn(`[${name}] took ${Math.round(ms / 1000)} s`);
+}

@@ -85,10 +85,10 @@ export const rawDeployments: RawDeployment[] = [
     "usdg": "0x17BEC468DE58279d5e8Fc73b27913dcD9F88C184",
     "usdgFeed": "0xFae9CB07598c5693fb73940AD0A7aDC23F6e6c92",
     "keeper": "0xed2F6344889DcFeCd9E56cA536035C300c8F00eb",
-    "accountFactory": "0x7f3A996Cf568ceC87bF3ACe5651066Ab8F70612C",
-    "accountImplementation": "0x2Fb9a09D9C783c45f03575F8eD1522a367273e4D",
-    "previousAccountFactory": "0x6359d8869Fa849D85DF7E22C14016A17752022cD",
-    "previousAccountImplementation": "0x27cEA2031c1B39F6c865197EF743cdbEAF586669",
+    "accountFactory": "0xEBae54421f6a9c9B5f5a3635D4c77DacDC2F0931",
+    "accountImplementation": "0xdEDB6B95B079Fd7d6309cD3224556292C8273726",
+    "previousAccountFactory": "0x7f3A996Cf568ceC87bF3ACe5651066Ab8F70612C",
+    "previousAccountImplementation": "0x2Fb9a09D9C783c45f03575F8eD1522a367273e4D",
     "markets": [
       {
         "symbol": "cbBTC",

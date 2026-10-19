@@ -207,6 +207,10 @@ export interface AlertsLinkRequest {
   /** Wallet whose testnet positions to watch. */
   address: string;
   threshold: AlertThreshold;
+  /** Unix seconds, at most 10 minutes ahead. */
+  expires: number;
+  /** The wallet's EIP-191 (personal_sign) signature over alertsLinkMessage(address, threshold, expires). */
+  signature: string;
 }
 
 /** POST /v1/alerts/telegram/link response: open `url` in Telegram and press Start to subscribe. */

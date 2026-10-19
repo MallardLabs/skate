@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Address, Hex, PublicClient } from "viem";
 import { useConfig } from "wagmi";
 import { getAccount, sendTransaction, switchChain, waitForTransactionReceipt } from "wagmi/actions";
+import { friendlyError } from "./errors";
 import { skateKeys, useHolder, useNetwork, useRefreshSkate, useSkateClient, useSnapshots } from "./skate";
 
 /**
@@ -105,19 +106,30 @@ async function endedHow(client: PublicClient, account: Address, marketId: Hex): 
   }
 }
 
-export function useOrders() {
+/** The account's live orders, straight from the chain (one shared query). */
+function useLiveOrders() {
   const { chainId, deployment } = useNetwork();
   const client = useSkateClient(chainId);
   const holder = useHolder();
-  const snaps = useSnapshots();
   const account = holder.data?.kind === "account" && holder.data.deployed ? holder.data.address : undefined;
-
   const live = useQuery({
     queryKey: [...skateKeys.all(chainId), "orders", account],
     enabled: !!client && !!deployment && !!account,
     refetchInterval: 5_000,
     queryFn: () => readOrders(client!, deployment!, account!),
   });
+  return { account, live, client };
+}
+
+/** Whether the account has a live order on this market (the account takes one per market). */
+export function useHasLiveOrder(marketId: Hex | undefined) {
+  const { live } = useLiveOrders();
+  return !!marketId && !!live.data?.some((o) => o.market.id.toLowerCase() === marketId.toLowerCase());
+}
+
+export function useOrders() {
+  const { account, live, client } = useLiveOrders();
+  const snaps = useSnapshots();
 
   // Orders seen live, so one that disappears can be shown as done or stopped until dismissed.
   const seen = useRef(new Map<string, IslandOrder>());
@@ -187,24 +199,35 @@ export function useCancelOrder(o: Pick<IslandOrder, "account" | "market">, onDon
   const { chainId } = useNetwork();
   const refresh = useRefreshSkate();
   const [state, setState] = useState<"idle" | "wallet" | "pending" | "error">("idle");
+  const [error, setError] = useState<string | null>(null);
+  // Held from the click to the receipt, so a second click can't send another cancel before the button disables.
+  const busy = useRef(false);
   const cancel = async () => {
+    if (busy.current) return;
+    busy.current = true;
     setState("wallet");
+    setError(null);
     try {
       const id = chainId as (typeof config)["chains"][number]["id"];
       if (getAccount(config).chainId !== chainId) await switchChain(config, { chainId: id });
       const tx = cancelOrderTx(o.account, o.market);
       const hash = await sendTransaction(config, { to: tx.to, data: tx.data, chainId: id });
       setState("pending");
-      await waitForTransactionReceipt(config, { hash, chainId: id });
+      const r = await waitForTransactionReceipt(config, { hash, chainId: id });
+      // A receipt isn't success: a reverted cancel leaves the order filling.
+      if (r.status !== "success") throw new Error("Cancel reverted. The order is still filling.");
       setState("idle");
       void refresh();
       onDone?.();
     } catch (e) {
       console.warn("[skate9] cancel failed", e);
+      setError(friendlyError(e, { symbol: o.market.symbol }));
       setState("error");
+    } finally {
+      busy.current = false;
     }
   };
-  return { state, cancel };
+  return { state, error, cancel };
 }
 
 /** The live order on `symbol`, for the Portfolio strip. */

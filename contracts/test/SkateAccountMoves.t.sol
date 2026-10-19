@@ -114,7 +114,7 @@ contract SkateAccountMovesTest is SkateAccountBase {
         Position memory before = pos(NVDA, acct);
         uint256 debt = owed();
 
-        SkateAccountFactory next = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0);
+        SkateAccountFactory next = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, d.uniswap.poolManager);
         next.setMarket(mp(), true, FEE_BPS);
         next.setPredecessor(address(factory), true);
         address b = next.accountOf(user);

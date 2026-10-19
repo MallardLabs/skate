@@ -6,6 +6,7 @@ import { useActivity } from "../../lib/activity";
 import { fmtUsd } from "../../lib/format";
 import { useHolder, useNetwork, useRefreshSkate, useSkateClient, useWalletState, type PositionView } from "../../lib/skate";
 import { useTxRunner } from "../../lib/tx";
+import { SendsTo } from "../SendsTo";
 
 /**
  * A position the skate9 account doesn't hold yet, with one button to move it in, with no swap:
@@ -52,7 +53,7 @@ export function MoveStrip({ view }: { view: PositionView }) {
       if (!account.deployed) {
         prepare.push({ to: deployment.accounts!.factory, data: encodeFunctionData({ abi: accountFactoryAbi, functionName: "createAccount", args: [address] }) });
       }
-      prepare.push(authorizeSuccessorTx(source, account.address, deployment.markets));
+      prepare.push(authorizeSuccessorTx(source, account.address));
     }
     void runner.run({
       deployment,
@@ -79,6 +80,14 @@ export function MoveStrip({ view }: { view: PositionView }) {
       <div className="min-w-0 flex-1">
         <p className="truncate text-[13px] font-semibold">{title}</p>
         <p className="mt-0.5 text-xs font-medium text-ink-3">{failed?.error ?? hint}</p>
+        {!runner.steps && (
+          <SendsTo
+            chainId={chainId}
+            deployment={deployment}
+            holder={fromOld ? { ...account, deployed: true } : account}
+            className="mt-0.5 text-left"
+          />
+        )}
       </div>
       <button
         type="button"

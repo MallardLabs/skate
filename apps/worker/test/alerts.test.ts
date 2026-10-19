@@ -21,8 +21,10 @@ import {
   type Subscription,
 } from '../src/alerts/store';
 import { handleUpdate, verifyWebhookSecret, type UpdateDeps } from '../src/alerts/telegram';
+import { alertsLinkMessage, LINK_SIGNATURE_MAX_S } from '../src/alerts/message';
 import type { Env } from '../src/env';
 import worker from '../src/index';
+import { privateKeyToAccount } from 'viem/accounts';
 import { asKv, fakeKv, type FakeKv } from './fake-kv';
 
 const ADDRESS = '0x48b8dEC6329b6514a56BF98aC2188602D4709cF7';
@@ -307,17 +309,60 @@ describe('routes', () => {
     expect((await call({}, '/v1/funding', { method: 'POST', body: '{}' })).status).toBe(405);
   });
 
+  // A wallet that signs its link request, as the web does with personal_sign.
+  const wallet = privateKeyToAccount(`0x${'42'.repeat(32)}`);
+  const OTHER_WALLET = privateKeyToAccount(`0x${'43'.repeat(32)}`);
+  const nowS = () => Math.floor(Date.now() / 1000);
+  const signed = async (threshold: number, opts: { expires?: number; signer?: typeof wallet; address?: string } = {}) => {
+    const expires = opts.expires ?? nowS() + 300;
+    const signature = await (opts.signer ?? wallet).signMessage({ message: alertsLinkMessage(wallet.address, threshold, expires) });
+    return { address: opts.address ?? wallet.address, threshold, expires, signature };
+  };
+
+  it('builds the exact message the wallet signs', () => {
+    expect(alertsLinkMessage(ADDRESS, 1.05, 1_791_780_600)).toBe(
+      `skate9 alerts
+address: ${ADDRESS}
+threshold: 1.05
+expires: 1791780600`,
+    );
+    expect(LINK_SIGNATURE_MAX_S).toBe(600);
+  });
+
   it('POST /v1/alerts/telegram/link returns a one-time t.me link', async () => {
     const kv = fakeKv();
     const env = configured(kv);
-    const res = await post(env, '/v1/alerts/telegram/link', { address: ADDRESS.toLowerCase(), threshold: 1.25 });
+    const res = await post(env, '/v1/alerts/telegram/link', await signed(1.25, { address: wallet.address.toLowerCase() }));
     expect(res.status).toBe(200);
     const body = (await res.json()) as { url: string; expiresAt: number };
     const token = body.url.match(/^https:\/\/t\.me\/SkateAlertsBot\?start=([A-Za-z0-9_-]{32})$/)?.[1];
     expect(token).toBeDefined();
     expect(body.expiresAt).toBeGreaterThan(Date.now());
     // Stored checksummed.
-    expect(await consumeLink(asKv(kv), token!)).toEqual({ address: ADDRESS, threshold: 1.25 });
+    expect(await consumeLink(asKv(kv), token!)).toEqual({ address: wallet.address, threshold: 1.25 });
+  });
+
+  it('POST /v1/alerts/telegram/link refuses a missing, wrong, expired or far-off signature', async () => {
+    const kv = fakeKv();
+    const env = configured(kv);
+    const status = async (body: unknown) => (await post(env, '/v1/alerts/telegram/link', body)).status;
+    // The audit's case: someone else's address with no signature.
+    expect(await status({ address: ADDRESS, threshold: 1.05 })).toBe(400);
+    const good = await signed(1.05);
+    expect(await status({ ...good, signature: undefined })).toBe(400);
+    expect(await status({ ...good, signature: 'nope' })).toBe(400);
+    // Signed by another wallet, or over different terms.
+    expect(await status(await signed(1.05, { signer: OTHER_WALLET }))).toBe(401);
+    expect(await status({ ...good, threshold: 1.25 })).toBe(401);
+    expect(await status({ ...good, expires: good.expires + 1 })).toBe(401);
+    expect(await status({ ...good, address: ADDRESS })).toBe(401);
+    // Expired, or expiring too far ahead.
+    expect(await status(await signed(1.05, { expires: nowS() - 1 }))).toBe(401);
+    expect(await status(await signed(1.05, { expires: nowS() + LINK_SIGNATURE_MAX_S + 3_600 }))).toBe(400);
+    expect(await status({ ...good, expires: String(good.expires) })).toBe(400);
+    // Nothing was linked.
+    expect([...kv.store.keys()].filter((k) => k.startsWith('link:'))).toEqual([]);
+    expect(await status(good)).toBe(200);
   });
 
   it('POST /v1/alerts/telegram/link validates input, rate-limits, and is off without config', async () => {
@@ -331,13 +376,14 @@ describe('routes', () => {
     expect(await bad({ address: '0x48B8dEC6329b6514a56BF98aC2188602D4709cF7', threshold: 1.25 })).toBe(400);
 
     const ip = { 'cf-connecting-ip': '9.9.9.9' };
+    const body = await signed(1.05);
     for (let i = 0; i < LINK_RATE_LIMIT; i++) {
-      expect((await post(env, '/v1/alerts/telegram/link', { address: ADDRESS, threshold: 1.05 }, ip)).status).toBe(200);
+      expect((await post(env, '/v1/alerts/telegram/link', body, ip)).status).toBe(200);
     }
-    const limited = await post(env, '/v1/alerts/telegram/link', { address: ADDRESS, threshold: 1.05 }, ip);
+    const limited = await post(env, '/v1/alerts/telegram/link', body, ip);
     expect(limited.status).toBe(429);
 
-    expect((await post({}, '/v1/alerts/telegram/link', { address: ADDRESS, threshold: 1.05 })).status).toBe(503);
+    expect((await post({}, '/v1/alerts/telegram/link', body)).status).toBe(503);
   });
 
   it('POST /v1/alerts/telegram/webhook requires the secret token and replies in the response', async () => {

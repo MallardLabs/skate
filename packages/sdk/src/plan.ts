@@ -95,6 +95,25 @@ export function worstCaseEquityLossBps(swapToEquity: number, o: ProtectionOption
   return o.maxEquityLossBps === undefined ? loss : Math.min(loss, o.maxEquityLossBps);
 }
 
+/**
+ * Throws StalePriceError (or, on a delisted market, a plain error) when the price can't be used: the account factory's
+ * price guard says so (`openCheck`), or, without one, the 30-minute `priceStale`, or past `maxStalenessSeconds`.
+ */
+export function assertFreshPrice(
+  snap: MarketSnapshot,
+  o: Pick<ProtectionOptions, "maxStalenessSeconds"> = {},
+  action: "increase" | "reduce" = "increase",
+): void {
+  const age = Math.max(0, Number(snap.timestamp) - snap.priceUpdatedAt);
+  const check = snap.openCheck ?? null;
+  const blocked =
+    o.maxStalenessSeconds !== undefined ? age > o.maxStalenessSeconds : check !== null ? check !== "ok" : snap.priceStale;
+  if (!blocked) return;
+  if (check === "unlisted") throw new Error(`${snap.market.symbol} isn't open for new positions.`);
+  const maxAge = o.maxStalenessSeconds ?? (snap.guard?.maxAge[0] || FEED_STALE_AFTER_S);
+  throw new StalePriceError(snap.market.symbol, age, maxAge, action, check === "paused" ? "paused" : "stale");
+}
+
 function protection(snap: MarketSnapshot, o: ProtectionOptions, action: "increase" | "reduce") {
   const slippageBps = bpsOption("slippageBps", o.slippageBps ?? DEFAULT_SLIPPAGE_BPS);
   const maxDeviationBps = bpsOption("maxOracleDeviationBps", o.maxOracleDeviationBps ?? DEFAULT_MAX_ORACLE_DEVIATION_BPS);
@@ -103,17 +122,7 @@ function protection(snap: MarketSnapshot, o: ProtectionOptions, action: "increas
   if (!Number.isInteger(deadlineSeconds) || deadlineSeconds <= 0) throw new Error(`Invalid deadlineSeconds: ${deadlineSeconds}`);
   if (snap.oraclePrice <= 0n) throw new Error("No oracle price");
 
-  if (o.refuseWhenStale ?? action === "increase") {
-    const age = Math.max(0, Number(snap.timestamp) - snap.priceUpdatedAt);
-    const check = snap.openCheck ?? null;
-    const blocked =
-      o.maxStalenessSeconds !== undefined ? age > o.maxStalenessSeconds : check !== null ? check !== "ok" : snap.priceStale;
-    if (blocked) {
-      if (check === "unlisted") throw new Error(`${snap.market.symbol} isn't open for new positions.`);
-      const maxAge = o.maxStalenessSeconds ?? (snap.guard?.maxAge[0] || FEED_STALE_AFTER_S);
-      throw new StalePriceError(snap.market.symbol, age, maxAge, action, check === "paused" ? "paused" : "stale");
-    }
-  }
+  if (o.refuseWhenStale ?? action === "increase") assertFreshPrice(snap, o, action);
 
   const swapLossBps = maxDeviationBps + slippageBps;
   return {
@@ -469,7 +478,11 @@ export function planRepayClose(p: { snap: MarketSnapshot; position: UserPosition
   const { snap, position } = p;
   if (position.collateral === 0n && position.borrowShares === 0n) throw new Error("No position to close");
   const owes = position.borrowShares > 0n;
-  const skateFee = owes ? (p.feeOwed ?? 0n) : 0n;
+  const fee = p.feeOwed ?? 0n;
+  const skateFee = owes || position.collateral > 0n ? fee : 0n;
+  // With no debt left, the account takes the fee in collateral at the oracle price (SkateAccount._settleFee).
+  const value = collateralValue(position.collateral, snap.oraclePrice);
+  const taken = !owes && fee > 0n ? (fee >= value ? position.collateral : (position.collateral * fee + value - 1n) / value) : 0n;
   return {
     args: {
       // The debt with an accrual buffer, plus skate9's fee for an account-held position (paid from what's pulled).
@@ -485,7 +498,7 @@ export function planRepayClose(p: { snap: MarketSnapshot; position: UserPosition
       metrics: positionMetrics(snap.market, { collateral: 0n, debt: 0n }, snap.oraclePrice),
       skateFee,
     },
-    returned: position.collateral,
+    returned: position.collateral - taken,
     closes: true,
   };
 }

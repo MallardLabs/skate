@@ -42,7 +42,7 @@ interface ISkateAccountFactory {
     function keeper() external view returns (address);
     function setHasOrders(bool hasOrders) external;
     function isSuccessorAccount(address next, address owner) external view returns (bool);
-    function isPredecessorAccount(address source, address owner) external view returns (bool);
+    function predecessorFee(MarketParams calldata mp, address source, address owner) external returns (uint256);
     function checkBuy(MarketParams calldata mp, uint256 amountIn, uint256 tolerance, uint256 minOut)
         external
         view
@@ -107,7 +107,7 @@ struct Swap {
 ///   - Only the owner (directly, or through the factory's createAndCall) can open, reduce, repay or withdraw.
 ///   - Every swap is checked on-chain: at least `minOut`, and at least the oracle value less the caller's tolerance,
 ///     which can't exceed 5% on a buy or 20% on a sale. A buy that fills far above the oracle value (a price that's
-///     behind the market) is refused too. A route that pays too little, pays someone else, touches this account's own
+///     behind the market) is refused too. A route that pays this account too little, touches this account's own
 ///     Morpho position, or isn't on the factory's allowlist reverts the whole action.
 ///   - A position only grows (an open with a swap, a chunk fill) on a listed market whose oracle feeds are fresh.
 ///     Exits never need a fresh price, and a full close from the wallet needs no price at all.
@@ -251,7 +251,7 @@ contract SkateAccount {
     /// @notice Fee accrued and not yet collected, in loan token units.
     mapping(Id => uint256) public pendingFee;
     /// @dev Each position as the account's last action left it.
-    mapping(Id => Held) internal _held;
+    mapping(Id => Held) public held;
     /// @notice Tokens held for live chunk orders: never refunded, swept or spent while an order needs them.
     mapping(address => uint256) public reserved;
     mapping(Id => ChunkOrder) internal _orders;
@@ -479,7 +479,7 @@ contract SkateAccount {
         if (_orderIds.length == 0) FACTORY.setHasOrders(false);
         if (refund > 0) {
             reserved[o.market.loanToken] -= refund;
-            IERC20(o.market.loanToken).safeTransfer(owner, refund);
+            _tryTransfer(IERC20(o.market.loanToken), owner, refund);
         }
         emit OrderEnded(id, chunksLeft, refund);
     }
@@ -647,13 +647,12 @@ contract SkateAccount {
         SignedAuthorization calldata allow,
         SignedAuthorization calldata revoke
     ) external onlyOwner lock {
-        if (source != owner && !FACTORY.isPredecessorAccount(source, owner)) {
-            revert NotOwner();
-        }
         Id id = mp.id();
         if (!FACTORY.isListed(id)) revert MarketNotListed();
         _applySignature(allow);
         _accrueFee(mp, id);
+        // From an older account (which the factory checks), skate9's fee there comes along, up to now.
+        if (source != owner) pendingFee[id] += FACTORY.predecessorFee(mp, source, owner);
 
         Position memory src = MORPHO.position(id, source);
         if (src.collateral == 0 && src.borrowShares == 0) revert NothingToDo();
@@ -672,6 +671,12 @@ contract SkateAccount {
             IERC20(mp.loanToken).forceApprove(address(MORPHO), 0);
         }
         _applySignature(revoke);
+        // The older account is empty now: a checkpoint there waives the fee this account just took on, so it can't be
+        // charged twice.
+        if (source != owner) {
+            try SkateAccount(source).checkpoint(mp) {} catch {}
+        }
+        _collectFeeByBorrowing(mp, id);
         _syncTrims(mp, id);
         emit Migrated(id, source, src.collateral, debt);
         _finish(mp, id);
@@ -814,7 +819,7 @@ contract SkateAccount {
         if (last == 0) {
             _markets.push(id);
         } else if (price > last) {
-            Held memory h = _held[id];
+            Held memory h = held[id];
             uint256 shares =
                 pos.collateral >= h.collateral && h.borrowShares > pos.borrowShares ? h.borrowShares : pos.borrowShares;
             uint256 fee = shares * (price - last) / ORACLE_PRICE_SCALE * feeRate[id] / BPS;
@@ -834,7 +839,7 @@ contract SkateAccount {
         uint256 fee = pendingFee[id];
         if (fee == 0) return;
         (uint256 debt, uint256 value) = FACTORY.health(mp, address(this));
-        if (debt == 0 || (debt + fee) * BPS * WAD > value * mp.lltv * FEE_BORROW_HEADROOM_BPS) return;
+        if (debt == 0 || (debt + fee) * BPS * WAD >= value * mp.lltv * FEE_BORROW_HEADROOM_BPS) return;
         try MORPHO.borrow(mp, fee, 0, address(this), FACTORY.feeRecipient()) {
             pendingFee[id] = 0;
             emit FeeCharged(id, fee, true);
@@ -924,7 +929,7 @@ contract SkateAccount {
     /// submitted the signature first), so a front-run can't make the move revert.
     function _applySignature(SignedAuthorization calldata s) internal {
         Authorization calldata a = s.authorization;
-        if (a.authorizer != address(0) && MORPHO.isAuthorized(a.authorizer, a.authorized) != a.isAuthorized) {
+        if (a.authorizer != address(0) && MORPHO.nonce(a.authorizer) == a.nonce) {
             MORPHO.setAuthorizationWithSig(a, s.signature);
         }
     }
@@ -938,21 +943,21 @@ contract SkateAccount {
 
     function _hold(Id id) internal {
         Position memory pos = MORPHO.position(id, address(this));
-        _held[id] = Held(pos.borrowShares, pos.collateral);
+        held[id] = Held(pos.borrowShares, pos.collateral);
     }
 
     /// @dev This account's balance of `token` that no live order has reserved. Reverts if an action spent reserved
     /// tokens, so no action can.
     function _free(IERC20 token) internal view returns (uint256) {
         uint256 bal = token.balanceOf(address(this));
-        uint256 held = reserved[address(token)];
-        if (bal < held) revert ReservedSpent();
-        return bal - held;
+        uint256 kept = reserved[address(token)];
+        if (bal < kept) revert ReservedSpent();
+        return bal - kept;
     }
 
     function _refund(IERC20 token) internal {
         uint256 bal = _free(token);
-        if (bal > 0) token.safeTransfer(owner, bal);
+        if (bal > 0) _tryTransfer(token, owner, bal);
     }
 
     /// @dev A transfer that reports failure instead of reverting (a frozen fee recipient mustn't block an exit).

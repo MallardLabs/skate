@@ -1,6 +1,7 @@
 import { positionMetrics } from "@skate/sdk";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { getAddress } from "viem";
 import { tokenIconUrl } from "../components/ui";
 import { FUNDING_API_URL } from "./env";
 import { hasPosition, isYieldMarket, usePositions } from "./skate";
@@ -225,12 +226,37 @@ export function useAlertsConfig(enabled: boolean) {
   });
 }
 
-/** Asks the worker for a Telegram deep link that binds this address and threshold to the chat that opens it. */
-export async function requestTelegramLink(address: string, threshold: number): Promise<string> {
+/** How long a signed link request stays valid. */
+const LINK_SIGNATURE_TTL_S = 10 * 60;
+
+/**
+ * The message the wallet signs to ask for Telegram alerts. The worker rebuilds the same text and checks the signature,
+ * so only the wallet's owner can link its alerts to a chat. Keep it byte for byte equal to
+ * apps/worker/src/alerts/message.ts.
+ */
+export function alertsLinkMessage(address: string, threshold: number, expires: number): string {
+  return `skate9 alerts
+address: ${address}
+threshold: ${threshold}
+expires: ${expires}`;
+}
+
+/**
+ * Ask the worker for a Telegram link. `sign` signs the message with the connected wallet (personal_sign); a rejection
+ * there throws before anything is sent.
+ */
+export async function requestTelegramLink(
+  address: string,
+  threshold: number,
+  sign: (message: string) => Promise<string>,
+): Promise<string> {
+  const addr = getAddress(address);
+  const expires = Math.floor(Date.now() / 1000) + LINK_SIGNATURE_TTL_S;
+  const signature = await sign(alertsLinkMessage(addr, threshold, expires));
   const res = await fetch(`${FUNDING_API_URL}/v1/alerts/telegram/link`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json" },
-    body: JSON.stringify({ address, threshold }),
+    body: JSON.stringify({ address: addr, threshold, expires, signature }),
     signal: AbortSignal.timeout(8_000),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);

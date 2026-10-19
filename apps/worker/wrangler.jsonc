@@ -20,6 +20,9 @@
   // Telegram alerts store link tokens and subscriptions in KV. Off until bound: create the namespace with
   // `wrangler kv namespace create skate-alerts`, then uncomment the next line with the id it prints.
   // "kv_namespaces": [{ "binding": "ALERTS", "id": "<namespace id>" }],
+  // Keeper state that must outlive a run: the fee scan's cursor and retries, the chunk and trim scan cursors, and the
+  // sequencer pause. When ALERTS is bound too, list both in this one array.
+  "kv_namespaces": [{ "binding": "KEEPER", "id": "09eefaf8aa0443a5884585961cfde85b" }],
   "vars": {
     // Comma-separated; tried in order (the public Robinhood RPC intermittently rejects Cloudflare egress).
     "MAINNET_RPC_URL": "https://rpc.mainnet.chain.robinhood.com,https://robinhood.drpc.org,https://4663.rpc.thirdweb.com",
