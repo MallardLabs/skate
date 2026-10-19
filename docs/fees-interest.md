@@ -117,7 +117,9 @@ That is a new lending protocol with a cold start, so I don't recommend it.
 - It only calls Bundler3, and it authorizes a fixed list of contracts: GeneralAdapter1, Morpho's PreLiquidation, and the split-order logic if that's a separate contract.
 - The owner can always act through the account, including closing with no skate9 server running.
 
-As built (account v5): anyone can repay an account's debt straight on Morpho, so the account remembers the position it last left. If debt disappears without collateral leaving (a trim or liquidation always takes collateral), the fee is charged on the debt it last held. With no debt left to borrow against, the fee is taken in collateral at the oracle price. A fee that can't be delivered (a frozen recipient, no price) stays pending rather than blocking an exit.
+As built (account v5, kept in v6): anyone can repay an account's debt straight on Morpho, so the account remembers the position it last left. If debt disappears without collateral leaving (a trim or liquidation always takes collateral), the fee is charged on the debt it last held. With no debt left to borrow against, the fee is taken in collateral at the oracle price. A fee that can't be delivered (a frozen recipient, no price) stays pending rather than blocking an exit.
+
+Moving to a new version (v6): a fee still owed on the old account moves with the position, and the old account waives its copy once it is empty, so the fee is charged once. On the old account that shows as a `FeeWaived` event, which is not lost revenue.
 
 **What changes in this codebase.**
 - **Bundles** (`packages/sdk/src/bundles.ts`):
