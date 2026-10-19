@@ -24,8 +24,9 @@ export function MoveStrip({ view }: { view: PositionView }) {
   const wallet = useWalletState(view.market, view.holder);
   const runner = useTxRunner(refresh);
   const account = holder.data?.kind === "account" ? holder.data : null;
-  // Only markets skate9 lists (a fee or trims): the dev-only lab market stays where it is.
-  const listed = view.snap.tradeFeeBps > 0 || !!view.snap.trims;
+  // Only markets skate9 lists (a fee or trims): the dev-only lab market stays where it is. A delisted market can't be
+  // moved in (the account refuses), only closed where it is.
+  const listed = (view.snap.tradeFeeBps > 0 || !!view.snap.trims) && view.snap.openCheck !== "unlisted";
   const fromOld = view.holder.kind === "account" && !!view.holder.previous;
   if ((view.holder.kind !== "wallet" && !fromOld) || !account || !listed || !deployment || !client || !address) return null;
   const source = view.holder.address;

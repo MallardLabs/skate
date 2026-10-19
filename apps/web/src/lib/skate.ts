@@ -6,7 +6,7 @@ import {
   readPosition,
   readPreviousAccount,
   readWallet,
-  uniswapQuoter,
+  marketQuoter,
   tokenAbi,
   type Holder,
   type MarketSnapshot,
@@ -46,9 +46,10 @@ export type MarketKind = "crypto" | "stock" | "yield";
 
 /**
  * Descriptions for the known markets. `name` is the short brand name used in copy ("leverage on NVIDIA");
- * `fullName` the token's own name; `issuer` who issues a yield-bearing token ("from Maple").
+ * `fullName` the token's own name; `issuer` who issues a yield-bearing token ("from Spark"). A `retired` market takes no
+ * new positions in the app (whether or not the account factory still lists it); open ones show and close as usual.
  */
-export const MARKET_META: Record<string, { name: string; fullName?: string; kind: MarketKind; issuer?: string }> = {
+export const MARKET_META: Record<string, { name: string; fullName?: string; kind: MarketKind; issuer?: string; retired?: boolean }> = {
   NVDA: { name: "NVIDIA", kind: "stock" },
   TSLA: { name: "Tesla", kind: "stock" },
   AAPL: { name: "Apple", kind: "stock" },
@@ -59,12 +60,14 @@ export const MARKET_META: Record<string, { name: string; fullName?: string; kind
   MSTR: { name: "Strategy", kind: "stock" },
   cbBTC: { name: "Bitcoin", fullName: "Coinbase Wrapped BTC", kind: "crypto" },
   WETH: { name: "Ether", fullName: "Wrapped Ether", kind: "crypto" },
-  syrupUSDG: { name: "Syrup USDG", kind: "yield", issuer: "Maple" },
+  spUSDG: { name: "Spark Savings USDG", kind: "yield", issuer: "Spark" },
+  syrupUSDG: { name: "Syrup USDG", kind: "yield", issuer: "Maple", retired: true },
   ...(ENABLE_LAB && { LAB: { name: "Liquidation Lab", kind: "crypto" as const } }),
 };
 export const MARKET_ORDER = [
   "NVDA",
   "cbBTC",
+  "spUSDG",
   "syrupUSDG",
   "TSLA",
   "WETH",
@@ -78,6 +81,9 @@ export const MARKET_ORDER = [
 ];
 
 export const marketMeta = (symbol: string) => MARKET_META[symbol] ?? { name: symbol, kind: "crypto" as const };
+
+/** Whether a market takes new positions: not retired here, nor delisted on the account factory (a loaded snapshot). */
+export const isOpenForNew = (symbol: string, snap?: MarketSnapshot) => !marketMeta(symbol).retired && snap?.openCheck !== "unlisted";
 
 /** Yield markets live on Earn; Trade lists the rest. Case-insensitive, so it works on raw `?m=` values. */
 export const isYieldMarket = (symbol: string) =>
@@ -292,7 +298,7 @@ export function useBalances() {
 export function useQuoter() {
   const { chainId, deployment } = useNetwork();
   const client = useSkateClient(chainId);
-  return useMemo(() => (client && deployment ? uniswapQuoter(client, deployment) : undefined), [client, deployment]);
+  return useMemo(() => (client && deployment ? marketQuoter(client, deployment) : undefined), [client, deployment]);
 }
 
 /** Invalidate every Skate read on the current chain (after a transaction lands). */

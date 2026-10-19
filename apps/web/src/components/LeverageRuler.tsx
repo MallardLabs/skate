@@ -58,7 +58,7 @@ export function LeverageRuler({
   // A cap under 2× (a low-LLTV market like mainnet NVDA's 1.5×) gets a short ruler of its own, ending at the cap.
   const short = max < 2;
   const hi = short ? Math.max(Math.floor(max * 20) / 20, 1.2) : Math.max(Math.floor(max * 10) / 10, 2);
-  // A tick every 0.1×, or every 0.2× on long rulers (syrupUSDG's 7.4×) so they don't turn into a comb, or every 0.025×
+  // A tick every 0.1×, or every 0.2× on long rulers (Earn's 7.4×) so they don't turn into a comb, or every 0.025×
   // on short ones. Whole numbers (quarters on short rulers) always get one, and so does a cap that falls between steps.
   const unit = short ? 0.025 : hi - lo > 5 ? 0.2 : 0.1;
   const ticks: number[] = [];

@@ -1,10 +1,12 @@
-import { accountAbi, morphoErrors, PriceDeviationError, StalePriceError, universalRouterAbi } from "@skate/sdk";
+import { accountAbi, morphoErrors, PriceDeviationError, StalePriceError, universalRouterAbi, vaultRouterAbi } from "@skate/sdk";
 import { BaseError, decodeErrorResult, type Hex, UserRejectedRequestError } from "viem";
 import { isYieldMarket } from "./skate";
 
 const errorAbi = [
   ...universalRouterAbi,
   ...accountAbi.filter((x) => x.type === "error"),
+  // The vault router's own refusals (its TooLittleReceived is the account's, by signature).
+  ...vaultRouterAbi.filter((x) => x.type === "error" && x.name !== "TooLittleReceived"),
   { type: "error", name: "Error", inputs: [{ name: "message", type: "string" }] },
 ] as const;
 
@@ -73,6 +75,11 @@ function accountMessage(name: string, ctx: ErrorContext): string | null {
       return "Price limit is too wide.";
     case "NotSuccessor":
       return "Move isn't ready yet. Try again later.";
+    case "LeftoverBalance":
+    case "NothingToDo":
+    case "NoMinimum":
+    case "InvalidReceiver":
+      return "Vault refused the deposit or redeem. Nothing was traded.";
     default:
       return null;
   }

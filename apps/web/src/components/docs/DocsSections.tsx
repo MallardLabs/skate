@@ -261,7 +261,7 @@ const FAQ = [
   ["Who holds my tokens?", "Morpho, in a position under your own address. skate9 never holds your funds."],
   [
     "How does Earn work?",
-    "It loops syrupUSDG, Maple's yield-bearing dollar: borrow USDG against it and buy more, in one transaction. It beats holding while the borrow rate stays below the native yield. The risks: a borrow rate past break-even loses money, and closing with a swap needs the pool near Maple's rate; if it isn't, close by repaying with USDG from your wallet.",
+    "It loops spUSDG, Spark's savings dollar: borrow USDG against it and deposit that into Spark's vault too, in one transaction. It goes in and out through the vault at its rate, with no pool. It beats holding while the borrow rate stays below the savings rate. The risk: a borrow rate past break-even loses money.",
   ],
   ["Why do stock prices gap?", "Stock feeds follow market hours. Over a weekend the price stands still, then can jump at the open."],
   [

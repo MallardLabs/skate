@@ -561,11 +561,16 @@ const TOKEN_ICONS: Record<string, string> = {
   COIN: "/tokens/COIN.png",
   HOOD: "/tokens/HOOD.png",
   WETH: "/tokens/WETH.png",
+  spUSDG: "/tokens/spUSDG.svg",
   syrupUSDG: "/tokens/syrupUSDG.png",
 };
 
 /** The icon URL for a token, or null when it only has a monogram. */
 export const tokenIconUrl = (symbol: string): string | null => TOKEN_ICONS[symbol] ?? null;
+
+/** Icons with a corner badge (Spark's mark on spUSDG), drawn whole: a round crop would cut the badge off. */
+const BADGED_ICONS = new Set(["spUSDG"]);
+export const tokenIconBadged = (symbol: string) => BADGED_ICONS.has(symbol);
 
 /** Token icon, or a monogram puck for assets without one. */
 export function AssetMark({ symbol, size = 36, className }: { symbol: string; size?: number; className?: string }) {
@@ -581,7 +586,7 @@ export function AssetMark({ symbol, size = 36, className }: { symbol: string; si
         loading="lazy"
         decoding="async"
         style={style}
-        className={cn("shrink-0 rounded-full bg-white object-cover", className)}
+        className={cn(tokenIconBadged(symbol) ? "shrink-0 object-contain" : "shrink-0 rounded-full bg-white object-cover", className)}
       />
     );
   const text = symbol === "USDG" ? "$" : symbol.replace(/^(cb|w|W)/, "").slice(0, 1).toUpperCase();

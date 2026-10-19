@@ -16,7 +16,7 @@ const PAGES: Record<string, { title: string; description: string; image: string 
     description: "Leveraged longs on stocks and crypto in one transaction, for less than perp funding.",
     image: "default",
   },
-  "/earn": { title: "Earn | skate9", description: "Earn more on dollars: loop Maple's syrupUSDG in one transaction.", image: "earn" },
+  "/earn": { title: "Earn | skate9", description: "Earn more on dollars: loop Spark's spUSDG in one transaction.", image: "earn" },
   "/portfolio": { title: "Portfolio | skate9", description: "Your leveraged positions on skate9.", image: "default" },
   "/activity": { title: "Activity | skate9", description: "Your skate9 history.", image: "default" },
   "/faucet": { title: "Testnet faucet | skate9", description: "Mint test tokens and try skate9 on Robinhood Chain.", image: "faucet" },
