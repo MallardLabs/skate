@@ -12,8 +12,9 @@ import { useNetwork, useSkateClient } from "./skate";
  *   costBasis = Σ (collateralDelta × price − debtDelta)
  *
  * Skipped: liquidations and gentle trims (they return nothing to the user, so what they cost shows up as lost
- * equity), moves into a skate9 account (the same position, nothing put in), and skate9's fee borrows (a cost, not
- * money the user took out).
+ * equity), moves into a skate9 account (the same position, nothing put in), and skate9's fee borrows on older
+ * accounts (a cost, not money the user took out). skate9's fee on a trade is a cost too: it's added back to what the
+ * action put in.
  *   pnl       = equity now − costBasis
  *
  * Swaps fill near the oracle, so the swap fee paid on each action isn't counted as a loss; interest is.
@@ -44,8 +45,9 @@ export function costBasis(leg: readonly ActivityItem[], priceAt: (block: bigint)
     if (i.kind === "liquidation" || i.kind === "trim" || i.kind === "move" || i.kind === "fee") continue;
     const p = priceAt(i.blockNumber);
     if (p === undefined) return null;
-    // A fee borrowed inside an action is debt the user didn't receive.
-    sum += signedValue(i.collateralDelta, p) - (i.debtDelta - (i.fee ?? 0n));
+    // skate9's fee is a cost, not money the user took out: in USDG it's debt they didn't receive or proceeds that
+    // didn't repay debt; in the asset it's collateral withdrawn that didn't reach them.
+    sum += signedValue(i.collateralDelta, p) + collateralValue(i.feeCollateral ?? 0n, p) - (i.debtDelta - (i.fee ?? 0n));
   }
   return sum;
 }

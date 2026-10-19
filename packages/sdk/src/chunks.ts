@@ -4,7 +4,7 @@ import { accountTolerance, uniswapLeg, type AccountContext, type SwapLeg, type T
 import type { OpenArgs } from "./bundles";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { BPS, collateralValue, leverageToBps, mulDivDown, ORACLE_PRICE_SCALE } from "./math";
-import { assertFreshPrice } from "./plan";
+import { assertFreshPrice, grossOfTradeFee, tradeFee } from "./plan";
 import { positionMetrics, type PositionMetrics } from "./position";
 import type { MarketSnapshot, UserPosition } from "./reads";
 import {
@@ -73,8 +73,10 @@ export interface ChunkPlan {
   /** The first chunk's on-chain oracle tolerance. */
   firstMaxLossBps: number;
   rest: ChunkParams;
-  /** Loan token swapped in total, across every chunk. */
+  /** Loan token swapped in total, across every chunk (after skate9's fee). */
   totalIn: bigint;
+  /** skate9's fee across every chunk, in loan token (borrowed on top of what's swapped). */
+  skateFee: bigint;
   /** Collateral expected from one trade of `totalIn` now, and from the chunks if the pool recovers in between. */
   singleOut: bigint;
   chunkedOut: bigint;
@@ -117,6 +119,8 @@ export async function planChunks(p: {
   maxEquityLossBps?: number;
   /** As in planIncrease: how old a price may be (default: the factory's price guard). */
   maxStalenessSeconds?: number;
+  /** skate9's fee on each trade, in bps (the snapshot's `tradeFeeBps`): every chunk pays it on what it puts in. */
+  tradeFeeBps?: number;
 }): Promise<ChunkPlan | null> {
   const { snap, position, quoter } = p;
   assertFreshPrice(snap, p);
@@ -137,8 +141,11 @@ export async function planChunks(p: {
   const num = (L * eq) / BPS - V0;
   if (num <= 0n) return null;
   const totalIn = (num * (BPS - fee) * BPS) / ((BPS - fee) * BPS + L * fee);
-  if (totalIn <= addU) return null;
-  const totalBorrow = totalIn - addU;
+  // Each chunk pays skate9's fee on what it puts in, so the order borrows it on top: the chunks still swap totalIn.
+  const feeBps = BigInt(p.tradeFeeBps ?? 0);
+  const totalGross = grossOfTradeFee(totalIn, feeBps);
+  if (totalGross <= addU) return null;
+  const totalBorrow = totalGross - addU;
 
   const fair = (x: bigint) => oracleAmountOut(x, snap.oraclePrice, "buyCollateral");
   // Same on-chain limit as planIncrease's lossLimitBps: maxDev + slippage, capped so the whole order (totalIn) can't
@@ -160,7 +167,7 @@ export async function planChunks(p: {
   const wanted = Math.min(Math.ceil(impact / CHUNK_TARGET_IMPACT_BPS), COMFORT_CHUNKS);
   // The account refuses chunks under the market's minimum, which caps how finely an order can be split.
   const minChunk = snap.guard?.minChunk ?? 0n;
-  const cap = minChunk > 0n ? Number(totalIn / minChunk < BigInt(MAX_CHUNKS) ? totalIn / minChunk : BigInt(MAX_CHUNKS)) : MAX_CHUNKS;
+  const cap = minChunk > 0n ? Number(totalGross / minChunk < BigInt(MAX_CHUNKS) ? totalGross / minChunk : BigInt(MAX_CHUNKS)) : MAX_CHUNKS;
   if (cap < 2) return null;
   let chunks = Math.min(cap, Math.max(2, needed, wanted));
 
@@ -181,10 +188,10 @@ export async function planChunks(p: {
   const saving = chunkedOut > singleOut ? collateralValue(chunkedOut - singleOut, snap.oraclePrice) : 0n;
   const singleRefused = singleDeviationBps > budget;
 
-  // First chunk: the collateral deposit, 1/n of the USDG deposit and 1/n of the borrow.
+  // First chunk: the collateral deposit, 1/n of the USDG deposit and 1/n of the borrow, less skate9's fee on them.
   const firstLoan = addU / n;
   const firstBorrow = totalBorrow / n;
-  const firstIn = firstLoan + firstBorrow;
+  const firstIn = firstLoan + firstBorrow - tradeFee(firstLoan + firstBorrow, feeBps);
   const firstOut = firstIn === perIn ? perOut : await quoter.quote(m.pool, m.loan.address, firstIn);
   const firstMaxLossBps = limit;
   const planned = (firstOut * (BPS - slip)) / BPS;
@@ -223,6 +230,7 @@ export async function planChunks(p: {
       maxLtv,
     },
     totalIn,
+    skateFee: totalGross - totalIn,
     singleOut,
     chunkedOut,
     saving,
@@ -324,6 +332,15 @@ export function nextChunk(o: Pick<ChunkOrder, "loanLeft" | "borrowLeft" | "chunk
   const n = BigInt(o.chunksLeft);
   if (n === 0n) return { loanIn: 0n, borrow: 0n };
   return n === 1n ? { loanIn: o.loanLeft, borrow: o.borrowLeft } : { loanIn: o.loanLeft / n, borrow: o.borrowLeft / n };
+}
+
+/**
+ * What the next chunk actually swaps: its loan token put in, less skate9's fee at `feeBps` (the market's
+ * `tradeFeeBps`), which the account takes first. Quote and route the fill on this amount.
+ */
+export function nextChunkSwapIn(o: Pick<ChunkOrder, "loanLeft" | "borrowLeft" | "chunksLeft">, feeBps: number | bigint): bigint {
+  const { loanIn, borrow } = nextChunk(o);
+  return loanIn + borrow - tradeFee(loanIn + borrow, feeBps);
 }
 
 /** The keeper's fill: the next chunk through `leg`, with `minCollateralOut` from its own quote. */

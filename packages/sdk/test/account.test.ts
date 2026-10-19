@@ -1,6 +1,5 @@
 /**
- * skate9 accounts: the offline account address, the transactions the app sends through an account, and the fee math
- * that must match SkateAccount on-chain.
+ * skate9 accounts: the offline account address and the transactions the app sends through an account.
  */
 import { decodeFunctionData, getAddress, maxUint256, type Hex } from "viem";
 import { describe, expect, it } from "vitest";
@@ -9,9 +8,6 @@ import {
   accountOpenTx,
   accountReduceTx,
   accountRepayTx,
-  borrowSharePrice,
-  effectiveBorrowRate,
-  feeOwed,
   predictAccount,
   type AccountHolder,
 } from "../src/account";
@@ -121,28 +117,5 @@ describe("account transactions", () => {
 
   it("refuses a tolerance outside 0 to 100%", () => {
     expect(() => accountOpenTx({ deployment, market, account: deployed }, openArgs, 10_001)).toThrow(/tolerance/);
-  });
-});
-
-describe("skate9 fee", () => {
-  const state = { totalBorrowAssets: 1_000_000n * 10n ** 6n, totalBorrowShares: 1_000_000n * 10n ** 12n };
-
-  it("is the fee share of the interest since the checkpoint, plus anything pending", () => {
-    const before = borrowSharePrice(state);
-    // 1% interest on the whole market since the checkpoint.
-    const after = { ...state, totalBorrowAssets: (state.totalBorrowAssets * 101n) / 100n };
-    const shares = 10_000n * 10n ** 12n; // a $10,000 position
-    const owed = feeOwed({ state: after as never, skateFeeBps: 1_000 }, shares, { pendingFee: 7n, feeCheckpoint: before });
-    // $100 of interest, 10% of it, plus the 7 units already pending.
-    expect(Number(owed - 7n) / 1e6).toBeCloseTo(10, 3);
-  });
-
-  it("owes only what's pending before the first checkpoint", () => {
-    expect(feeOwed({ state: state as never, skateFeeBps: 1_000 }, 10n ** 18n, { pendingFee: 3n, feeCheckpoint: 0n })).toBe(3n);
-  });
-
-  it("puts the share on top of the borrow rate", () => {
-    expect(effectiveBorrowRate(0.063, 1_000)).toBeCloseTo(0.0693, 6);
-    expect(effectiveBorrowRate(0.042, 100)).toBeCloseTo(0.04242, 6);
   });
 });

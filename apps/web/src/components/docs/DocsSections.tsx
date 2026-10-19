@@ -253,7 +253,7 @@ export function ContractTable({ deployment, explorer }: { deployment: SkateDeplo
 
 const FAQ = [
   ["Is this real money?", "No. It runs on Robinhood Chain testnet with mock tokens. Get some from the faucet."],
-  ["When is a perp cheaper?", "On short holds. Opening and closing each cost a swap, so for a few days a perp can come out ahead."],
+  ["When is a perp cheaper?", "On short holds. Opening and closing each cost a swap and skate9's fee, so for a few days a perp can come out ahead."],
   [
     "What happens if I'm liquidated?",
     "A liquidator repays some of your debt and takes collateral at a discount. You keep the rest. Turn on alerts to hear before it gets close.",
@@ -266,11 +266,7 @@ const FAQ = [
   ["Why do stock prices gap?", "Stock feeds follow market hours. Over a weekend the price stands still, then can jump at the open."],
   [
     "What does skate9 charge?",
-    "A share of the interest: 10% on longs, 1% on Earn. It's in the borrow rate skate9 shows. You also pay the pool's swap fee and gas.",
-  ],
-  [
-    "What if I repay outside skate9?",
-    "The fee still counts that debt until skate9 sees the repayment, usually within a minute. With no debt left, it's taken from your collateral.",
+    "0.1% when you open, add to, reduce or close a position, or move one in from your wallet (0.01% on Earn). Moving from an older skate9 account, adding collateral and repaying are free. You also pay the pool's swap fee and gas.",
   ],
 ] as const;
 

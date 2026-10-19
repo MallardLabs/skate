@@ -13,7 +13,6 @@ import { ActionButton, AssetMark, IconButton, Notice, Popover, Segmented, Skelet
 import { SendsTo } from "../SendsTo";
 import { DepositTile } from "./DepositTile";
 import { fmtLevShort, fmtPct0, type CostCompare } from "./lib";
-import { paidBorrowApy, skateShareApy } from "../../lib/compare";
 import { SLIPPAGE, type Trade } from "./useTrade";
 
 const SpinIcon = ({ width, height, className }: SVGProps<SVGSVGElement>) => (
@@ -211,13 +210,14 @@ function Summary({ t, cmp, onCompare }: { t: Trade; cmp: CostCompare | null; onC
         {met.liquidationPrice !== null ? fmtPrice(met.liquidationPrice) : "None"}
       </Row>
       {snap.trims && met.liquidationPrice !== null && <TrimsRow snap={snap} liq={met.liquidationPrice} lltv={t.lltv} />}
-      <Row
-        k="Borrow APY"
-        className="lg:hidden"
-        sub={skateShareApy(snap) > 0 ? `${fmtPct(skateShareApy(snap))} to skate9` : undefined}
-      >
-        {fmtPct(paidBorrowApy(snap))}
+      <Row k="Borrow APY" className="lg:hidden">
+        {fmtPct(snap.borrowApy)}
       </Row>
+      {t.tradeFeeBps > 0 && (
+        <Row k="skate9 fee" className="lg:hidden" sub={fmtPct(t.tradeFeeBps / 10_000)}>
+          {fmtUsd(Number(p.preview.skateFee ?? 0n) / 1e6, { cents: true })}
+        </Row>
+      )}
       {cmp && (
         <div className="flex items-center justify-between gap-3 text-sm lg:hidden">
           <dt className="font-medium text-ink-2">vs. perps</dt>

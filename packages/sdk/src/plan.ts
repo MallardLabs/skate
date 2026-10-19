@@ -35,8 +35,34 @@ export interface Preview {
    * the swap's oracle value. `worstCaseSwapCost` is this plan's actual limit in USDG and never exceeds it.
    */
   maxLossBps: number;
-  /** skate9's fee this action pays from proceeds (closes of account-held positions), in USDG. */
+  /**
+   * skate9's fee on this action (positions held in a skate9 account), in USDG: on what a buy puts in, on what a sale
+   * brings back, and on collateral withdrawn (paid in the asset, valued here at the oracle price).
+   */
   skateFee?: bigint;
+}
+
+/** skate9's fee on `amount` at `feeBps`, rounded down as SkateAccount rounds it. */
+export const tradeFee = (amount: bigint, feeBps: number | bigint): bigint => (amount * BigInt(feeBps)) / BPS;
+
+/**
+ * skate9's fee on a sale, as SkateAccount.reduce charges it: on what the sale brings back or the oracle value of the
+ * collateral sold, whichever is more. The sale's proceeds must cover the repayment and this fee.
+ */
+export const saleFee = (received: bigint, fairValue: bigint, feeBps: number | bigint): bigint =>
+  tradeFee(received > fairValue ? received : fairValue, feeBps);
+
+/**
+ * The loan token to put into a buy so that, after skate9's fee comes out of it, at least `net` is swapped: the
+ * account takes `tradeFee(gross)` and swaps the rest.
+ */
+export function grossOfTradeFee(net: bigint, feeBps: number | bigint): bigint {
+  const f = BigInt(feeBps);
+  if (f === 0n || net === 0n) return net;
+  let gross = (net * BPS + BPS - f - 1n) / (BPS - f);
+  while (gross - tradeFee(gross, f) < net) gross += 1n;
+  while (gross > net && gross - 1n - tradeFee(gross - 1n, f) >= net) gross -= 1n;
+  return gross;
 }
 
 /** Swap protection settings shared by every planner. */
@@ -56,6 +82,11 @@ export interface ProtectionOptions {
   maxEquityLossBps?: number;
   /** Seconds from the snapshot's block time until the swap expires (default 600). */
   deadlineSeconds?: number;
+  /**
+   * skate9's fee on each trade, in bps (the snapshot's `tradeFeeBps` for a position held in a skate9 account; 0, the
+   * default, for one on the wallet or an older account version, which charge none).
+   */
+  tradeFeeBps?: number;
   /**
    * Price age in seconds past which the price counts as stale. Default: the account factory's price guard (the
    * snapshot's `openCheck`, the same check the account runs on-chain), or the 30-minute `priceStale` without one.
@@ -127,6 +158,7 @@ function protection(snap: MarketSnapshot, o: ProtectionOptions, action: "increas
   const swapLossBps = maxDeviationBps + slippageBps;
   return {
     slip: BigInt(slippageBps),
+    tradeFee: BigInt(bpsOption("tradeFeeBps", o.tradeFeeBps ?? 0, 101)),
     maxDeviationBps,
     deadline: snap.timestamp + BigInt(deadlineSeconds),
     /** On-chain limit vs the oracle for a swap worth `swapValue` USDG on `equity`, in bps of the swap. */
@@ -184,7 +216,9 @@ export interface IncreasePlan {
 
 /**
  * Plan an open / increase to `targetLeverage` on the whole position, optionally adding new equity.
- * Exactly one of `addCollateral` / `addLoan` is normally non-zero for a fresh position.
+ * Exactly one of `addCollateral` / `addLoan` is normally non-zero for a fresh position. With a `tradeFeeBps`, skate9's
+ * fee is borrowed on top (the last loop): the swap still buys the whole target, and the fee joins the debt, so the
+ * position lands a touch above `targetLeverage`.
  * @throws PriceDeviationError when buying the collateral would cost more than `maxOracleDeviationBps` over the oracle.
  * @throws StalePriceError on a stale price, unless `refuseWhenStale` is false.
  */
@@ -227,17 +261,21 @@ export async function planIncrease(
     "paid",
     guard.maxDeviationBps,
   );
-  // Slippage buffer on top. USDG equity covers part of it; if it over-covers, the swap simply returns more.
+  // Slippage buffer on top. USDG equity covers part of it; if it over-covers, the swap simply returns more. skate9's
+  // fee comes out of what goes in before the swap, so it's borrowed on top.
   const withBuffer = bump(needed, guard.slip);
-  const borrowAssets = withBuffer > addU ? withBuffer - addU : 0n;
+  const gross = grossOfTradeFee(withBuffer, guard.tradeFee);
+  const borrowAssets = gross > addU ? gross - addU : 0n;
   const amountIn = borrowAssets + addU;
+  const skateFee = tradeFee(amountIn, guard.tradeFee);
+  const swapIn = amountIn - skateFee;
 
-  const out = await quoter.quote(m.pool, m.loan.address, amountIn);
+  const out = await quoter.quote(m.pool, m.loan.address, swapIn);
   // Minimum output: the target (or, when USDG equity over-covers it, the quote less slippage), raised to the oracle
-  // limit on all the USDG sold. Also what's supplied up front.
-  const maxLossBps = guard.lossLimitBps(amountIn, eq);
+  // limit on all the USDG swapped. Also what's supplied up front.
+  const maxLossBps = guard.lossLimitBps(swapIn, eq);
   const planned = max(target, trim(out, guard.slip));
-  const { minOut: minCollateralOut, minPriceX36 } = swapBounds(snap, "buyCollateral", amountIn, planned, out, maxLossBps);
+  const { minOut: minCollateralOut, minPriceX36 } = swapBounds(snap, "buyCollateral", swapIn, planned, out, maxLossBps);
   const collateral = baseCollateral + out;
   const debt = position.debt + borrowAssets;
 
@@ -253,11 +291,12 @@ export async function planIncrease(
     preview: {
       collateral,
       debt,
-      swapCost: amountIn - collateralValue(out, snap.oraclePrice),
-      worstCaseSwapCost: amountIn - collateralValue(minCollateralOut, snap.oraclePrice),
+      swapCost: swapIn - collateralValue(out, snap.oraclePrice),
+      worstCaseSwapCost: swapIn - collateralValue(minCollateralOut, snap.oraclePrice),
       oracleDeviationBps,
       maxLossBps,
       metrics: positionMetrics(m, { collateral, debt }, snap.oraclePrice),
+      ...(skateFee > 0n && { skateFee }),
     },
   };
 }
@@ -280,14 +319,13 @@ export async function planDecrease(
     position: UserPosition;
     targetLeverage: number;
     quoter: Quoter;
-    /** skate9's fee owed by an account-held position; only used when the decrease turns into a full close. */
-    feeOwed?: bigint;
   } & ProtectionOptions,
 ): Promise<DecreasePlan> {
   const { snap, position, quoter } = p;
   const m = snap.market;
   const guard = protection(snap, p, "reduce");
-  const fee = poolFeeBps(snap);
+  // The sale pays the pool fee and skate9's fee on what it brings back: size it on both.
+  const fee = BPS - ((BPS - poolFeeBps(snap)) * (BPS - guard.tradeFee)) / BPS;
   const L = leverageToBps(p.targetLeverage);
 
   const V = collateralValue(position.collateral, snap.oraclePrice);
@@ -311,18 +349,17 @@ export async function planDecrease(
     expectedOut,
     maxLossBps,
   );
-  // Burn shares worth a little less than the guaranteed USDG so interest accrued before inclusion is covered.
-  const repayShares = toSharesDown(
-    trim(minLoanOut, ACCRUAL_BUFFER_BPS),
-    snap.state.totalBorrowAssets,
-    snap.state.totalBorrowShares,
-  );
+  // Burn shares worth a little less than the guaranteed USDG less skate9's fee, so interest accrued before inclusion
+  // is covered and the proceeds left over pay the fee.
+  const repayAssets = trim(minLoanOut - saleFee(minLoanOut, fair, guard.tradeFee), ACCRUAL_BUFFER_BPS);
+  const repayShares = toSharesDown(repayAssets, snap.state.totalBorrowAssets, snap.state.totalBorrowShares);
   if (repayShares >= position.borrowShares) {
     return planClose({ ...p, receive: "collateral" });
   }
 
   const collateral = position.collateral - collateralToSell;
-  const debt = position.debt - trim(minLoanOut, ACCRUAL_BUFFER_BPS);
+  const debt = position.debt - repayAssets;
+  const skateFee = saleFee(expectedOut, fair, guard.tradeFee);
   return {
     args: {
       repayShares,
@@ -340,6 +377,7 @@ export async function planDecrease(
       oracleDeviationBps,
       maxLossBps,
       metrics: positionMetrics(m, { collateral, debt }, snap.oraclePrice),
+      ...(skateFee > 0n && { skateFee }),
     },
     closes: false,
   };
@@ -357,16 +395,12 @@ export async function planClose(
     position: UserPosition;
     receive: "collateral" | "loan";
     quoter: Quoter;
-    /** skate9's fee owed by an account-held position (account.ts feeOwed). The sale covers it too. */
-    feeOwed?: bigint;
   } & ProtectionOptions,
 ): Promise<DecreasePlan> {
   const { snap, position, quoter } = p;
   const m = snap.market;
   const guard = protection(snap, p, "reduce");
-  const skateFee = p.feeOwed ?? 0n;
-  // What the sale must return: the debt with an accrual buffer, plus skate9's fee, which the account pays from it.
-  const debtAtInclusion = bump(position.debt + skateFee, ACCRUAL_BUFFER_BPS);
+  const debtAtInclusion = bump(position.debt, ACCRUAL_BUFFER_BPS);
   const eq = collateralValue(position.collateral, snap.oraclePrice) - position.debt;
   const zero = positionMetrics(m, { collateral: 0n, debt: 0n }, snap.oraclePrice);
 
@@ -384,7 +418,9 @@ export async function planClose(
       expectedOut,
       maxLossBps,
     );
-    if (minLoanOut < debtAtInclusion) throw new Error("Collateral no longer covers the debt");
+    // The account pays skate9's fee from what's left once the debt is repaid.
+    if (minLoanOut - saleFee(minLoanOut, fair, guard.tradeFee) < debtAtInclusion) throw new Error("Collateral no longer covers the debt");
+    const skateFee = saleFee(expectedOut, fair, guard.tradeFee);
     return {
       args: {
         repayShares: position.borrowShares,
@@ -402,16 +438,28 @@ export async function planClose(
         oracleDeviationBps,
         maxLossBps,
         metrics: zero,
-        skateFee,
+        ...(skateFee > 0n && { skateFee }),
       },
       closes: true,
     };
   }
 
-  // Collateral the pool wants for exactly the debt; refuse if that's too far above its oracle value.
-  const sellExact = await quoter.quoteIn(m.pool, m.collateral.address, debtAtInclusion);
+  // What the sale must bring back: the debt, plus skate9's fee on the sale, which the account pays from it. The fee is
+  // on the oracle value of what's sold when that's more than the proceeds, so size it on what's about to be sold
+  // (with the slippage buffer and a bp to spare).
+  let needed = grossOfTradeFee(debtAtInclusion, guard.tradeFee);
+  let sellExact = await quoter.quoteIn(m.pool, m.collateral.address, needed);
+  if (guard.tradeFee > 0n) {
+    const selling = collateralValue(bump(sellExact, guard.slip + 1n), snap.oraclePrice);
+    const covered = debtAtInclusion + saleFee(needed, selling, guard.tradeFee);
+    if (covered > needed) {
+      needed = covered;
+      sellExact = await quoter.quoteIn(m.pool, m.collateral.address, needed);
+    }
+  }
+  // Refuse if the collateral the pool wants for that is too far above its oracle value.
   const oracleDeviationBps = assertWithinOracle(
-    mulDivUp(debtAtInclusion, ORACLE_PRICE_SCALE, snap.oraclePrice),
+    mulDivUp(needed, ORACLE_PRICE_SCALE, snap.oraclePrice),
     sellExact,
     "paid",
     guard.maxDeviationBps,
@@ -423,15 +471,11 @@ export async function planClose(
   // The swap must cover the debt and clear the oracle limit on what it sells. Only an equity cap can make the
   // oracle limit the higher one, so only then is the expected fill worth quoting.
   const oracleMin = oracleMinOut(collateralToSell, snap.oraclePrice, "sellCollateral", maxLossBps);
-  const expectedOut = oracleMin > debtAtInclusion ? await quoter.quote(m.pool, m.collateral.address, collateralToSell) : oracleMin;
-  const { minOut: minLoanOut, minPriceX36 } = swapBounds(
-    snap,
-    "sellCollateral",
-    collateralToSell,
-    debtAtInclusion,
-    expectedOut,
-    maxLossBps,
-  );
+  const expectedOut = oracleMin > needed ? await quoter.quote(m.pool, m.collateral.address, collateralToSell) : oracleMin;
+  const { minOut: minLoanOut, minPriceX36 } = swapBounds(snap, "sellCollateral", collateralToSell, needed, expectedOut, maxLossBps);
+  // The rest comes back as the asset, less skate9's fee on it in the asset.
+  const rest = position.collateral - collateralToSell;
+  const skateFee = saleFee(needed, sold, guard.tradeFee) + collateralValue(tradeFee(rest, guard.tradeFee), snap.oraclePrice);
   return {
     args: {
       repayShares: position.borrowShares,
@@ -444,13 +488,14 @@ export async function planClose(
     preview: {
       collateral: 0n,
       debt: 0n,
-      // The swap's USDG beyond the debt comes back to the wallet, so only the fill below oracle value is a cost.
-      swapCost: collateralValue(sellExact, snap.oraclePrice) - debtAtInclusion,
+      // The swap's USDG beyond what it must bring back returns to the wallet, so only the fill below oracle value is
+      // a cost.
+      swapCost: collateralValue(sellExact, snap.oraclePrice) - needed,
       worstCaseSwapCost: sold - minLoanOut,
       oracleDeviationBps,
       maxLossBps,
       metrics: zero,
-      skateFee,
+      ...(skateFee > 0n && { skateFee }),
     },
     closes: true,
   };
@@ -472,21 +517,19 @@ const noSwap = { swapCost: 0n, worstCaseSwapCost: 0n, oracleDeviationBps: 0, max
  * Plan a close that never touches the pool: repay the whole debt with USDG from the wallet and take every unit of
  * collateral back. It pulls the debt plus ACCRUAL_BUFFER_BPS, for interest accrued before inclusion, and the bundle
  * returns what's left. With no swap there's no slippage, no MEV and no oracle limit, so it works however far the pool
- * trades from the oracle, and on a stale price.
+ * trades from the oracle, and on a stale price. Repaying is free; in a skate9 account, the collateral coming back pays
+ * skate9's fee (`tradeFeeBps`) in the asset.
  */
-export function planRepayClose(p: { snap: MarketSnapshot; position: UserPosition; feeOwed?: bigint }): RepayPlan {
+export function planRepayClose(p: { snap: MarketSnapshot; position: UserPosition; tradeFeeBps?: number }): RepayPlan {
   const { snap, position } = p;
   if (position.collateral === 0n && position.borrowShares === 0n) throw new Error("No position to close");
   const owes = position.borrowShares > 0n;
-  const fee = p.feeOwed ?? 0n;
-  const skateFee = owes || position.collateral > 0n ? fee : 0n;
-  // With no debt left, the account takes the fee in collateral at the oracle price (SkateAccount._settleFee).
-  const value = collateralValue(position.collateral, snap.oraclePrice);
-  const taken = !owes && fee > 0n ? (fee >= value ? position.collateral : (position.collateral * fee + value - 1n) / value) : 0n;
+  const taken = tradeFee(position.collateral, p.tradeFeeBps ?? 0);
+  const skateFee = collateralValue(taken, snap.oraclePrice);
   return {
     args: {
-      // The debt with an accrual buffer, plus skate9's fee for an account-held position (paid from what's pulled).
-      pull: owes ? bump(position.debt + skateFee, ACCRUAL_BUFFER_BPS) : 0n,
+      // The debt with an accrual buffer.
+      pull: owes ? bump(position.debt, ACCRUAL_BUFFER_BPS) : 0n,
       // The adapter reads the position's share balance when the bundle runs, so no dust is left behind.
       repayShares: owes ? maxUint256 : 0n,
       withdrawCollateral: position.collateral > 0n ? maxUint256 : 0n,
@@ -496,7 +539,7 @@ export function planRepayClose(p: { snap: MarketSnapshot; position: UserPosition
       debt: 0n,
       ...noSwap,
       metrics: positionMetrics(snap.market, { collateral: 0n, debt: 0n }, snap.oraclePrice),
-      skateFee,
+      ...(skateFee > 0n && { skateFee }),
     },
     returned: position.collateral - taken,
     closes: true,
@@ -507,19 +550,14 @@ export function planRepayClose(p: { snap: MarketSnapshot; position: UserPosition
  * Plan a partial repay from the wallet, no swap: burn the borrow shares `repayAssets` USDG covers and keep all the
  * collateral, so leverage drops. Shares are sized a little under the USDG pulled, so interest accrued before inclusion
  * is covered; the rest comes back. `repayAssets` at or above the debt clears it all (the collateral still stays).
+ * Repaying is free of skate9's fee.
  */
-export function planRepay(p: {
-  snap: MarketSnapshot;
-  position: UserPosition;
-  repayAssets: bigint;
-  /** skate9's fee owed by an account-held position: the account adds it to the debt first, so "all" covers it. */
-  feeOwed?: bigint;
-}): RepayPlan {
+export function planRepay(p: { snap: MarketSnapshot; position: UserPosition; repayAssets: bigint }): RepayPlan {
   const { snap, position, repayAssets } = p;
   if (repayAssets <= 0n) throw new Error("Nothing to repay");
   if (position.borrowShares === 0n) throw new Error("No debt to repay");
   const all = repayAssets >= position.debt;
-  const pull = all ? bump(position.debt + (p.feeOwed ?? 0n), ACCRUAL_BUFFER_BPS) : repayAssets;
+  const pull = all ? bump(position.debt, ACCRUAL_BUFFER_BPS) : repayAssets;
   const repayShares = all
     ? maxUint256
     : toSharesDown(trim(repayAssets, ACCRUAL_BUFFER_BPS), snap.state.totalBorrowAssets, snap.state.totalBorrowShares);

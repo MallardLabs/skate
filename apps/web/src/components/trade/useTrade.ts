@@ -26,6 +26,7 @@ import {
   hasPosition,
   isYieldMarket,
   increaseOptions,
+  tradeFeeBpsFor,
   useHolder,
   useNetwork,
   usePositions,
@@ -91,6 +92,7 @@ function chunkAsPlan(c: ChunkPlan, addC: bigint, addU: bigint, oraclePrice: bigi
       worstCaseSwapCost: (c.totalIn * BigInt(c.rest.maxOracleDeviationBps)) / 10_000n,
       oracleDeviationBps: c.chunkDeviationBps,
       maxLossBps: c.rest.maxOracleDeviationBps,
+      ...(c.skateFee > 0n && { skateFee: c.skateFee }),
     },
   };
 }
@@ -130,6 +132,8 @@ export function useTrade(market: SkateMarket) {
   // New money goes where this market's position lives: the skate9 account, or the wallet for an older position.
   const primary = useHolder();
   const holder = view?.holder ?? primary.data;
+  // skate9's fee on each trade: charged by the current account version only.
+  const tradeFeeBps = snap ? tradeFeeBpsFor(snap, holder) : 0;
   const wallet = useWalletState(market, holder);
   const quoter = useQuoter();
   const refresh = useRefreshSkate();
@@ -170,7 +174,7 @@ export function useTrade(market: SkateMarket) {
   const balance = wallet.data ? (asset === "collateral" ? wallet.data.collateralBalance : wallet.data.loanBalance) : undefined;
   const allowance = wallet.data ? (asset === "collateral" ? wallet.data.collateralAllowance : wallet.data.loanAllowance) : undefined;
 
-  const inputs = useMemo(() => ({ asset, amountRaw: amountRaw.toString(), lev, slip }), [asset, amountRaw, lev, slip]);
+  const inputs = useMemo(() => ({ asset, amountRaw: amountRaw.toString(), lev, slip, tradeFeeBps }), [asset, amountRaw, lev, slip, tradeFeeBps]);
   const settled = useDebounced(inputs, 300);
   const plan = useQuery({
     queryKey: [
@@ -195,6 +199,7 @@ export function useTrade(market: SkateMarket) {
         targetLeverage: settled.lev,
         slippageBps: settled.slip,
         ...increaseOptions(snap!),
+        tradeFeeBps: settled.tradeFeeBps,
         quoter: quoter!,
       });
       return { ...p, symbol: market.symbol };
@@ -221,6 +226,7 @@ export function useTrade(market: SkateMarket) {
         targetLeverage: settled.lev,
         slippageBps: settled.slip,
         ...increaseOptions(snap!),
+        tradeFeeBps: settled.tradeFeeBps,
         quoter: quoter!,
       });
       return { plan: c, symbol: market.symbol };
@@ -322,6 +328,7 @@ export function useTrade(market: SkateMarket) {
             targetLeverage: lev,
             slippageBps: slip,
             ...increaseOptions(fresh),
+            tradeFeeBps: tradeFeeBpsFor(fresh, h),
             quoter,
           });
           if (!c) throw new Error("Nothing to buy");
@@ -337,6 +344,7 @@ export function useTrade(market: SkateMarket) {
           targetLeverage: lev,
           slippageBps: slip,
           ...increaseOptions(fresh),
+          tradeFeeBps: tradeFeeBpsFor(fresh, h),
           quoter,
         });
         return openTx(deployment, market, h, p, authorization);
@@ -351,6 +359,8 @@ export function useTrade(market: SkateMarket) {
     deployment,
     /** Who takes this trade: the skate9 account, or the wallet for an older position. */
     holder,
+    /** skate9's fee on this trade, in bps (0 for the wallet or an older account). */
+    tradeFeeBps,
     snap,
     snapsError: snaps.isError && !snap,
     wallet: wallet.data,

@@ -7,7 +7,6 @@ import { getFunding } from './funding';
 import { CORS_HEADERS, errorMessage, json } from './http';
 import { runChunks } from './chunks/run';
 import { runTrims } from './trims/run';
-import { runFeeCheckpoints } from './fees/run';
 import { runKeeper } from './keeper/run';
 import { keeperStatus } from './keeper/status';
 import { runRates } from './rates/run';
@@ -72,15 +71,13 @@ export default {
       return;
     }
     // Every step shares the keeper's key, so they run one after another (no nonce races), each in its own catch:
-    // nothing one does can stop or fail the next. Each bounds its own time (trims and fees 20 s, chunks 30 s, a receipt
+    // nothing one does can stop or fail the next. Each bounds its own time (trims 20 s, chunks 30 s, a receipt
     // 20 s), so one slow step can't hold up the rest for long.
     ctx.waitUntil(
       (async () => {
         await step('keeper', () => runKeeper(env));
         // Gentle trims for positions sliding toward liquidation, before anything that could hold them up.
         await step('trims', () => runTrims(env));
-        // Debt repaid outside an account stops counting toward skate9's fee as soon as it's seen.
-        await step('fees', () => runFeeCheckpoints(env));
         // Chunk orders fill once the pools are pulled back to the oracle.
         await step('chunks', () => runChunks(env));
         await step('rates', () => runRates(env));

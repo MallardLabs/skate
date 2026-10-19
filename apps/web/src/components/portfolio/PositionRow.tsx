@@ -5,7 +5,6 @@ import { memo, useCallback, useId, useState, type ReactNode } from "react";
 import type { Hash } from "viem";
 import { cn } from "../../lib/cn";
 import { heldFor, netApy } from "../../lib/earn";
-import { paidBorrowApy } from "../../lib/compare";
 import { fmtLev, fmtPrice, fmtUsd } from "../../lib/format";
 import { pnlFrom, type PnlStatus, type PnlTone } from "../../lib/pnl";
 import { isYieldMarket, type PositionView } from "../../lib/skate";
@@ -189,7 +188,7 @@ export const PositionRow = memo(function PositionRow({
           <dl className="hidden items-start gap-4 sm:flex">
             <Col label="Net APY" className="min-w-[64px]">
               <span className="text-[15px] font-semibold">
-                <LoopApy symbol={sym} borrowApy={paidBorrowApy(snap)} leverage={metrics.leverage} />
+                <LoopApy symbol={sym} borrowApy={snap.borrowApy} leverage={metrics.leverage} />
               </span>
             </Col>
             <Col label="Equity" className="min-w-[80px]">
@@ -251,7 +250,7 @@ export const PositionRow = memo(function PositionRow({
       {danger ? (
         <Notice tone="danger" icon={TriangleAlert} lead={dangerLead} className="mt-3.5" trail={reduceButton} />
       ) : (
-        loop && <LoopRateNotice symbol={sym} borrowApy={paidBorrowApy(snap)} leverage={metrics.leverage} trail={reduceButton} />
+        loop && <LoopRateNotice symbol={sym} borrowApy={snap.borrowApy} leverage={metrics.leverage} trail={reduceButton} />
       )}
       <OrderStrip symbol={sym} />
       <MoveStrip view={view} />

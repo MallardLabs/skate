@@ -98,18 +98,20 @@ contract SkateAccountTest is SkateAccountBase {
 
     function test_open_throughApprovingRouter() public {
         SkateAccount.OpenParams memory p = openArgs(10e18, 30_000, urSwap(address(d.usdg)));
+        // The account approves what it swaps: the borrow less skate9's fee.
         p.swap = Swap({
             target: address(aggregator),
             spender: address(aggregator),
             prefund: false,
             data: abi.encodeCall(
                 MockAggregator.swap,
-                (d.uniswap.universalRouter, market(NVDA).poolKey, address(d.usdg), p.borrowAssets, acct)
+                (d.uniswap.universalRouter, market(NVDA).poolKey, address(d.usdg), afterFee(p.borrowAssets), acct)
             )
         });
         vm.prank(user);
         factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
         assertGt(pos(NVDA, acct).collateral, 30e18);
+        assertEq(d.usdg.balanceOf(treasury), p.borrowAssets - afterFee(p.borrowAssets));
         assertEq(d.usdg.allowance(acct, address(aggregator)), 0, "approval reset after the swap");
     }
 
@@ -147,7 +149,7 @@ contract SkateAccountTest is SkateAccountBase {
             target: address(thief),
             spender: address(thief),
             prefund: false,
-            data: abi.encodeCall(MockThief.swap, (address(d.usdg), p.borrowAssets, attacker))
+            data: abi.encodeCall(MockThief.swap, (address(d.usdg), afterFee(p.borrowAssets), attacker))
         });
         vm.prank(user);
         vm.expectRevert(abi.encodeWithSelector(SkateAccount.TooLittleReceived.selector, 0, p.minCollateralOut));
@@ -215,72 +217,6 @@ contract SkateAccountTest is SkateAccountBase {
         vm.prank(user);
         vm.expectPartialRevert(SkateAccount.TooLittleReceived.selector);
         account().reduce(p);
-    }
-
-    /* FEE */
-
-    function test_fee_isTenPercentOfInterest() public {
-        openFirst(10e18, 30_000);
-        uint256 debt0 = owed();
-        vm.warp(block.timestamp + 30 days);
-        uint256 interest = owed() - debt0;
-        assertGt(interest, 0);
-
-        poke();
-        assertApproxEqAbs(d.usdg.balanceOf(treasury), interest * FEE_BPS / 10_000, 2);
-        assertEq(account().pendingFee(market(NVDA).id), 0);
-        // Collected as debt: the position now owes the interest plus the fee.
-        assertApproxEqAbs(owed(), debt0 + interest + interest / 10, 3);
-    }
-
-    function test_fee_paidFromProceedsOnClose() public {
-        openFirst(10e18, 30_000);
-        uint256 debt0 = owed();
-        vm.warp(block.timestamp + 90 days);
-        uint256 interest = owed() - debt0;
-
-        SkateAccount.ReduceParams memory p = closeArgs(true);
-        vm.prank(user);
-        account().reduce(p);
-        assertApproxEqAbs(d.usdg.balanceOf(treasury), interest / 10, 2);
-    }
-
-    function test_fee_neverChargedTwice() public {
-        openFirst(10e18, 30_000);
-        vm.warp(block.timestamp + 30 days);
-        poke();
-        uint256 first = d.usdg.balanceOf(treasury);
-        poke();
-        assertEq(d.usdg.balanceOf(treasury), first);
-    }
-
-    function test_fee_earnRateIsLower() public {
-        factory.setMarket(mp(), true, 100); // 1%
-        openFirst(10e18, 30_000);
-        uint256 debt0 = owed();
-        vm.warp(block.timestamp + 30 days);
-        uint256 interest = owed() - debt0;
-        poke();
-        assertApproxEqAbs(d.usdg.balanceOf(treasury), interest / 100, 2);
-    }
-
-    function test_fee_notBorrowedWithoutHeadroom() public {
-        openFirst(10e18, 42_000); // 4.2x: debt is ~99% of the max borrow
-        vm.warp(block.timestamp + 30 days);
-        poke();
-        assertEq(d.usdg.balanceOf(treasury), 0, "stays pending");
-        assertGt(account().pendingFee(market(NVDA).id), 0);
-
-        SkateAccount.ReduceParams memory p = closeArgs(true);
-        vm.prank(user);
-        account().reduce(p);
-        assertGt(d.usdg.balanceOf(treasury), 0, "paid at close");
-        assertEq(account().pendingFee(market(NVDA).id), 0);
-    }
-
-    function test_feeCap() public {
-        vm.expectRevert(SkateAccountFactory.FeeTooHigh.selector);
-        factory.setMarket(mp(), true, 2_501);
     }
 
     /* ACCESS */

@@ -1,5 +1,40 @@
 # Fees: how skate9 could earn
 
+## Current model (decided 2026-10-19): a fee on each trade
+
+skate9 charges **10 bps (0.1%) on longs and 1 bp on Earn** each time a position changes size. It replaces the 10% cut of interest from account v7 on.
+
+| Action | What the fee is on | How it's paid |
+|---|---|---|
+| Open, add, each chunk of a chunk order | The USDG put in (deposit plus borrow) | Taken before the swap and borrowed with the rest: the "last loop". The swap still buys the whole size the user picked, and the fee joins the debt, so leverage ends a touch above the target (about leverage × fee: 3× lands near 3.009×). |
+| Reduce or close by selling | What the sale brings back, or the oracle value of the collateral sold if that's more (so a swap route can't shrink it) | From the proceeds, which must cover the repayment and the fee. It is waived only if skate9's address can't receive it. Repaying from the wallet never needs a sale, so an exit never blocks on the fee. |
+| Withdraw the asset (closing to the asset, repaying from the wallet and withdrawing) | The asset withdrawn | In the asset. |
+| Move a position in from the wallet | The position's collateral | In the asset, as if it had been opened here. A move the fee would tip past liquidation reverts. |
+| Move a position in from an older skate9 account, add collateral, repay from the wallet | Nothing | Free (a position from an older skate9 account already paid to open) |
+
+One thing the fee doesn't cover, by design: collateral bought elsewhere and deposited pays none on the deposit (it pays on the way out). A position opened elsewhere on Morpho pays when it moves in (decided 2026-10-19), so opening elsewhere doesn't skip the fee. Opens fail closed if skate9's fee address can't receive USDG (for example if it were frozen), so keep the fee recipient an address that can, and change it with `setFeeRecipient` if it ever can't.
+
+Nothing is ever left owed. Near the leverage cap the opening fee is still taken in the same transaction: Morpho checks the position's health with the fee in its debt, so an open the fee would tip past liquidation reverts instead. The app's slider stops 5 LTV points short of that.
+
+**"% cheaper"** (decided 2026-10-19) is a year's cost on each side: interest plus the pool's and skate9's fees on opening and closing, against funding plus the perp's taker fees, spread over a year's hold. The cost panel also shows a 30-day hold, where the fees paid once weigh more ("Held 30 days: …").
+
+Code: `SkateAccount._buy`, `_chargeSale` and `_withdraw` (contracts/src/SkateAccount.sol), the rate per market in `SkateAccountFactory.marketConfig` (at most `MAX_FEE_BPS`, 1%), and the planners in `packages/sdk/src/plan.ts` (`tradeFeeBps`). The model and simulations are in `packages/sdk/src/feeRoutes.ts` and `pnpm --filter @skate/sdk fee-sim`.
+
+### How the interest cut worked, to bring it back
+
+The interest cut ran in account v3 to v6. The last commit with it is `1ff28dc` on main (the v6 account, `9f917a1`). To revert, restore these from that commit:
+
+- **Contract** (`contracts/src/SkateAccount.sol`): each clone kept `feeCheckpoint[id]` (Morpho's borrow share price when the fee was last brought up to date), `feeRate[id]`, `pendingFee[id]` and `held[id]` (the position as the account last left it). `_accrueFee` ran at the start of every action: it added `shares × (sharePrice − checkpoint) × feeRate / 10,000` to `pendingFee`, charging the held shares if debt had been repaid straight on Morpho. `_collectFeeByBorrowing` borrowed the pending fee to the fee recipient while the debt stayed under 95% of the max borrow (`FEE_BORROW_HEADROOM_BPS`); otherwise it stayed pending. `_settleFee` paid it from a sale's proceeds at close, else took it in collateral at the oracle price, else waived it. `checkpoint(mp)` let anyone bring it up to date. `migrate` carried a predecessor's pending fee (`SkateAccountFactory.predecessorFee`).
+- **Factory** (`contracts/src/SkateAccountFactory.sol`): `feeBps` was the share of interest (`MAX_FEE_BPS` 2,500), plus `borrowSharePrice`, `predecessorFee`, and the trim check that a trim line sits clear of the fee headroom (`TRIM_HEADROOM_MARGIN_BPS`). Rates: 1,000 on longs, 100 on Earn (`contracts/script/SkateSystem.sol`).
+- **SDK**: `feeOwed`, `readAccountFeeState`, `checkpointTx` and `effectiveBorrowRate` in `packages/sdk/src/account.ts`; the planners' `feeOwed` option in `plan.ts`; `skateFeeBps` on the market snapshot.
+- **Worker**: `apps/worker/src/fees/`, a keeper that checkpointed accounts after outside repays.
+- **Web**: the borrow rate shown with the cut on top ("0.63% to skate9", `lib/compare.ts`), and fee owed in the close and repay previews.
+- **Tests**: `contracts/test/SkateAccountV5Fees.t.sol` and the GEN-1, MATH-2 and LEND-2 tests in `SkateAccountV6.t.sol`.
+
+Bringing it back means a new account version: storage and the factory interface both change.
+
+## Research (2026-10-12)
+
 Researched 2026-10-12. This page compares the routes and recommends a plan. The detail, sources and code references are in [fees-interest.md](fees-interest.md) (a share of borrowers' interest) and [fees-routes.md](fees-routes.md) (everything else). Not legal advice.
 
 ## Summary
@@ -67,7 +102,7 @@ $1,000 of equity, 3× NVDA, opened from USDG and closed to USDG. Borrow is 6% an
 - **The Terms must state the fee** (`docs/legal/terms.md`).
 - **Questions for counsel** are listed in [fees-routes.md](fees-routes.md#questions-for-counsel) and [viability-and-compliance.md](viability-and-compliance.md).
 
-## Decided (2026-10-13)
+## Decided (2026-10-13, replaced 2026-10-19 by the trade fee above)
 
 - **Interest cut: 10%.** On today's rates and funding it costs a 3× NVDA long about $13 a year per $1,000 deposited. Every long market stays well ahead of the cheapest perp:
 

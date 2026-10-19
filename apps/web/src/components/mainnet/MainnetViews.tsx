@@ -4,7 +4,7 @@ import { AnimatePresence, m } from "motion/react";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAccount } from "wagmi";
 import { cn } from "../../lib/cn";
-import { paidBorrowApy, referenceLeverage, skateShareApy, snapBorrowApr, type RateInputs } from "../../lib/compare";
+import { referenceLeverage, snapBorrowApr, type RateInputs } from "../../lib/compare";
 import { openConnect } from "../../lib/connect";
 import { cleanDecimal, fmtPct, fmtPrice, fmtToken, fmtUsd } from "../../lib/format";
 import { useFunding } from "../../lib/funding";
@@ -27,8 +27,8 @@ import { ThesisLogo } from "./ThesisLogo";
  * amount and leverage can be played with; the action stays disabled because skate9 has no contracts there yet.
  */
 
-/** skate9's planned cut of the interest on longs (docs/fees-interest.md), for the cost comparison. */
-const LONG_FEE_BPS = 1_000;
+/** skate9's fee on each trade of a long (0.1%), for the preview and the cost comparison. */
+const LONG_FEE_BPS = 10;
 
 const usd = (raw: bigint) => toHuman(raw, 6);
 
@@ -238,7 +238,7 @@ function TradeView({ snap, wallet }: { snap: MainnetMarketSnapshot; wallet: Main
   const [card, cardH] = useHeight();
 
   const rates: RateInputs = useMemo(
-    () => ({ borrowRatePerSecond: snap.borrowRatePerSecond, borrowApy: snap.borrowApy, skateFeeBps: LONG_FEE_BPS, swapFeeBps: 0 }),
+    () => ({ borrowRatePerSecond: snap.borrowRatePerSecond, borrowApy: snap.borrowApy, swapFeeBps: 0, tradeFeeBps: LONG_FEE_BPS }),
     [snap.borrowRatePerSecond, snap.borrowApy],
   );
   const refCmp = useMemo(() => costCompare(rates, rows, refLev), [rates, rows, refLev]);
@@ -257,6 +257,8 @@ function TradeView({ snap, wallet }: { snap: MainnetMarketSnapshot; wallet: Main
   const drop = liqPrice !== null ? 1 - liqPrice / snap.price : null;
   const health = ltv > 0 ? snap.lltv / ltv : Infinity;
   const yearly = debt * snapBorrowApr(rates);
+  // skate9's fee on opening: the deposit and the borrow both go into the buy.
+  const skateFee = (equity * lev * LONG_FEE_BPS) / 10_000;
 
   const widget = (
     <div ref={card} className="flex flex-col gap-2">
@@ -288,6 +290,7 @@ function TradeView({ snap, wallet }: { snap: MainnetMarketSnapshot; wallet: Main
           <Row k="Liquidation" sub={drop !== null ? `−${Math.round(drop * 100)}%` : undefined}>
             {liqPrice !== null ? fmtPrice(liqPrice) : "None"}
           </Row>
+          <Row k="skate9 fee">{fmtUsd(skateFee, { cents: true })}</Row>
           <Row k="Available to borrow">{fmtUsd(usd(snap.liquidity), { compact: true })}</Row>
         </Summary>
       )}
@@ -309,7 +312,7 @@ function TradeView({ snap, wallet }: { snap: MainnetMarketSnapshot; wallet: Main
         </Stat>
         <Stat label="Health" value={Number.isFinite(health) ? health.toFixed(2) : "—"} />
         <Stat label="Debt" value={`${debt.toLocaleString("en-US", { maximumFractionDigits: debt < 10 ? 2 : 0 })} USDG`} />
-        <Stat label="Borrow APY" value={fmtPct(paidBorrowApy(rates))} sub={`${fmtPct(skateShareApy(rates))} to skate9`} />
+        <Stat label="Borrow APY" value={fmtPct(rates.borrowApy)} />
         <Stat label="Utilization" value={fmtPct(snap.utilization, 1)} />
         <Stat label="Net cost" value={`${fmtUsd(yearly, { cents: yearly < 10 })}/yr`} sub={fmtPctTrim(yearly / equity)} />
       </dl>

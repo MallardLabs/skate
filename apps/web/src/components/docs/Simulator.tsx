@@ -60,8 +60,9 @@ export function Simulator() {
     [equity, L, move, hold, lltv, rates.price, rates.borrowApr],
   );
   const costs = useMemo(
-    () => holdingCosts(rates.rows, { equity, leverage: L, holdDays: hold, borrowApr: rates.borrowApr, swapBps: rates.swapBps }),
-    [rates.rows, equity, L, hold, rates.borrowApr, rates.swapBps],
+    () =>
+      holdingCosts(rates.rows, { equity, leverage: L, holdDays: hold, borrowApr: rates.borrowApr, swapBps: rates.swapBps, tradeFeeBps: rates.tradeFeeBps }),
+    [rates.rows, equity, L, hold, rates.borrowApr, rates.swapBps, rates.tradeFeeBps],
   );
   const perpDrop = perpLiqDrop(L);
 
@@ -523,7 +524,7 @@ function HoldingCost({ c, holdLabel, debt, exposure }: { c: SimCosts; holdLabel:
       <p className="mt-2.5 text-xs leading-normal text-ink-3 text-pretty">
         Interest on {money(debt, false)} vs funding on {money(exposure, false)}
         {range.includes("–") ? ", cheapest to median venue." : "."}
-        {c.feesFlip && ` Counting swap fees, a perp is cheaper over ${holdLabel}.`}
+        {c.feesFlip && ` Counting trading fees, a perp is cheaper over ${holdLabel}.`}
       </p>
     </section>
   );

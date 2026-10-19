@@ -1,12 +1,12 @@
 import { toHuman } from "@skate/sdk";
 import { cn } from "../../lib/cn";
 import { breakEvenBorrow, netApy } from "../../lib/earn";
-import { paidBorrowApy } from "../../lib/compare";
 import { fmtPct, fmtUsd } from "../../lib/format";
 import { useNativeYield } from "../../lib/yields";
 import { fmtApy, fmtRate } from "../earn/fmt";
 import { NetApyChart } from "../earn/NetApyChart";
 import { fmtHealth, fmtLiq, isLoopDanger } from "./fmt";
+import { Stat } from "../ui";
 import { Change, Key, type PreviewProps } from "./PayoffColumn";
 
 const usd = (raw: bigint) => toHuman(raw, 6);
@@ -15,7 +15,7 @@ const usd = (raw: bigint) => toHuman(raw, 6);
  * The manage panel's right half for a yield loop: net APY against the borrow rate (today's leverage faint behind a
  * previewed change) and the before → after numbers that matter for a loop.
  */
-export function NetApyColumn({ snap, chart, before, after, dim }: PreviewProps) {
+export function NetApyColumn({ snap, chart, before, after, swapCost, skateFee, dim }: PreviewProps) {
   const { apy: y } = useNativeYield(snap.market.symbol);
   const b = before.metrics;
   const a = after?.metrics;
@@ -23,9 +23,9 @@ export function NetApyColumn({ snap, chart, before, after, dim }: PreviewProps) 
   const lev = Number.isFinite(chart.leverage) ? Math.min(chart.leverage, 50) : 50;
   const riskTone = a && isLoopDanger(a.healthFactor) ? "down" : undefined;
   // A closed loop has no leverage left to earn on.
-  const apyAt = (L: number) => (Number.isFinite(L) ? fmtApy(netApy(y, paidBorrowApy(snap), L)) : "—");
+  const apyAt = (L: number) => (Number.isFinite(L) ? fmtApy(netApy(y, snap.borrowApy, L)) : "—");
   const beAt = (L: number) => (Number.isFinite(L) ? fmtRate(breakEvenBorrow(y, L)) : "—");
-  const netAfter = a && Number.isFinite(a.leverage) ? netApy(y, paidBorrowApy(snap), a.leverage) : netApy(y, paidBorrowApy(snap), b.leverage);
+  const netAfter = a && Number.isFinite(a.leverage) ? netApy(y, snap.borrowApy, a.leverage) : netApy(y, snap.borrowApy, b.leverage);
 
   return (
     <div className="flex min-w-0 flex-col gap-3.5">
@@ -39,7 +39,7 @@ export function NetApyColumn({ snap, chart, before, after, dim }: PreviewProps) 
         )}
       </div>
 
-      <NetApyChart yieldApy={y} borrowApy={paidBorrowApy(snap)} lev={lev} ghostLev={ghost !== undefined ? Math.min(ghost, 50) : undefined} />
+      <NetApyChart yieldApy={y} borrowApy={snap.borrowApy} lev={lev} ghostLev={ghost !== undefined ? Math.min(ghost, 50) : undefined} />
 
       <div aria-hidden className="h-px bg-line" />
 
@@ -50,6 +50,8 @@ export function NetApyColumn({ snap, chart, before, after, dim }: PreviewProps) 
         <Change label="LTV" from={fmtPct(b.ltv, 1)} to={a ? fmtPct(a.ltv, 1) : undefined} />
         <Change label="Health" from={fmtHealth(b.healthFactor)} to={a ? fmtHealth(a.healthFactor) : undefined} tone={riskTone} />
         <Change label="Debt" from={fmtUsd(usd(before.debt))} to={after ? fmtUsd(usd(after.debt)) : undefined} />
+        <Stat label="Swap fee" value={swapCost === null ? "—" : fmtUsd(usd(swapCost > 0n ? swapCost : 0n), { cents: true })} />
+        {skateFee !== undefined && <Stat label="skate9 fee" value={skateFee === null ? "—" : fmtUsd(usd(skateFee), { cents: true })} />}
       </dl>
     </div>
   );

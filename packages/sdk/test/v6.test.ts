@@ -3,7 +3,6 @@
  * one-trade path keeps (SDK-1), and the fee estimate charges the shares the account charges (MATH-2).
  */
 import { describe, expect, it } from "vitest";
-import { feeOwed } from "../src/account";
 import { planChunks } from "../src/chunks";
 import { poolKeyFor, type SkateMarket } from "../src/deployments";
 import { BPS } from "../src/math";
@@ -44,7 +43,7 @@ const snap = {
   openCheck: null,
   guard: null,
   swapFeeBps: 8,
-  skateFeeBps: 100,
+  tradeFeeBps: 100,
   trims: null,
 } as unknown as MarketSnapshot;
 
@@ -104,30 +103,12 @@ describe("SDK-1: chunk orders keep the equity cap", () => {
   });
 });
 
-describe("MATH-2: the fee estimate charges the shares the account charges", () => {
-  const shares = 100_000n * 10n ** 12n;
-  const after = { ...snap.state, totalBorrowAssets: snap.state.totalBorrowAssets * 101n / 100n };
-  const s = { state: after, skateFeeBps: 1_000 } as unknown as MarketSnapshot;
-  const checkpoint = ((snap.state.totalBorrowAssets + 1n) * 10n ** 36n) / (snap.state.totalBorrowShares + 10n ** 6n);
-  const held = { borrowShares: shares, collateral: 1_000n * 10n ** 6n };
-  const fees = { pendingFee: 0n, feeCheckpoint: checkpoint, feeRate: 1_000, held };
-
-  it("after an outside repay with the collateral untouched, charges the shares the account last held", () => {
-    const live = { borrowShares: shares / 100n, collateral: held.collateral };
-    expect(feeOwed(s, live, fees)).toBe(feeOwed(s, shares, fees));
-    expect(feeOwed(s, live, fees)).toBeGreaterThan(feeOwed(s, live.borrowShares, { ...fees, held: null }) * 50n);
-  });
-
-  it("after a trim (collateral taken too), charges the shares left", () => {
-    const live = { borrowShares: shares / 2n, collateral: held.collateral / 2n };
-    expect(feeOwed(s, live, fees)).toBe(feeOwed(s, shares / 2n, fees));
-  });
-
-  it("previews the fee taken in collateral when no debt is left", () => {
+describe("a repay-from-wallet close in a skate9 account", () => {
+  it("previews skate9's fee taken in the asset", () => {
     const position = { collateral: 1_000n * 10n ** 6n, borrowShares: 0n, debt: 0n };
-    const plan = planRepayClose({ snap, position, feeOwed: 10n * 10n ** 6n });
-    expect(plan.preview.skateFee).toBe(10n * 10n ** 6n);
-    expect(plan.returned).toBeLessThan(position.collateral);
-    expect(plan.returned).toBeGreaterThan((position.collateral * 98n) / 100n);
+    const plan = planRepayClose({ snap, position, tradeFeeBps: 10 });
+    expect(plan.returned).toBe(position.collateral - 1n * 10n ** 6n);
+    expect(plan.preview.skateFee).toBeGreaterThan(0n);
+    expect(planRepayClose({ snap, position }).returned).toBe(position.collateral);
   });
 });

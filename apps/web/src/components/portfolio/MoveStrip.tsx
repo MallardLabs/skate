@@ -1,4 +1,4 @@
-import { accountFactoryAbi, accountMigrateTx, authorizeSuccessorTx, morphoAbi, type TxRequest } from "@skate/sdk";
+import { accountFactoryAbi, accountMigrateTx, authorizeSuccessorTx, collateralValue, morphoAbi, tradeFee, type TxRequest } from "@skate/sdk";
 import { ArrowRightLeft, Scissors } from "lucide-react";
 import { useMemo } from "react";
 import { encodeFunctionData } from "viem";
@@ -6,6 +6,7 @@ import { useActivity } from "../../lib/activity";
 import { fmtUsd } from "../../lib/format";
 import { useHolder, useNetwork, useRefreshSkate, useSkateClient, useWalletState, type PositionView } from "../../lib/skate";
 import { useTxRunner } from "../../lib/tx";
+import { fmtAmount } from "./fmt";
 import { SendsTo } from "../SendsTo";
 
 /**
@@ -14,7 +15,7 @@ import { SendsTo } from "../SendsTo";
  *   permission and its revoke, and the account moves the position in one transaction and gives the permission back.
  * - Held by the wallet's account on the previous skate9 version: the old account first lets the new one take its
  *   positions over (creating the new account if needed), then the new account moves each market in.
- * skate9's fee applies from then on.
+ * Moving in from the wallet pays skate9's fee on the collateral, in the asset; moving from the old account is free.
  */
 export function MoveStrip({ view }: { view: PositionView }) {
   const { chainId, deployment, address } = useNetwork();
@@ -25,7 +26,7 @@ export function MoveStrip({ view }: { view: PositionView }) {
   const runner = useTxRunner(refresh);
   const account = holder.data?.kind === "account" ? holder.data : null;
   // Only markets skate9 lists (a fee or trims): the dev-only lab market stays where it is.
-  const listed = view.snap.skateFeeBps > 0 || !!view.snap.trims;
+  const listed = view.snap.tradeFeeBps > 0 || !!view.snap.trims;
   const fromOld = view.holder.kind === "account" && !!view.holder.previous;
   if ((view.holder.kind !== "wallet" && !fromOld) || !account || !listed || !deployment || !client || !address) return null;
   const source = view.holder.address;
@@ -46,7 +47,7 @@ export function MoveStrip({ view }: { view: PositionView }) {
       });
       return;
     }
-    // The old account lets the new one take over once (settling skate9's fee on every market); later markets only move.
+    // The old account lets the new one take over once (ending its chunk orders); later markets only move.
     const prepare: TxRequest[] = [];
     const allowed = await client.readContract({ address: deployment.morpho, abi: morphoAbi, functionName: "isAuthorized", args: [source, account.address] });
     if (!allowed) {
@@ -71,15 +72,21 @@ export function MoveStrip({ view }: { view: PositionView }) {
   const failed = runner.steps?.find((s) => s.status === "error");
   const label = active ? (active.status === "wallet" ? "Confirm in wallet" : "Moving…") : failed ? "Try again" : "Move";
   const title = fromOld ? "Held by your old skate9 account" : "Held by your wallet";
-  const hint = fromOld
-    ? "Move it to the new skate9 account. No swap."
-    : "Move it to your skate9 account for chunks and trims. No swap. skate9's fee applies after.";
+  const hint = fromOld ? "Move it to the new skate9 account. Free, no swap." : "Move it to your skate9 account for chunks and trims. No swap.";
+  // skate9's fee on a move from the wallet: a share of the collateral, taken in the asset.
+  const fee = fromOld ? 0n : tradeFee(view.position.collateral, view.snap.tradeFeeBps);
+  const feeUsd = Number(collateralValue(fee, view.snap.oraclePrice)) / 1e6;
   return (
     <div className="mt-3.5 flex items-center gap-3 rounded-2xl bg-raised px-3.5 py-2.5" onClick={(e) => e.stopPropagation()}>
       <ArrowRightLeft width={16} height={16} aria-hidden className="shrink-0 text-ink-2" />
       <div className="min-w-0 flex-1">
         <p className="truncate text-[13px] font-semibold">{title}</p>
         <p className="mt-0.5 text-xs font-medium text-ink-3">{failed?.error ?? hint}</p>
+        {!failed && fee > 0n && (
+          <p className="num mt-0.5 text-xs font-medium text-ink-3">
+            {`skate9's fee: ${Number((view.snap.tradeFeeBps / 100).toFixed(2))}% of it, ${fmtAmount(fee, view.market.collateral.decimals)} ${view.market.symbol} (${fmtUsd(feeUsd, { cents: true })}).`}
+          </p>
+        )}
         {!runner.steps && (
           <SendsTo
             chainId={chainId}

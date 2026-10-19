@@ -46,7 +46,7 @@ Robinhood Chain sequences first-come, first-served with no public mempool, so a 
 | Uniswap v4 PoolManager, V4Quoter, UniversalRouter 2.1.1 | official Robinhood Chain deployments (built from `Uniswap/universal-router` 2.1.1 source on local chains) | audited, unmodified |
 | `SkateMockToken`, `SkateMockFeed`, `SkateMarketMaker` | `contracts/src/mocks` | **testnet-only mocks** (the market maker seeds the pools and arbitrages them back to the oracle, standing in for mainnet LPs and arbitrageurs) |
 
-skate9's own on-chain code is the account system: `SkateAccountFactory` and `SkateAccount` (`contracts/src`), one small contract per wallet that holds its Morpho positions, collects skate9's share of interest, runs chunk orders and lets gentle trims in. It is unaudited. Everything else above is an audited dependency, used unmodified. Positions opened before accounts use Bundler3 bundles built client-side by `@skate/sdk`.
+skate9's own on-chain code is the account system: `SkateAccountFactory` and `SkateAccount` (`contracts/src`), one small contract per wallet that holds its Morpho positions, takes skate9's fee on each trade (0.1% on longs, 0.01% on Earn), runs chunk orders and lets gentle trims in. It is unaudited. Everything else above is an audited dependency, used unmodified. Positions opened before accounts use Bundler3 bundles built client-side by `@skate/sdk`.
 
 ## Repo layout
 

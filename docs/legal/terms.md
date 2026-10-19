@@ -1,6 +1,6 @@
 # skate9 Terms of Use
 
-Last updated: October 13, 2026
+Last updated: October 19, 2026
 
 > **In short**
 >
@@ -99,8 +99,8 @@ We don't issue, offer, sell or broker any security, arrange its sale, or extend 
 - **Your skate9 account.** New positions are held by a skate9 account: a smart contract deployed for your wallet by your first trade. Only your wallet can open, reduce, repay or withdraw through it. It isn't upgradeable, and we can't move what it holds. It hasn't been audited yet.
 - **Approvals and authorisations.** Opening or managing a position may ask you to sign token approvals that let your skate9 account move your tokens (unlimited approvals if you choose them). Positions opened before skate9 accounts may instead ask for approvals and a Morpho authorisation for Morpho's GeneralAdapter1. Approvals and authorisations stay in effect until you revoke them.
 - **Gentle trims.** Where skate9 lists them, positions in a skate9 account can be trimmed a little before Morpho's liquidation line: our keeper repays a slice of the debt and takes that much collateral plus a fee of 1–2%. Your skate9 account can switch trims off for a market. Trims only help when a price falls gradually. A price that jumps past the liquidation line, for example when a stock opens after a weekend, skips them, and the position can be liquidated in the normal way.
-- **Moving a position.** A position held directly by your wallet can be moved into your skate9 account in one transaction, without a swap. You sign a Morpho permission for your account and its revoke, and both are used in that transaction. skate9's fee applies to the position after it moves.
-- **Moving to a new skate9 version.** When skate9 releases a new account version, positions in your old account can be moved into your new one, without a swap. Your old account first lets the new one take its positions over, settling skate9's fee and ending any chunk orders, and then each position moves in its own transaction. Your old account can't take that permission back, so it stays with your new account, which only you control.
+- **Moving a position.** A position held directly by your wallet can be moved into your skate9 account in one transaction, without a swap. You sign a Morpho permission for your account and its revoke, and both are used in that transaction. Moving it in pays skate9's fee of 0.1% of the collateral (0.01% on Earn loops), taken in that collateral, as if you had opened it in skate9.
+- **Moving to a new skate9 version.** When skate9 releases a new account version, positions in your old account can be moved into your new one, without a swap. Your old account first lets the new one take its positions over, ending any chunk orders, and then each position moves in its own transaction. Moving is free. Your old account can't take that permission back, so it stays with your new account, which only you control.
 - **Chunks.** A large trade can be filled in chunks. Your transaction fills the first chunk and leaves an order in your skate9 account; our keeper fills the rest, about a minute apart, within limits your order sets: each chunk may fill up to the order's price limit under the oracle price, and fills stop if they would take the position past the order's LTV limit. Our keeper picks each chunk's route and timing within those limits. Chunks may fill at different prices, wait while a price is frozen, or not fill at all. You can cancel an order at any time, and what's unused comes back to your wallet.
 - **Failed transactions.** A transaction can fail, for example if the price moves past your slippage limit or its deadline passes. You still pay network fees.
 - **What you see.** skate9 reads balances, positions and prices from the blockchain through third-party node providers, so what it shows may be delayed or wrong. The on-chain state is what counts.
@@ -131,7 +131,7 @@ Using leverage on blockchain protocols is risky. By using skate9, you accept the
 
 ## 10. Fees and taxes
 
-skate9 takes a share of the interest on positions held in a skate9 account: 10% of the interest on longs and 1% on Earn loops. It's added to the position's debt as interest accrues, or paid from what a reduce or close returns, and it's included in the borrow rates and cost comparisons skate9 shows. If a position's debt is repaid outside skate9 (for example, directly on Morpho), the fee is charged on the debt your account last held, up to the time skate9 records the repayment, usually within a minute. If no debt is left to add the fee to and no USDG comes back from the action, the fee is taken from the collateral at the oracle price. A fee that can't be collected that way, for example because skate9's fee address can't receive the token, is waived. Positions held directly by your wallet aren't charged. Others set the other costs you pay, including:
+skate9 charges a fee each time a position held in a skate9 account changes size: 0.1% on longs and 0.01% on Earn loops. On an open or an increase, including each chunk of a chunk order, it's charged on the USDG put in (your deposit plus what's borrowed) and is borrowed along with the rest, so it's added to the position's debt in the same transaction. On a reduce or close that sells collateral, it's charged on the USDG the sale returns, or on the oracle value of the collateral sold if that's higher, and paid from the sale. On collateral you withdraw, it's charged in that collateral. Moving a position in from your wallet pays the fee on its collateral, in that collateral. Moving a position from your account on an older skate9 version, adding collateral and repaying debt are free. If skate9's fee address can't receive a fee on an exit, the fee is waived. Positions held directly by your wallet, or in your account on an older skate9 version, aren't charged. skate9 shows the fee before you confirm and includes it in the costs and comparisons it shows. Others set the other costs you pay, including:
 
 - network (gas) fees, which aren't refunded even if a transaction fails;
 - swap pool fees and price impact;
@@ -139,7 +139,7 @@ skate9 takes a share of the interest on positions held in a skate9 account: 10% 
 - liquidation incentives, if you're liquidated; and
 - any fees set by market or vault curators.
 
-We may change skate9's fee, up to a limit of 25% of the interest, which the contracts enforce. If we do, we'll update these Terms first and show the new fee in skate9 before it applies. A fee change applies only to interest that accrues after it.
+We may change skate9's fee, up to a limit of 1% of each trade, which the contracts enforce. If we do, we'll update these Terms first and show the new fee in skate9 before it applies. A fee change applies only to trades after it.
 
 You're responsible for all taxes on your transactions and for reporting them.
 

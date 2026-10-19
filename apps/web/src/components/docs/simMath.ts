@@ -1,5 +1,5 @@
-import { leverageLimits, loopCost, perpCost, VENUES, type SkateDeployment, type VenueFunding } from "@skate/sdk";
-import { compareVenues, defaultFees, referenceLeverage } from "../../lib/compare";
+import { leverageLimits, perpCost, VENUES, type SkateDeployment, type VenueFunding } from "@skate/sdk";
+import { compareVenues, defaultFees, loopCostWithFee, referenceLeverage } from "../../lib/compare";
 import { usableVenues } from "../../lib/funding";
 import { isYieldMarket } from "../../lib/skate";
 
@@ -13,7 +13,7 @@ export const HOLDS = [
 export type HoldDays = (typeof HOLDS)[number]["days"];
 
 /** Shown, and labelled "Example", when there's no chain or funding data. Same figures as the rest of the Docs. */
-export const EXAMPLE = { borrowApr: 0.064, fundingApr: 0.081, swapBps: 30 };
+export const EXAMPLE = { borrowApr: 0.064, fundingApr: 0.081, swapBps: 30, tradeFeeBps: 10 };
 const EXAMPLE_PRICE: Record<string, number> = { NVDA: 181.92, cbBTC: 112_000, MSTR: 340 };
 export const examplePrice = (symbol: string) => EXAMPLE_PRICE[symbol] ?? 100;
 
@@ -139,7 +139,7 @@ export interface SimCosts {
   perpMid: number;
   /** 1 − loop / cheapest perp. null when perps cost nothing or pay longs. */
   save: number | null;
-  /** True when interest alone is cheaper, but the open and close fees hand the period to the cheapest perp. */
+  /** True when interest alone is cheaper, but the open and close fees (swap and skate9's) hand the period to the cheapest perp. */
   feesFlip: boolean;
   live: boolean;
 }
@@ -150,10 +150,17 @@ export interface SimCosts {
  */
 export function holdingCosts(
   rows: VenueFunding[] | undefined,
-  i: { equity: number; leverage: number; holdDays: number; borrowApr: number; swapBps: number },
+  i: { equity: number; leverage: number; holdDays: number; borrowApr: number; swapBps: number; tradeFeeBps: number },
 ): SimCosts {
   const usable = usableVenues(rows);
-  const base = { equityUsd: Math.max(i.equity, 0), leverage: i.leverage, holdDays: i.holdDays, borrowApr: i.borrowApr, swapCostBps: i.swapBps };
+  const base = {
+    equityUsd: Math.max(i.equity, 0),
+    leverage: i.leverage,
+    holdDays: i.holdDays,
+    borrowApr: i.borrowApr,
+    swapCostBps: i.swapBps,
+    tradeFeeBps: i.tradeFeeBps,
+  };
   if (usable.length) {
     const { loop, venues, cheapest } = compareVenues(usable, { ...base, fees: defaultFees() });
     const carries = venues
@@ -172,7 +179,7 @@ export function holdingCosts(
       };
     }
   }
-  const loop = loopCost(base);
+  const loop = loopCostWithFee(base);
   // Example rates: compare against the lowest taker fee any venue charges, so the fee check stays conservative.
   const takerFeeBps = Math.min(...Object.values(VENUES).map((v) => v.takerFeeBps));
   const perp = perpCost({ equityUsd: base.equityUsd, leverage: i.leverage, holdDays: i.holdDays, fundingApr: EXAMPLE.fundingApr, takerFeeBps });

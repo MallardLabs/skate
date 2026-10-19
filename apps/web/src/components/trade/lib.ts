@@ -29,43 +29,71 @@ export interface VenueCost {
   url: string;
   /** Funding rate used (yearly). */
   rate: number;
-  /** Yearly funding as a share of equity at the chosen leverage. */
+  /** Yearly cost as a share of equity at the chosen leverage: funding, plus taker fees on opening and closing. */
   pct: number;
 }
 
 export interface CostCompare {
-  /** skate9's yearly interest as a share of equity. */
+  /** skate9's yearly cost as a share of equity: interest, plus the pool's and skate9's fees on opening and closing. */
   loopPct: number;
   perpMin: number;
   perpMax: number;
-  /** 1 − loop / cheapest perp. Negative when perps are cheaper right now. */
+  /** 1 − loop / cheapest perp, held a year. Negative when perps are cheaper right now. */
   save: number;
+  /** The same over a short hold, where the fees paid once weigh more. */
+  short: { days: number; save: number };
   /** Cheapest first. */
   venues: VenueCost[];
 }
 
-/** skate9 against every perp venue listing the asset, as yearly carry on equity at `lev`. */
+/** The short hold the cost panel also prices. */
+export const SHORT_HOLD_DAYS = 30;
+
+/**
+ * skate9 against every perp venue listing the asset, as yearly cost on equity at `lev`: interest or funding, plus the
+ * fees paid on opening and closing (the pool's and skate9's, or the perp's taker fee), spread over a year's hold.
+ */
 export function costCompare(snap: RateInputs | undefined, rows: VenueFunding[] | undefined, lev: number): CostCompare | null {
   const usable = usableVenues(rows);
   if (!snap || !usable.length || lev <= 1) return null;
   const borrowApr = snapBorrowApr(snap);
+  const fees = defaultFees();
   const { venues } = compareVenues(usable, {
     equityUsd: 1_000,
     leverage: lev,
     holdDays: 365,
     borrowApr,
     swapCostBps: snapSwapBps(snap),
-    fees: defaultFees(),
+    tradeFeeBps: snap.tradeFeeBps,
+    fees,
   });
+  // Fees paid once, on opening and closing, as a share of equity: on the whole position each way.
+  const oneOff = (bps: number) => (2 * lev * bps) / 10_000;
   const list = venues
     .filter((v): v is typeof v & { rate: number } => v.rate !== null)
-    .map((v) => ({ venue: v.funding.venue, name: v.name, url: v.funding.marketUrl, rate: v.rate, pct: perpCarryOnEquity(v.rate, lev) }))
+    .map((v) => {
+      const taker = oneOff(fees[v.funding.venue] ?? 0);
+      return { venue: v.funding.venue, name: v.name, url: v.funding.marketUrl, rate: v.rate, pct: perpCarryOnEquity(v.rate, lev) + taker, taker };
+    })
     .sort((a, b) => a.pct - b.pct);
   const first = list[0];
   const last = list[list.length - 1];
   if (!first || !last || !(first.pct > 0)) return null;
-  const loopPct = loopCarryOnEquity(borrowApr, lev);
-  return { loopPct, perpMin: first.pct, perpMax: last.pct, save: 1 - loopPct / first.pct, venues: list };
+  const loopFees = oneOff(snapSwapBps(snap) + snap.tradeFeeBps);
+  const loopCarry = loopCarryOnEquity(borrowApr, lev);
+  const loopPct = loopCarry + loopFees;
+  // Over a short hold, interest and funding shrink with time but the fees paid once don't.
+  const t = SHORT_HOLD_DAYS / 365;
+  const loopShort = loopCarry * t + loopFees;
+  const perpShort = Math.min(...list.map((v) => (v.pct - v.taker) * t + v.taker));
+  return {
+    loopPct,
+    perpMin: first.pct,
+    perpMax: last.pct,
+    save: 1 - loopPct / first.pct,
+    short: { days: SHORT_HOLD_DAYS, save: perpShort > 0 ? 1 - loopShort / perpShort : -1 },
+    venues: list.map(({ taker: _, ...v }) => v),
+  };
 }
 
 /** Tracks a media query (e.g. the desktop breakpoint) without a resize listener per component. */

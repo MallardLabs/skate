@@ -75,7 +75,7 @@ const snap: MarketSnapshot = {
   // A pool 5% below the rate would refuse a swap close; the repay doesn't care.
   poolPrice: usdToOraclePrice(market, 0.96),
   poolDeviationBps: 537,
-  skateFeeBps: 0,
+  tradeFeeBps: 0,
   trims: null,
 };
 
