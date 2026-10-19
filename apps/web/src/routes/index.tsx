@@ -3,6 +3,7 @@ import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { AnimatePresence, m } from "motion/react";
 import { useCallback, useMemo, useState } from "react";
 import { useEarnHeadline } from "../components/earn/useEarnHeadline";
+import { MainnetTrade } from "../components/mainnet/MainnetViews";
 import { NoMarkets } from "../components/NoMarkets";
 import { Hero, type HeroItem } from "../components/trade/Hero";
 import { costCompare, marketSavings, useMedia } from "../components/trade/lib";
@@ -11,6 +12,7 @@ import { TradeWidget, type WidgetView } from "../components/trade/TradeWidget";
 import { useTrade } from "../components/trade/useTrade";
 import { useFunding } from "../lib/funding";
 import { useLastSeen } from "../lib/lastSeen";
+import { useViewNetwork } from "../lib/network";
 import { FUNDING_ASSET, isYieldMarket, sortMarkets, useNetwork, useSnapshots } from "../lib/skate";
 import { useTitle } from "../lib/useTitle";
 
@@ -28,10 +30,12 @@ function Trade() {
   const { m: wanted } = Route.useSearch();
   const navigate = useNavigate({ from: "/" });
   const { deployment, chainId, status } = useNetwork();
+  const net = useViewNetwork();
   const markets = useMemo(() => (deployment ? sortMarkets(deployment.markets.filter((x) => !isYieldMarket(x.symbol))) : []), [deployment]);
   const market = markets.find((x) => x.symbol.toLowerCase() === wanted?.toLowerCase()) ?? markets[0];
   const select = useCallback((symbol: string) => void navigate({ search: { m: symbol } }), [navigate]);
 
+  if (net === "mainnet") return <MainnetTrade />;
   if (!market) return <NoMarkets status={status} chainId={chainId} />;
   return <TradeMarket market={market} markets={markets} onSelect={select} />;
 }

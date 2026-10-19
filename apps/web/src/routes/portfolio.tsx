@@ -3,11 +3,13 @@ import { createFileRoute } from "@tanstack/react-router";
 import { TriangleAlert } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import type { Hash } from "viem";
+import { MainnetPortfolio } from "../components/mainnet/MainnetViews";
 import { PositionRow } from "../components/portfolio/PositionRow";
 import { ClosedNotice, ConnectCard, EmptyCard, NetworkCard, RowsSkeleton } from "../components/portfolio/states";
 import { Totals, TotalsSkeleton } from "../components/portfolio/Totals";
 import { ShareSheet, type ShareData } from "../components/ShareSheet";
 import { Notice } from "../components/ui";
+import { useViewNetwork } from "../lib/network";
 import { pnlFrom, useCostBasis, type PnlStatus } from "../lib/pnl";
 import { hasPosition, isYieldMarket, sortMarkets, useNetwork, usePositions } from "../lib/skate";
 import { useTitle } from "../lib/useTitle";
@@ -15,7 +17,7 @@ import { useTitle } from "../lib/useTitle";
 /** Portfolio: open positions, longs then Earn loops. `m` expands that market's position. */
 export const Route = createFileRoute("/portfolio")({
   validateSearch: (s: Record<string, unknown>): { m?: string } => (typeof s.m === "string" && s.m ? { m: s.m } : {}),
-  component: Portfolio,
+  component: PortfolioPage,
 });
 
 type Closed = { symbol: string; hash?: Hash; chainId: number };
@@ -25,6 +27,11 @@ const GROUPS = [
   { label: "Longs", yield: false },
   { label: "Earn", yield: true },
 ] as const;
+
+/** Mainnet is a read-only view; testnet is the full page. */
+function PortfolioPage() {
+  return useViewNetwork() === "mainnet" ? <MainnetPortfolio /> : <Portfolio />;
+}
 
 function Portfolio() {
   useTitle("Portfolio");

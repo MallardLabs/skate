@@ -5,16 +5,18 @@ import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Fuel } from "lucide-react"
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useId, useMemo, useState } from "react";
 import { formatEther, type Address } from "viem";
+import { MainnetOnlyTestnet } from "../components/mainnet/MainnetViews";
 import { AssetMark, Skeleton, Spinner } from "../components/ui";
 import { cn } from "../lib/cn";
 import { openConnect } from "../lib/connect";
 import { fmtToken } from "../lib/format";
+import { useViewNetwork } from "../lib/network";
 import { marketMeta, sortMarkets, useBalances, useNetwork, useRefreshSkate, useSkateClient } from "../lib/skate";
 import { useFaucetTx } from "../lib/tx";
 import { useTitle } from "../lib/useTitle";
 import { chainName, explorerTxUrl } from "../lib/wagmi";
 
-export const Route = createFileRoute("/faucet")({ component: Faucet });
+export const Route = createFileRoute("/faucet")({ component: FaucetPage });
 
 const GAS_FAUCETS = [
   { name: "Robinhood Chain faucet", url: "https://faucet.testnet.chain.robinhood.com" },
@@ -28,6 +30,11 @@ interface Token {
   symbol: string;
   name: string;
   decimals: number;
+}
+
+/** Mainnet is a read-only view; testnet is the full page. */
+function FaucetPage() {
+  return useViewNetwork() === "mainnet" ? <MainnetOnlyTestnet /> : <Faucet />;
 }
 
 function Faucet() {

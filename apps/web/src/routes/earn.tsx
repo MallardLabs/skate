@@ -5,6 +5,7 @@ import { useCallback, useMemo, useState } from "react";
 import { EarnHero } from "../components/earn/EarnHero";
 import { EarnPanel } from "../components/earn/EarnPanel";
 import { EarnWidget } from "../components/earn/EarnWidget";
+import { MainnetEarn } from "../components/mainnet/MainnetViews";
 import { NoMarkets } from "../components/NoMarkets";
 import { useMedia } from "../components/trade/lib";
 import type { WidgetView } from "../components/trade/TradeWidget";
@@ -12,6 +13,7 @@ import { useTrade } from "../components/trade/useTrade";
 import { earnRefLeverage, netApy } from "../lib/earn";
 import { paidBorrowApy } from "../lib/compare";
 import { useLastSeen } from "../lib/lastSeen";
+import { useViewNetwork } from "../lib/network";
 import { isYieldMarket, sortMarkets, useNetwork, useSnapshots } from "../lib/skate";
 import { useTitle } from "../lib/useTitle";
 import { useNativeYields } from "../lib/yields";
@@ -27,10 +29,12 @@ function Earn() {
   const { m: wanted } = Route.useSearch();
   const navigate = useNavigate({ from: "/earn" });
   const { deployment, chainId, status } = useNetwork();
+  const net = useViewNetwork();
   const markets = useMemo(() => (deployment ? sortMarkets(deployment.markets.filter((x) => isYieldMarket(x.symbol))) : []), [deployment]);
   const market = markets.find((x) => x.symbol.toLowerCase() === wanted?.toLowerCase()) ?? markets[0];
   const select = useCallback((symbol: string) => void navigate({ search: { m: symbol } }), [navigate]);
 
+  if (net === "mainnet") return <MainnetEarn />;
   if (!market) return <NoMarkets status={status} chainId={chainId} product={deployment ? "Earn" : "skate9"} />;
   return <EarnMarket market={market} markets={markets} onSelect={select} />;
 }

@@ -4,15 +4,17 @@ import { CloudOff, History, Wallet } from "lucide-react";
 import { m } from "motion/react";
 import { useMemo, useState } from "react";
 import { ActivityRow, matchesFilter, type ActivityFilter } from "../components/activity/ActivityRow";
+import { MainnetOnlyTestnet } from "../components/mainnet/MainnetViews";
 import { NetworkStateCard, stateAction, StateCard } from "../components/StateCard";
 import { Skeleton } from "../components/ui";
 import { useActivity } from "../lib/activity";
 import { cn } from "../lib/cn";
 import { openConnect } from "../lib/connect";
+import { useViewNetwork } from "../lib/network";
 import { useNetwork } from "../lib/skate";
 import { useTitle } from "../lib/useTitle";
 
-export const Route = createFileRoute("/activity")({ component: Activity });
+export const Route = createFileRoute("/activity")({ component: ActivityPage });
 
 /** Where the page's empty and gated states sit: the same height as on Portfolio. */
 const PLACE = "mt-8 sm:mt-14";
@@ -35,6 +37,11 @@ function dayLabel(ts: number | undefined, today: Date) {
   if (diff === 0) return "Today";
   if (diff === 1) return "Yesterday";
   return (d.getFullYear() === today.getFullYear() ? dayFmt : yearDayFmt).format(d);
+}
+
+/** Mainnet is a read-only view; testnet is the full page. */
+function ActivityPage() {
+  return useViewNetwork() === "mainnet" ? <MainnetOnlyTestnet /> : <Activity />;
 }
 
 function Activity() {

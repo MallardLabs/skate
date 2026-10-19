@@ -8,10 +8,12 @@ import { openConnect } from "../lib/connect";
 import { cn } from "../lib/cn";
 import { shortAddr } from "../lib/format";
 import { useIntroDone } from "../lib/intro";
+import { useViewNetwork } from "../lib/network";
 import { useNetwork } from "../lib/skate";
 import { setTheme, useTheme, type ThemePref } from "../lib/theme";
 import { chains, defaultChainId } from "../lib/wagmi";
 import { AlertsButton } from "./AlertsButton";
+import { NetworkSwitch } from "./NetworkSwitch";
 import { Logo } from "./brand";
 import { introAnimate } from "./intro/engine";
 import { useIntroEffect, useIntroMount } from "./intro/hooks";
@@ -278,6 +280,7 @@ function useScrolled(threshold = 8) {
 
 export function Header() {
   const { isConnected, status } = useNetwork();
+  const mainnet = useViewNetwork() === "mainnet";
   const scrolled = useScrolled();
   // First load: logo, nav and actions drop in, 50 ms apart.
   const intro = useIntroMount();
@@ -301,7 +304,8 @@ export function Header() {
         <NavPill ref={nav} id="top" className="hidden md:block" introAt={T.navPill.start} />
         <div ref={actions} className="flex items-center justify-self-end gap-1.5 sm:gap-2">
           {/* On the wrong network the header is just "Switch network" and •••, so it fits a phone. */}
-          {isConnected && status.kind !== "unsupported" && <AlertsButton />}
+          <NetworkSwitch />
+          {isConnected && !mainnet && status.kind !== "unsupported" && <AlertsButton />}
           <WalletButton />
         </div>
       </div>
