@@ -41,7 +41,7 @@ contract BadVault is ERC20 {
     }
 
     function deposit(uint256 assets, address receiver) external returns (uint256) {
-        if (mode == Mode.Reenters) router.deposit(IERC4626(address(this)), receiver, 1);
+        if (mode == Mode.Reenters) router.deposit(IERC4626(address(this)), receiver, 1, 1);
         uint256 pulled = mode == Mode.PullsLess ? assets / 2 : assets;
         if (mode != Mode.KeepsApproval) IERC20(asset).transferFrom(msg.sender, address(this), pulled);
         _mint(receiver, mode == Mode.FewerShares ? assets / 2 : assets);
@@ -49,7 +49,7 @@ contract BadVault is ERC20 {
     }
 
     function redeem(uint256 shares, address receiver, address owner) external returns (uint256) {
-        if (mode == Mode.Reenters) router.redeem(IERC4626(address(this)), receiver, 1);
+        if (mode == Mode.Reenters) router.redeem(IERC4626(address(this)), receiver, 1, 1);
         _burn(owner, mode == Mode.BurnsLess ? shares / 2 : shares);
         IERC20(asset).transfer(receiver, mode == Mode.PaysLess ? shares / 2 : shares);
         return shares;
@@ -63,6 +63,7 @@ contract SkateVaultRouterTest is Test {
     SkateVaultRouter internal router;
     BadVault internal bad;
     address internal acct = makeAddr("account");
+    address internal donor = makeAddr("donor");
 
     /// @dev Spark's spUSDG rate on Robinhood Chain (3.80% a year).
     uint256 internal constant VSR = 1_000_000_001_182_641_576_793_209_935;
@@ -80,22 +81,20 @@ contract SkateVaultRouterTest is Test {
         vm.warp(block.timestamp + 365 days);
     }
 
-    /// @dev What a skate9 account does: pay the router, then call it, in one transaction.
-    function _deposit(IERC4626 v, uint256 assets, uint256 minShares) internal returns (uint256) {
+    /// @dev What a skate9 account does: pay the router, then call it for that amount, in one transaction.
+    function _deposit(IERC4626 v, uint256 assets, uint256 minShares) internal returns (uint256 shares) {
         usdg.mint(acct, assets);
         vm.startPrank(acct);
         usdg.transfer(address(router), assets);
-        uint256 shares = router.deposit(v, acct, minShares);
+        shares = router.deposit(v, acct, assets, minShares);
         vm.stopPrank();
-        return shares;
     }
 
-    function _redeem(IERC4626 v, uint256 shares, uint256 minAssets) internal returns (uint256) {
+    function _redeem(IERC4626 v, uint256 shares, uint256 minAssets) internal returns (uint256 assets) {
         vm.startPrank(acct);
         IERC20(address(v)).transfer(address(router), shares);
-        uint256 assets = router.redeem(v, acct, minAssets);
+        assets = router.redeem(v, acct, shares, minAssets);
         vm.stopPrank();
-        return assets;
     }
 
     function _empty() internal view {
@@ -111,7 +110,7 @@ contract SkateVaultRouterTest is Test {
         usdg.mint(address(router), 1_000e6);
         vm.expectEmit(address(router));
         emit SkateVaultRouter.Deposited(address(vault), acct, 1_000e6, expected);
-        uint256 shares = router.deposit(IERC4626(address(vault)), acct, expected);
+        uint256 shares = router.deposit(IERC4626(address(vault)), acct, 1_000e6, expected);
         assertEq(shares, expected);
         assertEq(vault.balanceOf(acct), expected);
         // A year at 3.80%: a share is worth ~1.038 USDG, so 1,000 USDG buys ~963.4 shares.
@@ -127,7 +126,7 @@ contract SkateVaultRouterTest is Test {
         vault.transfer(address(router), shares);
         vm.expectEmit(address(router));
         emit SkateVaultRouter.Redeemed(address(vault), acct, shares, expected);
-        uint256 assets = router.redeem(IERC4626(address(vault)), acct, expected);
+        uint256 assets = router.redeem(IERC4626(address(vault)), acct, shares, expected);
         assertEq(assets, expected);
         assertEq(usdg.balanceOf(acct), expected);
         // A month of 3.80% on 1,000 USDG.
@@ -148,24 +147,63 @@ contract SkateVaultRouterTest is Test {
         _empty();
     }
 
+    /* EXACT AMOUNTS */
+
+    function test_donationCantChangeWhatADepositBuys() public {
+        // Someone sends the router USDG before the account's call: the deposit still spends exactly what the account
+        // paid, and the extra goes back to the caller (the account, which refunds its owner).
+        usdg.mint(donor, 500e6);
+        vm.prank(donor);
+        usdg.transfer(address(router), 500e6);
+        uint256 expected = vault.previewDeposit(1_000e6);
+        uint256 shares = _deposit(IERC4626(address(vault)), 1_000e6, expected);
+        assertEq(shares, expected);
+        assertEq(usdg.balanceOf(acct), 500e6, "the donation went to the caller");
+        _empty();
+    }
+
+    function test_donationCantChangeWhatARedeemSells() public {
+        uint256 shares = _deposit(IERC4626(address(vault)), 1_000e6, 1);
+        uint256 extra = _deposit(IERC4626(address(vault)), 300e6, 1);
+        vm.prank(acct);
+        vault.transfer(donor, extra);
+        vm.prank(donor);
+        vault.transfer(address(router), extra);
+        uint256 expected = vault.previewRedeem(shares);
+        assertEq(_redeem(IERC4626(address(vault)), shares, expected), expected);
+        assertEq(vault.balanceOf(acct), extra, "the donated shares went back to the caller");
+        _empty();
+    }
+
+    function test_refusesMoreThanWasPaid() public {
+        usdg.mint(address(router), 999e6);
+        vm.expectRevert(abi.encodeWithSelector(SkateVaultRouter.NotPaid.selector, 999e6, 1_000e6));
+        router.deposit(IERC4626(address(vault)), acct, 1_000e6, 1);
+        deal(address(usdg), address(router), 0);
+
+        uint256 shares = _deposit(IERC4626(address(vault)), 1_000e6, 1);
+        vm.prank(acct);
+        vault.transfer(address(router), shares);
+        vm.expectRevert(abi.encodeWithSelector(SkateVaultRouter.NotPaid.selector, shares, shares + 1));
+        router.redeem(IERC4626(address(vault)), acct, shares + 1, 1);
+    }
+
+    /* MINIMUMS AND BAD CALLS */
+
     function test_deposit_refusesBelowItsMinimum() public {
         uint256 expected = vault.previewDeposit(1_000e6);
-        usdg.mint(acct, 1_000e6);
-        vm.startPrank(acct);
-        usdg.transfer(address(router), 1_000e6);
+        usdg.mint(address(router), 1_000e6);
         vm.expectRevert(abi.encodeWithSelector(SkateVaultRouter.TooLittleReceived.selector, expected, expected + 1));
-        router.deposit(IERC4626(address(vault)), acct, expected + 1);
-        vm.stopPrank();
+        router.deposit(IERC4626(address(vault)), acct, 1_000e6, expected + 1);
     }
 
     function test_redeem_refusesBelowItsMinimum() public {
         uint256 shares = _deposit(IERC4626(address(vault)), 1_000e6, 1);
         uint256 expected = vault.previewRedeem(shares);
-        vm.startPrank(acct);
+        vm.prank(acct);
         vault.transfer(address(router), shares);
         vm.expectRevert(abi.encodeWithSelector(SkateVaultRouter.TooLittleReceived.selector, expected, expected + 1));
-        router.redeem(IERC4626(address(vault)), acct, expected + 1);
-        vm.stopPrank();
+        router.redeem(IERC4626(address(vault)), acct, shares, expected + 1);
     }
 
     function test_dustThatRoundsToNoShares_reverts() public {
@@ -173,25 +211,23 @@ contract SkateVaultRouterTest is Test {
         assertEq(vault.previewDeposit(1), 0);
         usdg.mint(address(router), 1);
         vm.expectRevert(abi.encodeWithSelector(SkateVaultRouter.TooLittleReceived.selector, 0, 1));
-        router.deposit(IERC4626(address(vault)), acct, 1);
+        router.deposit(IERC4626(address(vault)), acct, 1, 1);
     }
 
     function test_refusesNoMinimumNoReceiverAndNothing() public {
         usdg.mint(address(router), 1_000e6);
         vm.expectRevert(SkateVaultRouter.NoMinimum.selector);
-        router.deposit(IERC4626(address(vault)), acct, 0);
+        router.deposit(IERC4626(address(vault)), acct, 1_000e6, 0);
         vm.expectRevert(SkateVaultRouter.InvalidReceiver.selector);
-        router.deposit(IERC4626(address(vault)), address(0), 1);
+        router.deposit(IERC4626(address(vault)), address(0), 1_000e6, 1);
         vm.expectRevert(SkateVaultRouter.InvalidReceiver.selector);
-        router.deposit(IERC4626(address(vault)), address(router), 1);
+        router.deposit(IERC4626(address(vault)), address(router), 1_000e6, 1);
         vm.expectRevert(SkateVaultRouter.NothingToDo.selector);
-        router.redeem(IERC4626(address(vault)), acct, 1);
-
-        deal(address(usdg), address(router), 0);
+        router.deposit(IERC4626(address(vault)), acct, 0, 1);
         vm.expectRevert(SkateVaultRouter.NothingToDo.selector);
-        router.deposit(IERC4626(address(vault)), acct, 1);
+        router.redeem(IERC4626(address(vault)), acct, 0, 1);
         vm.expectRevert(SkateVaultRouter.NoMinimum.selector);
-        router.redeem(IERC4626(address(vault)), acct, 0);
+        router.redeem(IERC4626(address(vault)), acct, 1, 0);
     }
 
     function test_holdsNothingAfterAnyCall() public {
@@ -204,59 +240,70 @@ contract SkateVaultRouterTest is Test {
         assertEq(vault.balanceOf(acct), 0);
     }
 
+    function test_redeem_sparkShortOfLiquidity_reverts() public {
+        uint256 shares = _deposit(IERC4626(address(vault)), 1_000e6, 1);
+        vault.setStrictLiquidity(true);
+        vault.take(900e6);
+        vm.prank(acct);
+        vault.transfer(address(router), shares);
+        vm.expectRevert(bytes("SparkVault/insufficient-liquidity"));
+        router.redeem(IERC4626(address(vault)), acct, shares, 1);
+    }
+
     /* MISBEHAVING VAULTS */
 
     function test_badVault_fewerSharesThanReported() public {
         bad.set(BadVault.Mode.FewerShares, router);
         usdg.mint(address(router), 1_000e6);
         vm.expectRevert(abi.encodeWithSelector(SkateVaultRouter.TooLittleReceived.selector, 500e6, 1_000e6));
-        router.deposit(IERC4626(address(bad)), acct, 1_000e6);
+        router.deposit(IERC4626(address(bad)), acct, 1_000e6, 1_000e6);
     }
 
     function test_badVault_takesLessThanApproved() public {
         bad.set(BadVault.Mode.PullsLess, router);
         usdg.mint(address(router), 1_000e6);
         vm.expectRevert(abi.encodeWithSelector(SkateVaultRouter.LeftoverBalance.selector, address(usdg), 500e6));
-        router.deposit(IERC4626(address(bad)), acct, 1);
+        router.deposit(IERC4626(address(bad)), acct, 1_000e6, 1);
     }
 
     function test_badVault_takesNothing() public {
         bad.set(BadVault.Mode.KeepsApproval, router);
         usdg.mint(address(router), 1_000e6);
         vm.expectRevert(abi.encodeWithSelector(SkateVaultRouter.LeftoverBalance.selector, address(usdg), 1_000e6));
-        router.deposit(IERC4626(address(bad)), acct, 1);
+        router.deposit(IERC4626(address(bad)), acct, 1_000e6, 1);
     }
 
     function test_badVault_burnsLessThanAsked() public {
         _badShares(1_000e6);
         bad.set(BadVault.Mode.BurnsLess, router);
         vm.expectRevert(abi.encodeWithSelector(SkateVaultRouter.LeftoverBalance.selector, address(bad), 500e6));
-        router.redeem(IERC4626(address(bad)), acct, 1);
+        router.redeem(IERC4626(address(bad)), acct, 1_000e6, 1);
     }
 
     function test_badVault_paysLessThanReported() public {
         _badShares(1_000e6);
         bad.set(BadVault.Mode.PaysLess, router);
         vm.expectRevert(abi.encodeWithSelector(SkateVaultRouter.TooLittleReceived.selector, 500e6, 1_000e6));
-        router.redeem(IERC4626(address(bad)), acct, 1_000e6);
+        router.redeem(IERC4626(address(bad)), acct, 1_000e6, 1_000e6);
     }
 
     function test_badVault_cannotReenter() public {
         bad.set(BadVault.Mode.Reenters, router);
         usdg.mint(address(router), 1_000e6);
         vm.expectRevert(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
-        router.deposit(IERC4626(address(bad)), acct, 1);
+        router.deposit(IERC4626(address(bad)), acct, 1_000e6, 1);
 
+        deal(address(usdg), address(router), 0);
         _badShares(1_000e6);
         bad.set(BadVault.Mode.Reenters, router);
         vm.expectRevert(ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
-        router.redeem(IERC4626(address(bad)), acct, 1);
+        router.redeem(IERC4626(address(bad)), acct, 1_000e6, 1);
     }
 
     function test_badVault_honestPathWorks() public {
         bad.set(BadVault.Mode.Honest, router);
         usdg.mint(address(router), 1_000e6);
-        assertEq(router.deposit(IERC4626(address(bad)), acct, 1_000e6), 1_000e6);
+        assertEq(router.deposit(IERC4626(address(bad)), acct, 1_000e6, 1_000e6), 1_000e6);
         assertEq(usdg.allowance(address(router), address(bad)), 0);
     }
 
@@ -264,7 +311,7 @@ contract SkateVaultRouterTest is Test {
     function _badShares(uint256 shares) internal {
         bad.set(BadVault.Mode.Honest, router);
         usdg.mint(address(router), shares);
-        router.deposit(IERC4626(address(bad)), address(this), 1);
+        router.deposit(IERC4626(address(bad)), address(this), shares, 1);
         bad.transfer(address(router), shares);
     }
 }

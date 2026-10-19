@@ -134,4 +134,40 @@ contract SkateMockSparkVaultTest is Test {
         vault.deposit(1e6, address(vault));
         vm.stopPrank();
     }
+
+    function test_strictLiquidity_paysOnlyWhatIsIdle_asSparkDoes() public {
+        vm.prank(user);
+        uint256 shares = vault.deposit(100_000e6, user);
+        vm.warp(block.timestamp + 365 days);
+
+        vm.expectRevert();
+        vm.prank(user);
+        vault.take(1);
+        vault.setStrictLiquidity(true);
+        // Spark's Liquidity Layer has deployed all but 10k of it.
+        vault.take(90_000e6);
+        assertEq(usdg.balanceOf(address(vault)), 10_000e6);
+
+        assertEq(vault.maxWithdraw(user), 10_000e6);
+        assertEq(vault.maxRedeem(user), 10_000e6 * RAY / vault.nowChi());
+        vm.expectRevert(bytes("SparkVault/insufficient-liquidity"));
+        vault.previewRedeem(shares);
+        vm.expectRevert(bytes("SparkVault/insufficient-liquidity"));
+        vault.previewWithdraw(10_000e6 + 1);
+        vm.startPrank(user);
+        vm.expectRevert(bytes("SparkVault/insufficient-liquidity"));
+        vault.redeem(shares, user, user);
+        vm.expectRevert(bytes("SparkVault/insufficient-liquidity"));
+        vault.withdraw(10_000e6 + 1, user, user);
+        // What is idle still pays out, and nothing is minted to cover the rest.
+        vault.withdraw(10_000e6, user, user);
+        vm.stopPrank();
+        assertEq(usdg.balanceOf(address(vault)), 0);
+
+        // Off again: the shortfall is minted, as on the rest of testnet.
+        vault.setStrictLiquidity(false);
+        uint256 rest = vault.balanceOf(user);
+        vm.prank(user);
+        assertGt(vault.redeem(rest, user, user), 90_000e6);
+    }
 }

@@ -213,7 +213,7 @@ contract SkateAddMarketsTest is SkateTestBase {
                 target: address(router),
                 spender: address(0),
                 prefund: true,
-                data: abi.encodeCall(SkateVaultRouter.deposit, (IERC4626(address(vault)), acct, expected))
+                data: abi.encodeCall(SkateVaultRouter.deposit, (IERC4626(address(vault)), acct, swapIn, expected))
             })
         });
         vm.prank(user);
@@ -245,7 +245,7 @@ contract SkateAddMarketsTest is SkateTestBase {
                 target: address(router),
                 spender: address(0),
                 prefund: true,
-                data: abi.encodeCall(SkateVaultRouter.redeem, (IERC4626(address(vault)), acct, debt))
+                data: abi.encodeCall(SkateVaultRouter.redeem, (IERC4626(address(vault)), acct, shares, debt))
             })
         });
         uint256 before = d.usdg.balanceOf(user);
@@ -278,7 +278,7 @@ contract SkateAddMarketsTest is SkateTestBase {
                 target: address(router),
                 spender: address(0),
                 prefund: true,
-                data: abi.encodeCall(SkateVaultRouter.deposit, (IERC4626(address(vault)), acct, expected))
+                data: abi.encodeCall(SkateVaultRouter.deposit, (IERC4626(address(vault)), acct, swapIn, expected))
             })
         });
         vm.prank(user);

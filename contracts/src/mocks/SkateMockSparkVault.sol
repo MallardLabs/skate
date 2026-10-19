@@ -17,9 +17,11 @@ interface IMintable {
 /// V2 skate9 uses: `chi` / `rho` / `vsr` / `nowChi` / `drip`, the ERC-4626 functions with Spark's rounding (deposit
 /// and redeem round down, mint and withdraw round up), and `setVsr` within `[minVsr, maxVsr]` by a setter.
 /// @dev Deposits stay in the vault. The yield has no Spark Liquidity Layer behind it, so the vault must be a minter of
-/// the testnet USDG and mints whatever a withdrawal needs beyond what it holds: redemptions always pay out, so the
-/// max/preview functions never report Spark's "insufficient liquidity". No deposit cap, roles, permit or referral
-/// deposits. `faucet` hands out shares backed by freshly minted USDG.
+/// the testnet USDG and, by default, mints whatever a withdrawal needs beyond what it holds. With `strictLiquidity`
+/// on it behaves as Spark's does instead: it pays out only the USDG it holds idle, and previews, redeems and
+/// withdrawals past that revert "SparkVault/insufficient-liquidity" (the owner's `take` moves idle USDG out, as the
+/// Spark Liquidity Layer deploys it). No deposit cap, roles, permit or referral deposits. `faucet` hands out shares
+/// backed by freshly minted USDG.
 contract SkateMockSparkVault is ERC20, Ownable {
     using SafeERC20 for IERC20;
 
@@ -41,6 +43,8 @@ contract SkateMockSparkVault is ERC20, Ownable {
     uint256 public constant maxVsr = MAX_VSR;
 
     mapping(address => bool) public isSetter;
+    /// @notice Pay out only idle USDG, as Spark's vault does (off: mint any shortfall).
+    bool public strictLiquidity;
 
     event Deposit(address indexed sender, address indexed owner, uint256 assets, uint256 shares);
     event Withdraw(
@@ -49,6 +53,8 @@ contract SkateMockSparkVault is ERC20, Ownable {
     event Drip(uint256 chi, uint256 diff);
     event VsrSet(address indexed sender, uint256 oldVsr, uint256 newVsr);
     event SetterSet(address indexed setter, bool enabled);
+    event StrictLiquiditySet(bool on);
+    event Take(address indexed to, uint256 value);
 
     error NotSetter();
     error VsrOutOfBounds();
@@ -81,6 +87,18 @@ contract SkateMockSparkVault is ERC20, Ownable {
     function setSetter(address setter, bool enabled) external onlyOwner {
         isSetter[setter] = enabled;
         emit SetterSet(setter, enabled);
+    }
+
+    function setStrictLiquidity(bool on) external onlyOwner {
+        strictLiquidity = on;
+        emit StrictLiquiditySet(on);
+    }
+
+    /// @notice Spark's `take`: move idle USDG out of the vault.
+    function take(uint256 value) external onlyOwner {
+        _requireLiquidity(value);
+        IERC20(asset).safeTransfer(msg.sender, value);
+        emit Take(msg.sender, value);
     }
 
     /// @notice Change the savings rate from now on (what accrued so far is kept).
@@ -131,11 +149,16 @@ contract SkateMockSparkVault is ERC20, Ownable {
     }
 
     function maxWithdraw(address owner_) external view returns (uint256) {
-        return convertToAssets(balanceOf(owner_));
+        uint256 assets = convertToAssets(balanceOf(owner_));
+        uint256 idle = IERC20(asset).balanceOf(address(this));
+        return strictLiquidity && idle < assets ? idle : assets;
     }
 
     function maxRedeem(address owner_) external view returns (uint256) {
-        return balanceOf(owner_);
+        uint256 shares = balanceOf(owner_);
+        if (!strictLiquidity) return shares;
+        uint256 idleShares = IERC20(asset).balanceOf(address(this)) * RAY / nowChi();
+        return idleShares < shares ? idleShares : shares;
     }
 
     function previewDeposit(uint256 assets) external view returns (uint256) {
@@ -146,11 +169,13 @@ contract SkateMockSparkVault is ERC20, Ownable {
         return _divUp(shares * nowChi(), RAY);
     }
 
-    function previewRedeem(uint256 shares) external view returns (uint256) {
-        return convertToAssets(shares);
+    function previewRedeem(uint256 shares) external view returns (uint256 assets) {
+        assets = convertToAssets(shares);
+        _requireLiquidity(assets);
     }
 
     function previewWithdraw(uint256 assets) external view returns (uint256) {
+        _requireLiquidity(assets);
         return _divUp(assets * RAY, nowChi());
     }
 
@@ -200,11 +225,18 @@ contract SkateMockSparkVault is ERC20, Ownable {
     function _exit(uint256 assets, uint256 shares, address receiver, address owner_) internal {
         if (msg.sender != owner_) _spendAllowance(owner_, msg.sender, shares);
         _burn(owner_, shares);
-        // The yield isn't backed by anything on testnet: mint what the vault is short.
+        // The yield isn't backed by anything on testnet: mint what the vault is short, unless it is acting as Spark's.
+        _requireLiquidity(assets);
         uint256 held = IERC20(asset).balanceOf(address(this));
         if (held < assets) IMintable(asset).mint(address(this), assets - held);
         IERC20(asset).safeTransfer(receiver, assets);
         emit Withdraw(msg.sender, receiver, owner_, assets, shares);
+    }
+
+    function _requireLiquidity(uint256 assets) internal view {
+        if (strictLiquidity) {
+            require(IERC20(asset).balanceOf(address(this)) >= assets, "SparkVault/insufficient-liquidity");
+        }
     }
 
     function _divUp(uint256 x, uint256 y) internal pure returns (uint256) {
