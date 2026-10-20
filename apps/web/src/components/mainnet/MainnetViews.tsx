@@ -352,9 +352,8 @@ function EarnView({ vault, wallet }: { vault: MainnetVaultSnapshot; wallet: Main
 
   const hero = (
     <section aria-labelledby="earn-h" className="flex w-full flex-col items-center gap-2.5 text-center sm:gap-4">
-      <h1 id="earn-h" className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ink-2 sm:gap-2 sm:text-lg">
-        Lend dollars through a vault from
-        <ThesisLogo height={15} className="text-ink max-sm:h-[11px] max-sm:w-auto" />
+      <h1 id="earn-h" className="text-[13px] font-medium text-ink-2 sm:text-lg">
+        Lend dollars through a vault from <ThesisLogo height="0.84em" className="text-ink" />
       </h1>
       {/* As on testnet, the line hides while the vault earns nothing. */}
       {vault.apy > 0 && (

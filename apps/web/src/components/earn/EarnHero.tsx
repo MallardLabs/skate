@@ -4,6 +4,7 @@ import { marketMeta } from "../../lib/skate";
 import { EarnLine } from "../trade/Hero";
 import { fmtLevShort } from "../trade/lib";
 import { fmtApy } from "./fmt";
+import { SparkLogo } from "./SparkLogo";
 
 /**
  * "Earn 8.2% on USDG at 5×", in Trade's slot-machine reels: they roll whenever the rate or the leverage changes. The
@@ -25,7 +26,13 @@ export const EarnHero = memo(function EarnHero({
   return (
     <section aria-labelledby="earn-h" className="flex w-full flex-col items-center gap-2.5 text-center sm:gap-4">
       <h1 id="earn-h" className="text-[13px] font-medium text-ink-2 sm:text-lg">
-        Loop a yield-bearing dollar from <span className="font-semibold text-ink">{meta.issuer ?? meta.name}</span>
+        Loop a yield-bearing dollar from{" "}
+        {/* Sized so its letters match thesis* on mainnet's Earn. */}
+        {meta.issuer === "Spark" ? (
+          <SparkLogo height="1.16em" className="text-ink" />
+        ) : (
+          <span className="font-semibold text-ink">{meta.issuer ?? meta.name}</span>
+        )}
       </h1>
       {apy !== null && apy > 0 ? (
         <>
