@@ -1,4 +1,4 @@
-import { leverageLimits, toHuman, type MainnetMarketSnapshot, type MainnetVaultSnapshot, type MainnetWalletSnapshot } from "@skate/sdk";
+import { leverageLimits, robinhoodMainnetView, toHuman, type MainnetMarketSnapshot, type MainnetVaultSnapshot, type MainnetWalletSnapshot } from "@skate/sdk";
 import { Bitcoin, Eye, Unplug, Wallet } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -8,6 +8,7 @@ import { referenceLeverage, snapBorrowApr, type RateInputs } from "../../lib/com
 import { openConnect } from "../../lib/connect";
 import { cleanDecimal, fmtPct, fmtPrice, fmtToken, fmtUsd } from "../../lib/format";
 import { useFunding } from "../../lib/funding";
+import { useLastSeen } from "../../lib/lastSeen";
 import { useMainnet } from "../../lib/mainnet";
 import { setViewNetwork } from "../../lib/network";
 import { FUNDING_ASSET } from "../../lib/skate";
@@ -200,11 +201,16 @@ function Failed({ retry }: { retry: () => void }) {
   );
 }
 
-function Loading() {
+/** Skeletons while mainnet loads; `hero` (the last headline seen) takes the place of the top two. */
+function Loading({ hero }: { hero?: ReactNode }) {
   return (
     <div aria-busy className="flex flex-col items-center gap-5 pt-1 sm:gap-6">
-      <Skeleton className="h-6 w-72" />
-      <Skeleton className="h-[72px] w-full max-w-[560px]" />
+      {hero ?? (
+        <>
+          <Skeleton className="h-6 w-72" />
+          <Skeleton className="h-[72px] w-full max-w-[560px]" />
+        </>
+      )}
       <Skeleton className="h-[420px] w-full max-w-[440px] rounded-card" />
     </div>
   );
@@ -217,12 +223,23 @@ function useOverview() {
 
 /* ---------- Trade ---------- */
 
+/** Where the last mainnet headline is kept, for the next load's first paint. */
+const HERO_KEY = `hero:${robinhoodMainnetView.chainId}`;
+const NO_ITEMS: HeroItem[] = [];
+
 /** Trade on mainnet: the Thesis NVDA market, previewed like a testnet long. */
 export function MainnetTrade() {
   const q = useOverview();
+  // Started here, not in TradeView, so funding loads alongside the overview instead of after it.
+  useFunding();
+  const seen = useLastSeen<HeroItem[]>(HERO_KEY, undefined);
   if (q.isError && !q.data) return <Failed retry={() => void q.refetch()} />;
   const snap = q.data?.markets.find((x) => x.market.leverageable);
-  if (!q.data || !snap) return <Loading />;
+  if (!q.data || !snap) {
+    const first = seen?.[0];
+    const hero = seen && first ? <Hero items={seen} locked={undefined} symbol={first.symbol} reserve={false} earn={null} /> : undefined;
+    return <Loading hero={hero} />;
+  }
   return <TradeView snap={snap} wallet={q.data.wallet} />;
 }
 
@@ -243,7 +260,9 @@ function TradeView({ snap, wallet }: { snap: MainnetMarketSnapshot; wallet: Main
   );
   const refCmp = useMemo(() => costCompare(rates, rows, refLev), [rates, rows, refLev]);
   const cmp = useMemo(() => costCompare(rates, rows, lev), [rates, rows, lev]);
-  const items: HeroItem[] = useMemo(() => (refCmp && refCmp.save > 0 ? [{ symbol: sym, lev: refLev, save: refCmp.save }] : []), [refCmp, sym, refLev]);
+  const liveItems: HeroItem[] = useMemo(() => (refCmp && refCmp.save > 0 ? [{ symbol: sym, lev: refLev, save: refCmp.save }] : []), [refCmp, sym, refLev]);
+  // As on testnet: the headline renders from the last values seen, then rolls to live ones once funding lands.
+  const items = useLastSeen(HERO_KEY, funding.data || funding.isError ? liveItems : undefined, !!funding.data) ?? NO_ITEMS;
 
   const equity = Number(amount) || 0;
   const has = equity > 0;
