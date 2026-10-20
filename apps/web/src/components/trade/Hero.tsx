@@ -9,6 +9,7 @@ import { introAnimate, introNow, introRunning } from "../intro/engine";
 import { useIntroEffect, useIntroMount } from "../intro/hooks";
 import { css, E, rise, T } from "../intro/timeline";
 import { fmtApy } from "../earn/fmt";
+import { IssuerName } from "../earn/IssuerName";
 import type { EarnHeadline } from "../earn/useEarnHeadline";
 import { AssetMark, tokenIconUrl } from "../ui";
 import { EASE, fmtLevShort, fmtPct0 } from "./lib";
@@ -100,7 +101,7 @@ export const Hero = memo(function Hero({
       <h1 ref={eyebrow} id="trade-h" className="text-[13px] font-medium text-ink-2 sm:text-lg">
         <Roll id={phase}>{earnShown ? "Loop a yield-bearing dollar from" : "The cheapest way to get leverage on"}</Roll>{" "}
         <Roll id={name} delay={STAGGER * 2} className="font-semibold text-ink">
-          {name}
+          {earnShown ? <IssuerName name={name} /> : name}
         </Roll>
       </h1>
       {shown || earnShown ? (
