@@ -28,6 +28,8 @@ export interface NativeYield {
   apy: number;
   /** True when this is the stand-in rate rather than the live feed. */
   fallback: boolean;
+  /** The stand-in only because the feed hasn't answered yet: headlines wait rather than quote it. */
+  loading: boolean;
 }
 
 /**
@@ -48,10 +50,10 @@ export function useNativeYields(): (symbol: string) => NativeYield {
     (symbol: string) => {
       const row = assets?.[symbol];
       return row && Number.isFinite(row.apy) && row.apy >= 0 && row.apy < 1
-        ? { apy: row.apy, fallback: row.source === "fallback" }
-        : { apy: fallbackYield(symbol), fallback: true };
+        ? { apy: row.apy, fallback: row.source === "fallback", loading: false }
+        : { apy: fallbackYield(symbol), fallback: true, loading: q.isLoading };
     },
-    [assets],
+    [assets, q.isLoading],
   );
 }
 

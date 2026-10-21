@@ -12,6 +12,7 @@ import type { WidgetView } from "../components/trade/TradeWidget";
 import { useTrade } from "../components/trade/useTrade";
 import { earnRefLeverage, netApy } from "../lib/earn";
 import { useLastSeen } from "../lib/lastSeen";
+import { useMarketRates } from "../lib/marketRates";
 import { useViewNetwork } from "../lib/network";
 import { isOpenForNew, isYieldMarket, sortMarkets, useNetwork, useSnapshots } from "../lib/skate";
 import { useTitle } from "../lib/useTitle";
@@ -58,7 +59,7 @@ function EarnMarket({ market, markets, onSelect }: { market: SkateMarket; market
   const snaps = useSnapshots();
   const { chainId } = useNetwork();
   const yields = useNativeYields();
-  const yieldApy = yields(market.symbol).apy;
+  const native = yields(market.symbol);
   const desktop = useMedia("(min-width: 1024px)");
   const [view, setView] = useState<WidgetView>("form");
 
@@ -66,7 +67,10 @@ function EarnMarket({ market, markets, onSelect }: { market: SkateMarket; market
   const hasAmount = t.amountRaw > 0n;
   const heroLev = hasAmount ? t.settled.lev : earnRefLeverage(t.limits.recommendedMax);
   // The reference headline renders with the page from the last APY seen, then rolls to the live one.
-  const liveApy = t.snap ? netApy(yieldApy, t.snap.borrowApy, heroLev) : undefined;
+  // Before the snapshot, the worker's cached rates give the reference headline its live number sooner.
+  const edgeRates = useMarketRates();
+  const rates = t.snap ?? (hasAmount ? undefined : edgeRates?.[market.symbol]);
+  const liveApy = rates && !native.loading ? netApy(native.apy, rates.borrowApy, heroLev) : undefined;
   const seenApy = useLastSeen(`earn-apy:${chainId}:${market.symbol}`, hasAmount ? undefined : liveApy);
   const heroApy = liveApy ?? (hasAmount ? undefined : seenApy) ?? null;
 
@@ -84,7 +88,7 @@ function EarnMarket({ market, markets, onSelect }: { market: SkateMarket; market
         <AnimatePresence mode="popLayout">
           {showPanel && (
             <m.div key="panel" {...motion} transition={spring} className="w-full max-w-[440px] lg:w-[420px] lg:shrink-0">
-              <EarnPanel snap={t.snap!} plan={plan} current={t.planCurrent} lev={t.lev} lltv={t.lltv} yieldApy={yieldApy} tradeFeeBps={t.tradeFeeBps} />
+              <EarnPanel snap={t.snap!} plan={plan} current={t.planCurrent} lev={t.lev} lltv={t.lltv} yieldApy={native.apy} tradeFeeBps={t.tradeFeeBps} />
             </m.div>
           )}
         </AnimatePresence>

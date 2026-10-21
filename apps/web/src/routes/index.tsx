@@ -12,6 +12,7 @@ import { TradeWidget, type WidgetView } from "../components/trade/TradeWidget";
 import { useTrade } from "../components/trade/useTrade";
 import { useFunding } from "../lib/funding";
 import { useLastSeen } from "../lib/lastSeen";
+import { useMarketRates } from "../lib/marketRates";
 import { useViewNetwork } from "../lib/network";
 import { FUNDING_ASSET, isYieldMarket, sortMarkets, useNetwork, useSnapshots } from "../lib/skate";
 import { useTitle } from "../lib/useTitle";
@@ -52,6 +53,7 @@ function TradeMarket({ market, markets, onSelect }: { market: SkateMarket; marke
   const snaps = useSnapshots();
   const funding = useFunding();
   const { chainId } = useNetwork();
+  const edgeRates = useMarketRates();
   const earnLive = useEarnHeadline();
   const desktop = useMedia("(min-width: 1024px)");
   const [view, setView] = useState<WidgetView>("form");
@@ -61,20 +63,22 @@ function TradeMarket({ market, markets, onSelect }: { market: SkateMarket; marke
   const lev = t.settled.lev;
   const cmp = useMemo(() => costCompare(t.snap, rows, lev), [t.snap, rows, lev]);
 
-  // Markets where skate9 beats the cheapest perp at 3×, for the headline reels.
+  // Markets where skate9 beats the cheapest perp at 3×, for the headline reels. Until the snapshots land, the worker's
+  // cached rates (the same numbers) stand in, so a first visit's headline doesn't wait on the chain.
+  const rates = snaps.data ?? edgeRates;
   const heroItems = useMemo(() => {
     const out: HeroItem[] = [];
     for (const mk of markets) {
-      const snap = snaps.data?.[mk.symbol];
-      const s = snap && marketSavings(snap, funding.data?.assets[FUNDING_ASSET[mk.symbol] ?? ""]);
+      const r = rates?.[mk.symbol];
+      const s = r && marketSavings(mk, r, funding.data?.assets[FUNDING_ASSET[mk.symbol] ?? ""]);
       if (s && s.save > 0) out.push({ symbol: mk.symbol, ...s });
     }
     return out;
-  }, [markets, snaps.data, funding.data]);
+  }, [markets, rates, funding.data]);
   // The headline renders with the page from the last values seen, then rolls to live ones once they load.
-  const heroLive = snaps.data && (funding.data || funding.isError) ? heroItems : undefined;
+  const heroLive = rates && (funding.data || funding.isError) ? heroItems : undefined;
   const hero = useLastSeen(`hero:${chainId}`, heroLive, !!funding.data) ?? NO_ITEMS;
-  const earn = useLastSeen(`earn:${chainId}`, snaps.data ? earnLive : undefined) ?? null;
+  const earn = useLastSeen(`earn:${chainId}`, rates ? earnLive : undefined) ?? null;
   const hasAmount = t.amountRaw > 0n;
   const save = cmp?.save;
   const locked = useMemo(

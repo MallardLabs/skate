@@ -1,6 +1,6 @@
 import { defaultFees, compareVenues, loopCarryOnEquity, perpCarryOnEquity, referenceLeverage, snapBorrowApr, snapSwapBps, type RateInputs } from "../../lib/compare";
 import { usableVenues } from "../../lib/funding";
-import { leverageLimits, type MarketSnapshot, type Venue, type VenueFunding } from "@skate/sdk";
+import { leverageLimits, type SkateMarket, type Venue, type VenueFunding } from "@skate/sdk";
 import { useSyncExternalStore } from "react";
 
 /** Slower-in, soft-landing curve shared by the trade page's motion. */
@@ -17,9 +17,13 @@ export const fmtPctTrim = (n: number, digits = 1) => `${Number((n * 100).toFixed
  * A market's savings at its reference leverage (3× where allowed), against the cheapest perp: the number the trade
  * form shows for that market and leverage, so the hero and market list never promise more than a trade delivers.
  */
-export function marketSavings(snap: MarketSnapshot, rows: VenueFunding[] | undefined): { lev: number; save: number } | null {
-  const lev = referenceLeverage(leverageLimits(snap.market.params.lltv).recommendedMax);
-  const cmp = costCompare(snap, rows, lev);
+export function marketSavings(
+  market: SkateMarket,
+  rates: RateInputs,
+  rows: VenueFunding[] | undefined,
+): { lev: number; save: number } | null {
+  const lev = referenceLeverage(leverageLimits(market.params.lltv).recommendedMax);
+  const cmp = costCompare(rates, rows, lev);
   return cmp && { lev, save: cmp.save };
 }
 

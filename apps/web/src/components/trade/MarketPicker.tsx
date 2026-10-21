@@ -51,7 +51,7 @@ export function MarketPicker({
       markets.map((mk) => {
         const snap = snaps?.[mk.symbol];
         const meta = marketMeta(mk.symbol);
-        const s = snap ? marketSavings(snap, funding?.[FUNDING_ASSET[mk.symbol] ?? ""]) : null;
+        const s = snap ? marketSavings(mk, snap, funding?.[FUNDING_ASSET[mk.symbol] ?? ""]) : null;
         return {
           symbol: mk.symbol,
           name: meta.name,
