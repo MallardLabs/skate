@@ -195,6 +195,7 @@ export function accountOpenTx(ctx: AccountContext, a: OpenArgs, maxLossBps: numb
         minCollateralOut: a.minCollateralOut,
         maxOracleDeviationBps: routeTolerance(m, maxLossBps, "buy"),
         deadline: a.deadline,
+        maxFeeBps: a.maxFeeBps ?? 0,
         swap,
       },
     ],
@@ -209,13 +210,21 @@ export function accountOpenTx(ctx: AccountContext, a: OpenArgs, maxLossBps: numb
 export function accountReduceTx(ctx: AccountContext, a: DeleverageArgs, maxLossBps: number, leg?: SwapLeg): TxRequest {
   const { deployment: d, market: m, account } = ctx;
   const closes = a.withdrawRest || a.collateralToSell === maxUint256;
+  // Selling everything: the vault router takes the whole balance the account sends (maxUint256), so a trim that lands
+  // between signing and inclusion can't make the close revert (DOS-4). Pools take what they're sent anyway. A vault
+  // sells at its own rate, which is what its oracle reads, so the account's floor at the oracle price on what it
+  // actually sells protects the sale; the absolute minimum, sized on the balance at planning, would refuse a close a
+  // trim had shrunk, so it drops to 1 (the router refuses 0). The account still needs the proceeds to cover the debt.
+  const wholeVault = m.vault && a.collateralToSell === maxUint256;
+  const routeIn = a.collateralToSell === maxUint256 ? maxUint256 : a.routeIn;
+  const minLoanOut = wholeVault ? 1n : a.minLoanOut;
   const swap =
     leg ??
     marketLeg(d, m, m.collateral.address, account.address, {
-      minAmountOut: a.minLoanOut,
+      minAmountOut: minLoanOut,
       minPriceX36: a.minPriceX36,
       deadline: a.deadline,
-    }, a.routeIn);
+    }, routeIn);
   const data = encodeFunctionData({
     abi: accountAbi,
     functionName: "reduce",
@@ -224,8 +233,9 @@ export function accountReduceTx(ctx: AccountContext, a: DeleverageArgs, maxLossB
         market: m.params,
         repayShares: closes ? maxUint256 : a.repayShares,
         collateralToSell: a.collateralToSell,
-        minLoanOut: a.minLoanOut,
+        minLoanOut,
         maxOracleDeviationBps: routeTolerance(m, maxLossBps, "sell"),
+
         withdrawRest: a.withdrawRest,
         deadline: a.deadline,
         swap,
@@ -265,15 +275,24 @@ const NO_AUTH: SignedAuthorization = {
  * Move `source`'s position in `market` into the account in one transaction, with no swap (SkateAccount.migrate).
  * `source` is the owner's wallet, or the owner's account on an older skate9 version. From a wallet, `allow` and
  * `revoke` are Morpho authorizations the wallet signs (nonce n and n+1): the account gets permission, moves the
- * position and gives the permission back, all in the same transaction. From a wallet the move pays skate9's fee on the
- * collateral, in collateral (`tradeFee(collateral, snap.tradeFeeBps)`); from an older skate9 account it's free.
+ * position and gives the permission back, all in the same transaction. v8 refuses a wallet move that would leave the
+ * account authorized, so a wallet move needs `revoke`. From a wallet the move pays skate9's fee on the collateral, in
+ * collateral (`tradeFee(collateral, snap.tradeFeeBps)`), at most `maxFeeBps` (pass the snapshot's `tradeFeeBps`);
+ * from an older skate9 account it's free.
  */
-export function accountMigrateTx(ctx: AccountContext, source: Address, allow?: SignedAuthorization, revoke?: SignedAuthorization): TxRequest {
+export function accountMigrateTx(
+  ctx: AccountContext,
+  source: Address,
+  allow?: SignedAuthorization,
+  revoke?: SignedAuthorization,
+  maxFeeBps = 0,
+): TxRequest {
   const data = encodeFunctionData({
     abi: accountAbi,
     functionName: "migrate",
-    args: [ctx.market.params, source, allow ?? NO_AUTH, revoke ?? NO_AUTH],
+    args: [ctx.market.params, source, allow ?? NO_AUTH, revoke ?? NO_AUTH, maxFeeBps],
   });
+
   return viaAccount(ctx.deployment, ctx.account, data);
 }
 

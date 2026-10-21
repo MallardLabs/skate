@@ -288,11 +288,13 @@ export async function planIncrease(
       minPriceX36,
       deadline: guard.deadline,
       routeIn: swapIn,
+      maxFeeBps: Number(guard.tradeFee),
     },
     preview: {
       collateral,
       debt,
       swapCost: swapIn - collateralValue(out, snap.oraclePrice),
+
       worstCaseSwapCost: swapIn - collateralValue(minCollateralOut, snap.oraclePrice),
       oracleDeviationBps,
       maxLossBps,

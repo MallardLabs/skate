@@ -103,6 +103,39 @@ contract SkateVaultRouterTest is Test {
         assertEq(usdg.allowance(address(router), address(vault)), 0, "approval reset");
     }
 
+    /* THE WHOLE BALANCE (v8, DOS-4): type(uint256).max spends all that was paid in */
+
+    function test_redeem_maxTakesWhatArrived() public {
+        uint256 shares = _deposit(IERC4626(address(vault)), 1_000e6, 1);
+        // A full close signed for all the shares, after a trim took some: the account pays in what's left.
+        uint256 paid = shares * 95 / 100;
+        uint256 expected = vault.previewRedeem(paid);
+        vm.startPrank(acct);
+        vault.transfer(address(router), paid);
+        vm.expectEmit(address(router));
+        emit SkateVaultRouter.Redeemed(address(vault), acct, paid, expected);
+        uint256 assets = router.redeem(IERC4626(address(vault)), acct, type(uint256).max, expected);
+        vm.stopPrank();
+        assertEq(assets, expected);
+        _empty();
+    }
+
+    function test_deposit_maxTakesWhatArrived() public {
+        usdg.mint(address(router), 500e6);
+        uint256 expected = vault.previewDeposit(500e6);
+        uint256 shares = router.deposit(IERC4626(address(vault)), acct, type(uint256).max, expected);
+        assertEq(shares, expected);
+        assertEq(vault.balanceOf(acct), expected);
+        _empty();
+    }
+
+    function test_max_withNothingPaidInReverts() public {
+        vm.expectRevert(SkateVaultRouter.NothingToDo.selector);
+        router.redeem(IERC4626(address(vault)), acct, type(uint256).max, 1);
+        vm.expectRevert(SkateVaultRouter.NothingToDo.selector);
+        router.deposit(IERC4626(address(vault)), acct, type(uint256).max, 1);
+    }
+
     /* SPARK MOCK */
 
     function test_deposit_givesTheVaultsShares() public {

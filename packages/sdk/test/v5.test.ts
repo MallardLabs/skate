@@ -6,7 +6,7 @@
 import { getAddress, maxUint256 } from "viem";
 import { describe, expect, it } from "vitest";
 import { accountOpenTx, accountReduceTx, type AccountContext } from "../src/account";
-import { CHUNK_LTV_HEADROOM, CHUNK_LTV_MARGIN, planChunks } from "../src/chunks";
+import { CHUNK_LTV_HEADROOM, CHUNK_LTV_MARGIN, CHUNK_LTV_MIN_HEADROOM, MIN_FILL_TOLERANCE_BPS, planChunks } from "../src/chunks";
 import { poolKeyFor, type SkateDeployment, type SkateMarket } from "../src/deployments";
 import { planIncrease, planRepay } from "../src/plan";
 import { usdToOraclePrice } from "../src/position";
@@ -120,10 +120,14 @@ describe("chunk orders", () => {
     const trims = { address: ZERO, preLltv: 740000000000000000n, preLCF1: 0n, preLCF2: 0n, preLIF1: 0n, preLIF2: 0n };
     const plan = (await planChunks({ snap: snapshot({ trims }), position: empty, addLoan: 300_000n * 10n ** 6n, targetLeverage: 3, quoter: poolQuoter(1_000_000) }))!;
     const landing = BigInt(Math.ceil(plan.preview.metrics.ltv * 1e6)) * 10n ** 12n;
-    expect(plan.rest.maxLtv).toBeGreaterThan(landing);
-    expect(plan.rest.maxLtv).toBeLessThanOrEqual(landing + CHUNK_LTV_HEADROOM);
+    // At least the minimum room above the landing (v8 measures it from the worst fill the order allows, at or above
+    // the landing), at most the headroom above that, and clear of the trim line.
+    expect(plan.rest.maxLtv).toBeGreaterThanOrEqual(landing + CHUNK_LTV_MIN_HEADROOM);
+    expect(plan.rest.maxLtv).toBeLessThanOrEqual(landing + CHUNK_LTV_HEADROOM + 2n * 10n ** 16n);
     expect(plan.rest.maxLtv).toBeLessThanOrEqual(trims.preLltv - CHUNK_LTV_MARGIN);
+    expect(plan.rest.maxOracleDeviationBps).toBeGreaterThanOrEqual(MIN_FILL_TOLERANCE_BPS);
   });
+
 
   it("never splits finer than the market's minimum chunk", async () => {
     const guard = { maxAge: [0, 0, 0, 0] as const, maxPremiumBps: 0, minChunk: 100_000n * 10n ** 6n, poolId: `0x${"0".repeat(64)}` as const };

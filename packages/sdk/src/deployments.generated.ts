@@ -90,11 +90,11 @@ export const rawDeployments: RawDeployment[] = [
     "usdg": "0x17BEC468DE58279d5e8Fc73b27913dcD9F88C184",
     "usdgFeed": "0xFae9CB07598c5693fb73940AD0A7aDC23F6e6c92",
     "keeper": "0xed2F6344889DcFeCd9E56cA536035C300c8F00eb",
-    "accountFactory": "0x6b61B3f1289814D72e49847051aEEb6eA955Ea0D",
-    "accountImplementation": "0x5C90B01Be58AFd592292B8cf21cF1844B0677FfF",
-    "previousAccountFactory": "0xEBae54421f6a9c9B5f5a3635D4c77DacDC2F0931",
-    "previousAccountImplementation": "0xdEDB6B95B079Fd7d6309cD3224556292C8273726",
-    "vaultRouter": "0x562311214B3CfF5537911Ed47eF34A301fa0745b",
+    "accountFactory": "0x4C6ae21e12f2962DC74b03469b57F8f1D591C9cE",
+    "accountImplementation": "0x35b79450E94573BE415A6203dC98A7619B170667",
+    "previousAccountFactory": "0x6b61B3f1289814D72e49847051aEEb6eA955Ea0D",
+    "previousAccountImplementation": "0x5C90B01Be58AFd592292B8cf21cF1844B0677FfF",
+    "vaultRouter": "0x8f339Bb0972A450e9F671318A063aaC451052180",
     "markets": [
       {
         "symbol": "cbBTC",

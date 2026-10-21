@@ -70,7 +70,7 @@ contract SkateAccountMovesTest is SkateAccountBase {
         SignedAuthorization memory allow = _signed(pk, w, a, true, nonce);
         SignedAuthorization memory revoke = _signed(pk, w, a, false, nonce + 1);
         vm.prank(w);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke)));
+        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke, 100)));
 
         assertEq(pos(NVDA, w).collateral, 0, "wallet emptied");
         assertEq(pos(NVDA, w).borrowShares, 0);
@@ -100,14 +100,14 @@ contract SkateAccountMovesTest is SkateAccountBase {
         // The user can't pull someone else's position, even one that exists.
         vm.prank(user);
         vm.expectRevert();
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, _empty(), _empty())));
+        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, _empty(), _empty(), 100)));
     }
 
     function test_migrate_needsTheWalletsPermission() public {
         (address w,) = _legacyWallet();
         vm.prank(w);
         vm.expectRevert(bytes("unauthorized"));
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, _empty(), _empty())));
+        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, _empty(), _empty(), 100)));
     }
 
     function _empty() internal pure returns (SignedAuthorization memory e) {}
@@ -118,7 +118,7 @@ contract SkateAccountMovesTest is SkateAccountBase {
         uint256 debt = owed();
 
         SkateAccountFactory next =
-            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, d.uniswap.poolManager);
+            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager);
         next.setMarket(mp(), true, FEE_BPS);
         next.setPredecessor(address(factory), true);
         address b = next.accountOf(user);
@@ -133,7 +133,7 @@ contract SkateAccountMovesTest is SkateAccountBase {
         vm.prank(user);
         account().authorizeSuccessor(b);
         vm.prank(user);
-        next.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), acct, _empty(), _empty())));
+        next.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), acct, _empty(), _empty(), 100)));
 
         assertEq(pos(NVDA, acct).collateral, 0);
         assertEq(pos(NVDA, b).collateral, before.collateral);

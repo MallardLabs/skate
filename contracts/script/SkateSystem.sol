@@ -84,6 +84,12 @@ abstract contract SkateSystem {
         return block.chainid == MAINNET_CHAIN_ID ? 7 days : 1 hours;
     }
 
+    /// @dev How long a fee increase waits before it applies: a week on mainnet (as long as a chunk order can live),
+    /// an hour on testnets.
+    function feeDelay() internal view returns (uint256) {
+        return block.chainid == MAINNET_CHAIN_ID ? 7 days : 1 hours;
+    }
+
     /// @dev Reverts on mainnet: for every path that deploys mock tokens, feeds or the market maker.
     function requireTestnet() internal view {
         require(block.chainid != MAINNET_CHAIN_ID, "mocks are testnet only");
@@ -235,7 +241,8 @@ abstract contract SkateSystem {
         address plFactory
     ) internal {
         d.accountFactory = new SkateAccountFactory(
-            d.morpho, owner, feeRecipient, plFactory, successorDelay(), d.uniswap.poolManager
+            d.morpho, owner, feeRecipient, plFactory, successorDelay(), feeDelay(), d.uniswap.poolManager
+
         );
         d.accountFactory.setKeeper(keeper);
         for (uint256 i; i < d.markets.length; ++i) {

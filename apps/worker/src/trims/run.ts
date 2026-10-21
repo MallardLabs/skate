@@ -1,4 +1,5 @@
 import {
+  accountAbi,
   accountFactoryAbi,
   deployments,
   morphoAbi,
@@ -9,8 +10,9 @@ import {
   tokenAbi,
   type MarketSnapshot,
   type SkateDeployment,
+  type TrimPlan,
 } from '@skate/sdk';
-import { createWalletClient, maxUint256, parseAbi, type Address, type Hex, type PublicClient } from 'viem';
+import { createWalletClient, encodeFunctionData, maxUint256, parseAbi, type Address, type Hex, type PublicClient } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { robinhoodTestnet } from 'viem/chains';
 import type { Env } from '../env';
@@ -31,7 +33,8 @@ import { redeemAllShares } from '../vaults/run';
  * stops starting pages and trims after RUN_BUDGET_MS, and the first page rotates between runs (cursor in KEEPER KV
  * when bound), so a large set of empty accounts can't hold up the rest of the cron or starve the accounts after
  * them. Trims are sent back to back and their receipts awaited together, never longer than the budget's remainder.
- * Accounts on the previous skate9 version are scanned too until their owners move them.
+ * A position is skipped when its account has trims off or hasn't authorized the market's PreLiquidation, and when its
+ * trim would seize nothing (dust). Accounts on the previous skate9 version are scanned too until their owners move them.
  */
 
 const CHAIN_ID = robinhoodTestnet.id;
@@ -43,6 +46,8 @@ const RUN_BUDGET_MS = 20_000;
 /** Receipts get at least this long, even when the budget is spent. */
 const MIN_RECEIPT_WAIT_MS = 5_000;
 const START_KEY = 'trims:startPage:v1';
+/** Multicall calldata per eth_call: a few hundred reads to a subrequest. */
+const MULTICALL_BYTES = 32_768;
 
 /** The previous account factory listed every account in one call. */
 const previousFactoryAbi = parseAbi(['function allAccounts() view returns (address[])']);
@@ -56,7 +61,7 @@ export interface TrimAction {
   reason?: string;
 }
 
-type TrimSnap = MarketSnapshot & { trims: NonNullable<MarketSnapshot['trims']> };
+export type TrimSnap = MarketSnapshot & { trims: NonNullable<MarketSnapshot['trims']> };
 
 export async function runTrims(env: Env): Promise<TrimAction[]> {
   const d: SkateDeployment | undefined = deployments[CHAIN_ID];
@@ -95,7 +100,7 @@ export async function runTrims(env: Env): Promise<TrimAction[]> {
   const sent: { index: number; hash: Hex }[] = [];
   let balance: bigint | null = null;
   const approved = new Set<Address>();
-  let nonce: number | null = null;
+  const send = keeperSender(client, keeper.address, (tx) => wallet.sendTransaction(tx));
   let stoppedAt: number | null = null;
 
   scan: for (const page of pageOrder(first, pages)) {
@@ -112,57 +117,44 @@ export async function runTrims(env: Env): Promise<TrimAction[]> {
       console.error(`[trims] page ${page} unreadable:`, shortError(err));
       continue;
     }
-    for (const [s, snap] of snaps.entries()) {
+    const planned = planPage(snaps, accounts, positions);
+    let allowed: boolean[];
+    try {
+      allowed = await readTrimsAllowed(client, d, planned);
+    } catch (err) {
+      console.error(`[trims] page ${page} authorizations unreadable:`, shortError(err));
+      continue;
+    }
+    for (const [t, { snap, account, plan }] of planned.entries()) {
+      // Trims off, or the market's PreLiquidation not authorized yet (a new one waits for syncTrims): it would revert.
+      if (!allowed[t]) continue;
       const symbol = snap.market.symbol;
       const pl = snap.trims.address;
-      for (const [i, account] of accounts.entries()) {
-        const r = positions[s * accounts.length + i];
-        if (!r || r.status !== 'success') continue;
-        const [, borrowShares, collateral] = r.result;
-        if (borrowShares === 0n) continue;
-        const plan = planTrim(snap, {
-          collateral,
-          borrowShares,
-          debt: toAssetsUp(borrowShares, snap.state.totalBorrowAssets, snap.state.totalBorrowShares),
-        });
-        if (!plan) continue;
-        if (overBudget()) {
-          stoppedAt = page;
-          break scan;
+      if (overBudget()) {
+        stoppedAt = page;
+        break scan;
+      }
+      try {
+        balance ??= await client.readContract({ address: d.usdg, abi: tokenAbi, functionName: 'balanceOf', args: [keeper.address] });
+        if (balance < plan.repaidAssets) {
+          actions.push({ account, symbol, action: 'short', reason: 'keeper needs USDG' });
+          continue;
         }
-        try {
-          balance ??= await client.readContract({ address: d.usdg, abi: tokenAbi, functionName: 'balanceOf', args: [keeper.address] });
-          if (balance < plan.repaidAssets) {
-            actions.push({ account, symbol, action: 'short', reason: 'keeper needs USDG' });
-            continue;
+        if (!approved.has(pl)) {
+          const allowance = await client.readContract({ address: d.usdg, abi: tokenAbi, functionName: 'allowance', args: [keeper.address, pl] });
+          if (allowance < maxUint256 / 2n) {
+            // Once per market, ever: wait for it, since the trim's gas estimate needs it in place.
+            const hash = await send(d.usdg, encodeFunctionData({ abi: tokenAbi, functionName: 'approve', args: [pl, maxUint256] }));
+            await client.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
           }
-          if (!approved.has(pl)) {
-            const allowance = await client.readContract({ address: d.usdg, abi: tokenAbi, functionName: 'allowance', args: [keeper.address, pl] });
-            if (allowance < maxUint256 / 2n) {
-              // Once per market, ever: wait for it, since the trim's gas estimate needs it in place.
-              nonce ??= await client.getTransactionCount({ address: keeper.address, blockTag: 'pending' });
-              const hash = await wallet.writeContract({ address: d.usdg, abi: tokenAbi, functionName: 'approve', args: [pl, maxUint256], nonce });
-              nonce++;
-              await client.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
-            }
-            approved.add(pl);
-          }
-          nonce ??= await client.getTransactionCount({ address: keeper.address, blockTag: 'pending' });
-          const hash = await wallet.writeContract({
-            address: pl,
-            abi: preLiquidationAbi,
-            functionName: 'preLiquidate',
-            args: [account, 0n, plan.repaidShares, '0x'],
-            nonce,
-          });
-          nonce++;
-          balance -= plan.repaidAssets;
-          sent.push({ index: actions.length, hash });
-          actions.push({ account, symbol, action: 'trimmed', repaid: (Number(plan.repaidAssets) / 1e6).toFixed(2), txHash: hash });
-        } catch (err) {
-          actions.push({ account, symbol, action: 'failed', reason: shortError(err) });
-          nonce = null; // resync from the chain before the next send
+          approved.add(pl);
         }
+        const hash = await send(pl, encodeFunctionData({ abi: preLiquidationAbi, functionName: 'preLiquidate', args: [account, 0n, plan.repaidShares, '0x'] }));
+        balance -= plan.repaidAssets;
+        sent.push({ index: actions.length, hash });
+        actions.push({ account, symbol, action: 'trimmed', repaid: (Number(plan.repaidAssets) / 1e6).toFixed(2), txHash: hash });
+      } catch (err) {
+        actions.push({ account, symbol, action: 'failed', reason: shortError(err) });
       }
     }
   }
@@ -216,5 +208,80 @@ function readPositions(client: PublicClient, d: SkateDeployment, snaps: readonly
       accounts.map((a) => ({ address: d.morpho, abi: morphoAbi, functionName: 'position', args: [snap.market.id, a] }) as const),
     ),
     allowFailure: true,
+    batchSize: MULTICALL_BYTES,
   });
+}
+
+/** The page's trims, market by market. A dust trim seizes nothing, which Morpho refuses, so it's left out. */
+export function planPage(
+  snaps: readonly TrimSnap[],
+  accounts: readonly Address[],
+  positions: readonly ({ status: 'success'; result: readonly [bigint, bigint, bigint] } | { status: 'failure' } | undefined)[],
+): { snap: TrimSnap; account: Address; plan: TrimPlan }[] {
+  const planned: { snap: TrimSnap; account: Address; plan: TrimPlan }[] = [];
+  for (const [s, snap] of snaps.entries()) {
+    for (const [i, account] of accounts.entries()) {
+      const r = positions[s * accounts.length + i];
+      if (!r || r.status !== 'success') continue;
+      const [, borrowShares, collateral] = r.result;
+      if (borrowShares === 0n) continue;
+      const plan = planTrim(snap, {
+        collateral,
+        borrowShares,
+        debt: toAssetsUp(borrowShares, snap.state.totalBorrowAssets, snap.state.totalBorrowShares),
+      });
+      if (plan && plan.seized > 0n) planned.push({ snap, account, plan });
+    }
+  }
+  return planned;
+}
+
+/**
+ * Whether each planned trim can go through: the account has its market's PreLiquidation authorized on Morpho and
+ * trims on (`trimsOff`, which accounts without it defer to the authorization on), in one multicall. A failed
+ * authorization read skips the trim this run.
+ */
+export async function readTrimsAllowed(
+  client: Pick<PublicClient, 'multicall'>,
+  d: Pick<SkateDeployment, 'morpho'>,
+  planned: readonly { snap: Pick<TrimSnap, 'market' | 'trims'>; account: Address }[],
+): Promise<boolean[]> {
+  if (planned.length === 0) return [];
+  const results = await client.multicall({
+    contracts: planned.flatMap(({ snap, account }) => [
+      { address: d.morpho, abi: morphoAbi, functionName: 'isAuthorized', args: [account, snap.trims.address] } as const,
+      { address: account, abi: accountAbi, functionName: 'trimsOff', args: [snap.market.id] } as const,
+    ]),
+    allowFailure: true,
+    batchSize: MULTICALL_BYTES,
+  });
+  return planned.map((_, t) => {
+    const authorized = results[2 * t];
+    const off = results[2 * t + 1];
+    return authorized?.status === 'success' && authorized.result === true && !(off?.status === 'success' && off.result === true);
+  });
+}
+
+/**
+ * Sends from the keeper back to back, counting its nonce here. Each send's gas estimate runs first, so one that would
+ * revert never reaches the chain and leaves the count alone; only a failed send makes the next resync from the chain.
+ */
+export function keeperSender(
+  client: Pick<PublicClient, 'estimateGas' | 'getTransactionCount'>,
+  from: Address,
+  sendTransaction: (tx: { to: Address; data: Hex; gas: bigint; nonce: number }) => Promise<Hex>,
+): (to: Address, data: Hex) => Promise<Hex> {
+  let nonce: number | null = null;
+  return async (to, data) => {
+    const gas = await client.estimateGas({ account: from, to, data });
+    nonce ??= await client.getTransactionCount({ address: from, blockTag: 'pending' });
+    try {
+      const hash = await sendTransaction({ to, data, gas, nonce });
+      nonce++;
+      return hash;
+    } catch (err) {
+      nonce = null;
+      throw err;
+    }
+  };
 }

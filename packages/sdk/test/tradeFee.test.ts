@@ -2,10 +2,13 @@
  * skate9's fee on each trade (account v7): the planners size every action so the account's fee, taken in the same
  * transaction, never falls short (SkateAccount._buy, _chargeSale, _withdraw).
  */
+import { decodeFunctionData, getAddress } from "viem";
 import { describe, expect, it } from "vitest";
+import { accountAbi } from "../src/abis";
+import { accountMigrateTx, accountOpenTx, accountSupplyCollateralTx, type AccountHolder } from "../src/account";
 import { applyFees, type ActivityItem } from "../src/activity";
-import { nextChunkSwapIn, planChunks } from "../src/chunks";
-import { poolKeyFor, type SkateMarket } from "../src/deployments";
+import { accountOpenChunkedTx, nextChunkSwapIn, planChunks } from "../src/chunks";
+import { poolKeyFor, type SkateDeployment, type SkateMarket } from "../src/deployments";
 import { collateralValue } from "../src/math";
 import { grossOfTradeFee, planClose, planDecrease, planIncrease, planRepay, planRepayClose, saleFee, tradeFee } from "../src/plan";
 import { usdToOraclePrice } from "../src/position";
@@ -27,7 +30,25 @@ const market: SkateMarket = {
   pool: poolKeyFor(NVDA, USDG, 500, 10, ZERO),
   vault: false,
 };
+const ACCOUNT = getAddress("0xacc0000000000000000000000000000000000acc");
+const deployment: SkateDeployment = {
+  chainId: 46630,
+  deployedAtBlock: 1,
+  morpho: ZERO,
+  irm: ZERO,
+  bundler3: ZERO,
+  generalAdapter1: ZERO,
+  uniswap: { poolManager: ZERO, v4Quoter: ZERO, universalRouter: getAddress("0x8876789976dEcBfCbBbe364623C63652db8C0904") },
+  marketMaker: null,
+  usdg: USDG,
+  accounts: { factory: getAddress("0x35B185994F5Eb7892E8dd8f30C863bA21691f2f5"), implementation: ZERO },
+  previousAccounts: null,
+  vaultRouter: null,
+  markets: [market],
+};
+const deployed: AccountHolder = { kind: "account", address: ACCOUNT, deployed: true };
 const oraclePrice = usdToOraclePrice(market, PRICE);
+
 const snap = {
   market,
   timestamp: NOW,
@@ -129,6 +150,46 @@ describe("opening", () => {
     const order = { loanLeft: paid.rest.depositLoan, borrowLeft: paid.rest.borrowAssets, chunksLeft: paid.rest.chunks };
     const gross = order.loanLeft / BigInt(order.chunksLeft) + order.borrowLeft / BigInt(order.chunksLeft);
     expect(nextChunkSwapIn(order, 10)).toBe(gross - tradeFee(gross, 10));
+  });
+});
+
+describe("fee caps (account v8)", () => {
+  const big = pool(2_000_000);
+
+  it("an open caps the fee at the one it was sized with", async () => {
+    const plan = await planIncrease({ snap, position: empty, addLoan: usdg(1_000), targetLeverage: 3, quoter, tradeFeeBps: 10 });
+    expect(plan.args.maxFeeBps).toBe(10);
+    const tx = accountOpenTx({ deployment, market, account: deployed }, plan.args, plan.preview.maxLossBps);
+    const p = decodeFunctionData({ abi: accountAbi, data: tx.data }).args![0] as { maxFeeBps: number };
+    expect(p.maxFeeBps).toBe(10);
+  });
+
+  it("a chunk order's first chunk caps it too", async () => {
+    const plan = (await planChunks({ snap, position: empty, addLoan: usdg(200_000), targetLeverage: 3, quoter: big, tradeFeeBps: 10 }))!;
+    expect(plan.first.maxFeeBps).toBe(10);
+    const tx = accountOpenChunkedTx({ deployment, market, account: deployed }, plan);
+    const p = decodeFunctionData({ abi: accountAbi, data: tx.data }).args![0] as { maxFeeBps: number };
+    expect(p.maxFeeBps).toBe(10);
+  });
+
+  it("adding collateral caps nothing: it buys nothing", () => {
+    const tx = accountSupplyCollateralTx({ deployment, market, account: deployed }, 10n ** 18n);
+    const p = decodeFunctionData({ abi: accountAbi, data: tx.data }).args![0] as { maxFeeBps: number };
+    expect(p.maxFeeBps).toBe(0);
+  });
+
+  it("a wallet move carries its cap", () => {
+    const tx = accountMigrateTx({ deployment, market, account: deployed }, ACCOUNT, undefined, undefined, 10);
+    const { functionName, args } = decodeFunctionData({ abi: accountAbi, data: tx.data });
+    expect(functionName).toBe("migrate");
+    expect(args![4]).toBe(10);
+  });
+
+  it("a fill pays the order's own fee when that's lower than the market's", () => {
+    const order = { loanLeft: usdg(30_000), borrowLeft: usdg(60_000), chunksLeft: 3, feeBps: 5 };
+    const gross = usdg(10_000) + usdg(20_000);
+    expect(nextChunkSwapIn(order, 50)).toBe(gross - tradeFee(gross, 5));
+    expect(nextChunkSwapIn(order, 2)).toBe(gross - tradeFee(gross, 2));
   });
 });
 

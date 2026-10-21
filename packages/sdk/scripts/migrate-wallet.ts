@@ -58,7 +58,9 @@ for (const market of d.markets) {
     signer.address,
     await sign(account.address, true, nonce),
     await sign(account.address, false, nonce + 1n),
+    snap.tradeFeeBps,
   );
+
   const gas = ((await client.estimateGas({ account: signer.address, to: tx.to, data: tx.data })) * 13n) / 10n;
   const hash = await wallet.sendTransaction({ to: tx.to, data: tx.data, gas });
   const r = await client.waitForTransactionReceipt({ hash });

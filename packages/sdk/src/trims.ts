@@ -58,6 +58,8 @@ export function planTrim(snap: MarketSnapshot, p: PositionAmounts & { borrowShar
   const repaidAssets = mulDivDown(repaidShares, snap.state.totalBorrowAssets + 1n, snap.state.totalBorrowShares + 10n ** 6n);
   const seizedValue = (repaidAssets * lif) / WAD;
   const seized = mulDivDown(seizedValue, 10n ** 36n, snap.oraclePrice);
+  // Dust: a trim that seizes nothing is one Morpho refuses.
+  if (seized === 0n) return null;
   return { repaidShares, repaidAssets, seized, fee: seizedValue - repaidAssets };
 }
 
