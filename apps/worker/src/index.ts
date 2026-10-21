@@ -8,6 +8,7 @@ import { CORS_HEADERS, errorMessage, json } from './http';
 import { runChunks } from './chunks/run';
 import { runTrims } from './trims/run';
 import { runKeeper } from './keeper/run';
+import { getMarketRates } from './markets';
 import { keeperStatus } from './keeper/status';
 import { runRates } from './rates/run';
 import { runVaultRates } from './vaults/run';
@@ -39,6 +40,9 @@ export default {
 
         case '/v1/yields':
           return json(await getYields(env, ctx), { maxAge: 300 });
+
+        case '/v1/markets':
+          return json(await getMarketRates(env, ctx), { maxAge: 15 });
 
         case '/v1/keeper/status':
           return json(await keeperStatus(env, ctx), { maxAge: 15 });

@@ -28,6 +28,8 @@ export type {
   AlertThreshold,
   AssetYield,
   FundingResponse,
+  MarketRates,
+  MarketRatesResponse,
   Venue,
   VenueFunding,
   YieldsResponse,

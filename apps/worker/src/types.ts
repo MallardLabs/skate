@@ -59,6 +59,27 @@ export interface AssetYield {
   asOf: number;
 }
 
+/** GET /v1/markets: each testnet market's borrow rate and fees, as the SDK's readMarketSnapshot reads them. */
+export interface MarketRatesResponse {
+  /** 46630, Robinhood Chain testnet. */
+  chainId: number;
+  /** Unix ms, when the markets were read. */
+  updatedAt: number;
+  /** Keyed by market symbol, as in the SDK deployment. A market whose read failed is left out. */
+  markets: Record<string, MarketRates>;
+}
+
+export interface MarketRates {
+  /** Per second, scaled 1e18, as a decimal string (bigint-safe). */
+  borrowRatePerSecond: string;
+  /** Decimal APY, compounded (0.055 = 5.5%/yr). */
+  borrowApy: number;
+  /** skate9's fee on each trade of a position held in a skate9 account, in bps. */
+  tradeFeeBps: number;
+  /** The Uniswap pool's LP fee, in bps (0 for a vault market). */
+  swapFeeBps: number;
+}
+
 /** Testnet mock feeds the keeper writes: the stocks (24/5), then cbBTC, syrupUSDG and USDG (24/7). */
 export type FeedKey = 'NVDA' | 'MSTR' | 'CBBTC' | 'SYRUPUSDG' | 'USDG';
 

@@ -12,9 +12,9 @@ const RPC_TIMEOUT_MS = 10_000;
  * `*_RPC_URL` vars accept a comma-separated list, tried in order. Robinhood's public RPCs intermittently reject
  * requests from Cloudflare egress ("RPC Request failed"), so production lists dRPC / thirdweb as fallbacks.
  */
-function rpcTransport(urls: string | undefined, fallbackUrl: string) {
+function rpcTransport(urls: string | undefined, fallbackUrl: string, batch = false) {
   const list = (urls || fallbackUrl).split(',').map((u) => u.trim()).filter(Boolean);
-  const transports = list.map((u) => http(u, { timeout: RPC_TIMEOUT_MS, retryCount: 1 }));
+  const transports = list.map((u) => http(u, { timeout: RPC_TIMEOUT_MS, retryCount: 1, batch }));
   return transports.length === 1 ? transports[0]! : fallback(transports, { retryCount: 1 });
 }
 
@@ -26,8 +26,9 @@ export function testnetTransport(env: Env) {
   return rpcTransport(env.TESTNET_RPC_URL, DEFAULT_TESTNET_RPC);
 }
 
-export function testnetClient(env: Env): PublicClient {
-  return createPublicClient({ chain: robinhoodTestnet, transport: testnetTransport(env) });
+/** `batch`: send each tick's calls as one JSON-RPC batch, for reads that fan out into many calls at once. */
+export function testnetClient(env: Env, batch = false): PublicClient {
+  return createPublicClient({ chain: robinhoodTestnet, transport: rpcTransport(env.TESTNET_RPC_URL, DEFAULT_TESTNET_RPC, batch) });
 }
 
 export interface FeedSnapshot {

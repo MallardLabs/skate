@@ -1,0 +1,90 @@
+import { getDeployment, type MarketSnapshot, type SkateMarket } from '@skate/sdk';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearMemoryCache } from '../src/cache';
+import type { MarketRatesResponse } from '../src/types';
+
+// The reads are the SDK's own (covered there), so they're mocked: these tests cover what the endpoint makes of them.
+const reads = vi.hoisted(() => ({ fail: new Set<string>(), calls: 0 }));
+vi.mock('@skate/sdk', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@skate/sdk')>()),
+  readMarketSnapshot: async (_client: unknown, _d: unknown, market: SkateMarket) => {
+    reads.calls++;
+    if (reads.fail.has(market.symbol)) throw new Error(`${market.symbol}: RPC Request failed`);
+    return snapshot(market);
+  },
+}));
+
+const { getMarketRates } = await import('../src/markets');
+const { default: worker } = await import('../src/index');
+
+const SYMBOLS = getDeployment(46630).markets.map((m) => m.symbol);
+// About 5.5%/yr, per second and scaled 1e18 (NVDA on testnet, 2026-10-20). A bigint on chain, so it travels as a string.
+const RATE = 1_697_458_634n;
+
+function snapshot(market: SkateMarket): MarketSnapshot {
+  return {
+    market,
+    borrowRatePerSecond: RATE,
+    borrowApy: 0.055,
+    tradeFeeBps: 10,
+    swapFeeBps: market.vault ? 0 : 5,
+  } as MarketSnapshot;
+}
+
+const ENV = { TESTNET_RPC_URL: 'https://testnet.example' };
+const ctx = () => ({ waitUntil: () => {}, passThroughOnException: () => {} }) as unknown as ExecutionContext;
+
+describe('GET /v1/markets', () => {
+  beforeEach(() => {
+    clearMemoryCache();
+    reads.fail.clear();
+    reads.calls = 0;
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("reports every testnet market's rate and fees, keyed by symbol, with the rate as a string", async () => {
+    const r = await getMarketRates(ENV, ctx());
+    expect(r.chainId).toBe(46630);
+    expect(Object.keys(r.markets).sort()).toEqual([...SYMBOLS].sort());
+    expect(r.markets.NVDA).toEqual({ borrowRatePerSecond: '1697458634', borrowApy: 0.055, tradeFeeBps: 10, swapFeeBps: 5 });
+    expect(r.markets.spUSDG!.swapFeeBps).toBe(0);
+    // Cached: a second request doesn't read again.
+    await getMarketRates(ENV, ctx());
+    expect(reads.calls).toBe(SYMBOLS.length);
+  });
+
+  it('leaves out a market whose read failed, and logs it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    reads.fail.add('MSTR');
+    const r = await getMarketRates(ENV, ctx());
+    expect(r.markets.MSTR).toBeUndefined();
+    expect(Object.keys(r.markets)).toHaveLength(SYMBOLS.length - 1);
+    expect(warn).toHaveBeenCalledWith('[markets] MSTR: read failed:', 'MSTR: RPC Request failed');
+  });
+
+  it('throws when no market could be read, without caching the failure', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (const s of SYMBOLS) reads.fail.add(s);
+    await expect(getMarketRates(ENV, ctx())).rejects.toThrow('no testnet market could be read');
+
+    reads.fail.clear();
+    expect(Object.keys((await getMarketRates(ENV, ctx())).markets)).toHaveLength(SYMBOLS.length);
+  });
+
+  it('is served by the worker with a cache header', async () => {
+    const res = await worker.fetch!(new Request('https://w.example/v1/markets') as never, ENV, ctx());
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('public, max-age=15');
+    const body = (await res.json()) as MarketRatesResponse;
+    expect(body.markets.cbBTC!.borrowRatePerSecond).toBe('1697458634');
+  });
+
+  it('answers 500 when every read fails', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    for (const s of SYMBOLS) reads.fail.add(s);
+    const res = await worker.fetch!(new Request('https://w.example/v1/markets') as never, ENV, ctx());
+    expect(res.status).toBe(500);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+  });
+});
