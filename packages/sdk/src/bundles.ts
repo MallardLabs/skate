@@ -104,6 +104,12 @@ export interface OpenArgs {
    * vault router) need it; the planners set it.
    */
   routeIn?: bigint;
+  /**
+   * The highest skate9 fee, in bps, a skate9 account's open accepts (v8 reverts above it): the fee the plan was sized
+   * with, so a fee raised in between can't make the open pay more than its preview. The planners set it; 0 (the
+   * default) suits an open that buys nothing.
+   */
+  maxFeeBps?: number;
   authorization?: SignedAuthorization;
 }
 

@@ -244,8 +244,9 @@ describe("planning a vault loop", () => {
     expect(p.swap.target).toBe(VAULT_ROUTER);
     const leg = decodeFunctionData({ abi: vaultRouterAbi, data: p.swap.data });
     expect(leg.functionName).toBe("redeem");
-    // Selling everything: the router redeems exactly the whole position.
-    expect(leg.args).toEqual([SPUSDG, ACCOUNT, position.collateral, p.minLoanOut]);
+    // Selling everything: the router redeems the whole balance the account sends (maxUint256), not the amount seen at
+    // planning, so a trim landing first can't make the close revert (v8, DOS-4).
+    expect(leg.args).toEqual([SPUSDG, ACCOUNT, maxUint256, p.minLoanOut]);
   });
 
   it("offers no chunks: a vault fills any size at one rate", async () => {

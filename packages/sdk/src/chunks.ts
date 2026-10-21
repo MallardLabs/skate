@@ -3,7 +3,7 @@ import { accountAbi, accountFactoryAbi } from "./abis";
 import { marketLeg, routeTolerance, type AccountContext, type SwapLeg, type TxRequest } from "./account";
 import type { OpenArgs } from "./bundles";
 import type { SkateDeployment, SkateMarket } from "./deployments";
-import { BPS, collateralValue, leverageToBps, mulDivDown, ORACLE_PRICE_SCALE } from "./math";
+import { BPS, collateralValue, leverageToBps, mulDivDown, ORACLE_PRICE_SCALE, WAD } from "./math";
 import { assertFreshPrice, grossOfTradeFee, tradeFee } from "./plan";
 import { positionMetrics, type PositionMetrics } from "./position";
 import type { MarketSnapshot, UserPosition } from "./reads";
@@ -52,6 +52,10 @@ export const CHUNK_ORDER_LIFETIME_S = 3 * 24 * 60 * 60;
  */
 export const CHUNK_LTV_HEADROOM = 25_000_000_000_000_000n; // 2.5 LTV points
 export const CHUNK_LTV_MARGIN = 5_000_000_000_000_000n; // 0.5 LTV points
+/** The least room an order's ceiling leaves above the worst it can land on; with less, the plan offers no chunks. */
+export const CHUNK_LTV_MIN_HEADROOM = 5_000_000_000_000_000n; // 0.5 LTV points
+/** The least oracle tolerance the account (v8) accepts for an order's fills (SkateAccountFactory.MIN_FILL_TOLERANCE_BPS). */
+export const MIN_FILL_TOLERANCE_BPS = 10;
 
 /** The later chunks: what the account reserves and the keeper fills (SkateAccount.ChunkParams). */
 export interface ChunkParams {
@@ -204,12 +208,28 @@ export async function planChunks(p: {
   const collateral = baseCollateral + chunkedOut;
   const debt = position.debt + totalBorrow;
   const metrics = positionMetrics(m, { collateral, debt }, snap.oraclePrice);
-  // The order's ceiling: some room above where the plan lands, but clear of trims (or liquidation).
+  // The keeper picks the timing, so its fills get a tighter limit: this chunk's expected fill plus slippage, and never
+  // under what the account accepts. A budget under that (a tight equity cap) gets no chunks rather than a looser limit.
+  if (budget < MIN_FILL_TOLERANCE_BPS) return null;
+  const restTolerance = Math.max(MIN_FILL_TOLERANCE_BPS, Math.min(budget, chunkDeviationBps + Number(slip) + 20));
+
+  // The order's ceiling: some room above where the plan lands, but clear of trims (or liquidation). The account (v8)
+  // refuses an order whose position sits over its ceiling with the first chunk in, or would with every later chunk
+  // bought at the worst price its tolerance allows (SkateAccountFactory.checkOrderFits), so the room is measured from
+  // the highest of those and where the plan lands.
   const line = snap.trims ? snap.trims.preLltv : m.params.lltv;
+  const ltv = (d: bigint, v: bigint) => (v > 0n ? (d * WAD + v - 1n) / v : line);
   const landing = BigInt(Math.ceil(metrics.ltv * 1e6)) * 10n ** 12n;
+  const firstValue = collateralValue(baseCollateral + firstOut, snap.oraclePrice);
+  const restGross = totalGross - firstLoan - firstBorrow;
+  const restBought = ((restGross - tradeFee(restGross, feeBps)) * BigInt(10_000 - restTolerance)) / 10_000n;
+  const afterFirst = ltv(position.debt + firstBorrow, firstValue);
+  const worst = ltv(debt, firstValue + restBought);
+  let floor = landing > afterFirst ? landing : afterFirst;
+  if (worst > floor) floor = worst;
   const ceiling = line - CHUNK_LTV_MARGIN;
-  const maxLtv = landing + CHUNK_LTV_HEADROOM < ceiling ? landing + CHUNK_LTV_HEADROOM : ceiling;
-  if (maxLtv <= landing) throw new Error("Too close to the trim line to split into chunks");
+  const maxLtv = floor + CHUNK_LTV_HEADROOM < ceiling ? floor + CHUNK_LTV_HEADROOM : ceiling;
+  if (maxLtv < floor + CHUNK_LTV_MIN_HEADROOM) throw new Error("Too close to the trim line to split into chunks");
   return {
     chunks,
     first: {
@@ -220,14 +240,15 @@ export async function planChunks(p: {
       minPriceX36: oracleFloorX36(snap.oraclePrice, "buyCollateral", firstMaxLossBps),
       deadline,
       routeIn: firstIn,
+      maxFeeBps: Number(feeBps),
     },
     firstMaxLossBps,
     rest: {
       depositLoan: addU - firstLoan,
       borrowAssets: totalBorrow - firstBorrow,
       chunks: chunks - 1,
-      // The keeper picks the timing, so its fills get a tighter limit: this chunk's expected fill plus slippage.
-      maxOracleDeviationBps: Math.min(budget, chunkDeviationBps + Number(slip) + 20),
+      maxOracleDeviationBps: restTolerance,
+
       minInterval: CHUNK_MIN_INTERVAL_S,
       deadline: snap.timestamp + BigInt(CHUNK_ORDER_LIFETIME_S),
       maxLtv,
@@ -265,7 +286,9 @@ export function accountOpenChunkedTx(ctx: AccountContext, plan: ChunkPlan, leg?:
         minCollateralOut: a.minCollateralOut,
         maxOracleDeviationBps: routeTolerance(m, plan.firstMaxLossBps, "buy"),
         deadline: a.deadline,
+        maxFeeBps: a.maxFeeBps ?? 0,
         swap,
+
       },
       {
         depositLoan: plan.rest.depositLoan,
@@ -302,6 +325,8 @@ export interface ChunkOrder {
   deadline: number;
   /** Highest LTV (WAD) a fill may leave the position at; 0 on an older account version without the ceiling. */
   maxLtv: bigint;
+  /** skate9's fee when the order was placed: no fill pays more (v8). */
+  feeBps: number;
 }
 
 /** The account's live orders, for markets this deployment knows. Empty for an undeployed account. */
@@ -325,6 +350,7 @@ export async function readOrders(client: PublicClient, d: SkateDeployment, accou
       lastFill: Number(o.lastFill),
       deadline: Number(o.deadline),
       maxLtv: o.maxLtv,
+      feeBps: Number(o.feeBps),
     });
   });
   return out;
@@ -338,13 +364,19 @@ export function nextChunk(o: Pick<ChunkOrder, "loanLeft" | "borrowLeft" | "chunk
 }
 
 /**
- * What the next chunk actually swaps: its loan token put in, less skate9's fee at `feeBps` (the market's
- * `tradeFeeBps`), which the account takes first. Quote and route the fill on this amount.
+ * What the next chunk actually swaps: its loan token put in, less skate9's fee, which the account takes first: the
+ * market's `tradeFeeBps` (`feeBps`), or the order's own if that's lower (a fill never pays more than its first chunk).
+ * Quote and route the fill on this amount.
  */
-export function nextChunkSwapIn(o: Pick<ChunkOrder, "loanLeft" | "borrowLeft" | "chunksLeft">, feeBps: number | bigint): bigint {
+export function nextChunkSwapIn(
+  o: Pick<ChunkOrder, "loanLeft" | "borrowLeft" | "chunksLeft"> & { feeBps?: number },
+  feeBps: number | bigint,
+): bigint {
   const { loanIn, borrow } = nextChunk(o);
-  return loanIn + borrow - tradeFee(loanIn + borrow, feeBps);
+  const fee = o.feeBps !== undefined && BigInt(o.feeBps) < BigInt(feeBps) ? o.feeBps : feeBps;
+  return loanIn + borrow - tradeFee(loanIn + borrow, fee);
 }
+
 
 /** The keeper's fill: the next chunk through `leg`, with `minCollateralOut` from its own quote. */
 export function fillChunkTx(account: Address, market: SkateMarket, minCollateralOut: bigint, leg: SwapLeg): TxRequest {
