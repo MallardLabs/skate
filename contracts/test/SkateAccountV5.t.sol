@@ -306,7 +306,9 @@ contract SkateAccountV5Test is SkateAccountV5Base {
             maxOracleDeviationBps: 500,
             minInterval: 60,
             deadline: uint40(vm.getBlockTimestamp() + 1 hours),
-            maxLtv: 0.73e18
+            // Room for a fill at the full 5% under the oracle (v8 refuses an order its worst allowed fill would breach).
+            maxLtv: 0.76e18
+
         });
         _place(first, rest);
         assertEq(account().trimmer(_id()), pl, "trims on");

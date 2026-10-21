@@ -343,6 +343,10 @@ contract SkateAccount {
     ///   pull deposits -> supplyCollateral(deposit + minOut) { borrow -> swap all but the fee to collateral }
     ///   -> supply surplus -> pay the fee -> refund leftovers.
     function open(OpenParams calldata p) external onlyOwner lock returns (uint256 collateralBought) {
+        // An open that buys replaces any chunk order on this market, as reducing does: the order was sized on the
+        // position it started from, and its later fills could no longer fit under its ceiling.
+        Id id = p.market.id();
+        if (p.depositLoan + p.borrowAssets > 0 && _orders[id].chunksLeft != 0) _endOrder(id, _orders[id].chunksLeft);
         collateralBought = _open(p);
     }
 
@@ -521,6 +525,9 @@ contract SkateAccount {
         uint256 amountIn = borrow + loanIn;
         if (amountIn == 0) {
             if (depositCollateral == 0) revert NothingToDo();
+            // A position starts on a listed market, so the factory's first fee on a market can't meet one (it applies
+            // at once); adding to an existing position, even on a delisted market, always works.
+            if (!FACTORY.isListed(id) && MORPHO.position(id, address(this)).collateral == 0) revert MarketNotListed();
             _supply(mp, depositCollateral, "");
             return 0;
         }
@@ -646,9 +653,10 @@ contract SkateAccount {
     /// swap: flash-borrow the debt, repay it for `source`, take its collateral, supply it here and borrow the debt
     /// back. `source` is the owner's wallet, or the owner's account on an older skate9 version the factory recognizes;
     /// it must have authorized this account on Morpho, which `allow` can do by signature (and `revoke` undo in the same
-    /// transaction). A move from the wallet must leave this account without permission on it, so it needs the revoke
-    /// (or the wallet's own). A position from the wallet pays skate9's fee on its collateral, in collateral, at most
-    /// `maxFeeBps`; one from an older skate9 account moves free.
+    /// transaction). A move from a key-held wallet must leave this account without permission on it, so it needs the
+    /// revoke. A contract wallet can't sign Morpho authorizations (they're ecrecover only), so it authorizes this
+    /// account itself and takes the permission back in its own batch. A position from the wallet pays skate9's fee on
+    /// its collateral, in collateral, at most `maxFeeBps`; one from an older skate9 account moves free.
     function migrate(
         MarketParams calldata mp,
         address source,
@@ -685,8 +693,10 @@ contract SkateAccount {
         _applySignature(revoke);
         if (fromWallet) {
             // A revoke that didn't land (one at a stale nonce is skipped), or none, would leave this account free to
-            // act for the wallet.
-            if (MORPHO.isAuthorized(source, address(this))) revert RevokeFailed();
+            // act for a key-held wallet (an EIP-7702 one too: its key still signs). A contract wallet revokes in its
+            // own batch, after this call.
+            if (_keyHeld(source) && MORPHO.isAuthorized(source, address(this))) revert RevokeFailed();
+
             // A position from the wallet pays skate9's fee once, in the asset, as if it had been opened here. It comes
             // out of the position here, so a move the fee would tip past liquidation reverts, and is waived only if the
             // recipient can't receive it. One from an older skate9 account already paid it.
@@ -877,7 +887,14 @@ contract SkateAccount {
         }
     }
 
+    /// @dev No code, or only an EIP-7702 delegation (0xef0100 ++ address): an address whose key signs.
+    function _keyHeld(address a) internal view returns (bool) {
+        bytes memory code = a.code;
+        return code.length == 0 || (code.length == 23 && bytes3(code) == 0xef0100);
+    }
+
     /// @dev Refund what's left in the account.
+
     function _finish(MarketParams memory mp) internal {
         _refund(IERC20(mp.loanToken));
         _refund(IERC20(mp.collateralToken));

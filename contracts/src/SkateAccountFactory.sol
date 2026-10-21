@@ -45,8 +45,9 @@ interface IFeedLike {
 /// withdrawing. A fee increase only applies FEE_DELAY after it is set (a decrease applies at once), so no trade pays a
 /// fee its owner couldn't see coming. The one setting that can reach a position is the successor factory: its accounts
 /// may take positions over once an account's owner allows it, so a new successor only counts SUCCESSOR_DELAY after it
-/// is named. The guardian can only take risk away, at once: delist a market, stop the keeper, drop a router, spender,
-/// trim contract, successor or predecessor. It can never add or raise anything.
+/// is named. The guardian can only stop new risk, at once: delist a market (no opens or fills), stop the keeper, and
+/// cancel a successor or a predecessor. It can never add or raise anything, nor touch what existing positions rely on
+/// (routers, which exits sell through, and trim contracts), so it can't block an exit or a trim.
 contract SkateAccountFactory is ISkateAccountFactory {
     using MarketParamsLib for MarketParams;
     using EnumerableSet for EnumerableSet.AddressSet;
@@ -68,6 +69,11 @@ contract SkateAccountFactory is ISkateAccountFactory {
     uint256 public constant MAX_CHUNKS = 120;
     uint256 public constant MIN_CHUNK_INTERVAL = 30;
     uint256 public constant MAX_ORDER_LIFETIME = 7 days;
+    /// @notice The least oracle tolerance a chunk order's fills may have: any pool charges a fee, so a fill held to the
+    /// oracle price itself could never pass. It's the cheapest pool's fee and some impact; an order that can't fill on
+    /// its own market's pricier pool still ends at its deadline, and the keeper backs off it meanwhile.
+    uint256 public constant MIN_FILL_TOLERANCE_BPS = 10;
+
     /// @notice Bounds on a PreLiquidation contract accounts will authorize: trims start at most 10 LTV points before
     /// liquidation, repay at most half the debt per step, and pay the trimmer at most 3%.
     uint256 public constant MAX_TRIM_EARLY = 0.1e18;
@@ -96,7 +102,7 @@ contract SkateAccountFactory is ISkateAccountFactory {
     address public owner;
     address public pendingOwner;
     address public feeRecipient;
-    /// @notice May only take risk away, at once (see the contract notes). Zero: none.
+    /// @notice May only stop new risk, at once (see the contract notes). Zero: none.
     address public guardian;
 
     struct MarketConfig {
@@ -202,7 +208,7 @@ contract SkateAccountFactory is ISkateAccountFactory {
         _;
     }
 
-    /// @dev The owner, or the guardian when `riskOff` (the change only takes risk away).
+    /// @dev The owner, or the guardian when `riskOff` (the change only stops new risk).
     function _onlyOwnerOr(bool riskOff) internal view {
         if (msg.sender != owner && !(riskOff && msg.sender == guardian && guardian != address(0))) revert NotOwner();
     }
@@ -361,7 +367,8 @@ contract SkateAccountFactory is ISkateAccountFactory {
                 || firstIn < _guards[id].minChunk
                 || rest.minInterval < MIN_CHUNK_INTERVAL
                 || rest.deadline <= block.timestamp || rest.deadline > block.timestamp + MAX_ORDER_LIFETIME
-                || rest.maxOracleDeviationBps > MAX_BUY_TOLERANCE_BPS || rest.depositLoan > type(uint128).max
+                || rest.maxOracleDeviationBps > MAX_BUY_TOLERANCE_BPS
+                || rest.maxOracleDeviationBps < MIN_FILL_TOLERANCE_BPS || rest.depositLoan > type(uint128).max
                 || rest.borrowAssets > type(uint128).max || (rest.depositLoan < n && rest.borrowAssets < n)
                 || (rest.depositLoan + rest.borrowAssets) / n < _guards[id].minChunk || rest.maxLtv == 0
                 || rest.maxLtv >= mp.lltv
@@ -369,13 +376,14 @@ contract SkateAccountFactory is ISkateAccountFactory {
     }
 
     /// @notice Reverts unless the calling account, with an order's first chunk in, sits under the order's LTV ceiling,
-    /// and still would with every later chunk bought at the oracle price less the fee: an order that couldn't finish is
-    /// refused, not left for the keeper to fail on. Fills move the position along the line between the two, so each one
-    /// passes too unless the price moves.
+    /// and still would with every later chunk bought, less the fee, at the worst price the order's tolerance allows:
+    /// an order that couldn't finish is refused, not left for the keeper to fail on. Fills move the position along the
+    /// line between the two, so each one passes too unless the price moves or interest piles up.
     function checkOrderFits(MarketParams calldata mp, ChunkParams calldata rest) external view {
         (uint256 debt, uint256 value) = health(mp, msg.sender);
         uint256 spend = rest.depositLoan + rest.borrowAssets;
-        uint256 bought = spend - spend * feeBps(mp.id()) / BPS;
+        uint256 bought = (spend - spend * feeBps(mp.id()) / BPS) * (BPS - rest.maxOracleDeviationBps) / BPS;
+
         if (debt * WAD > value * rest.maxLtv || (debt + rest.borrowAssets) * WAD > (value + bought) * rest.maxLtv) {
             revert LtvTooHigh();
         }
@@ -489,6 +497,9 @@ contract SkateAccountFactory is ISkateAccountFactory {
             c.feeBps = fee;
             c.nextFeeBps = 0;
             c.nextFeeFrom = 0;
+        } else if (fee == c.nextFeeBps && c.nextFeeFrom > block.timestamp) {
+            // The increase already scheduled (e.g. relisting after the guardian delisted): it keeps its date.
+            c.feeBps = current;
         } else {
             c.feeBps = current;
             c.nextFeeBps = fee;
@@ -504,7 +515,7 @@ contract SkateAccountFactory is ISkateAccountFactory {
         _onlyOwnerOr(true);
         Id id = mp.id();
         marketConfig[id].listed = false;
-        emit MarketSet(id, false, marketConfig[id].feeBps);
+        emit MarketSet(id, false, feeBps(id));
     }
 
     /// @notice Name the guardian (zero: none).
@@ -541,11 +552,10 @@ contract SkateAccountFactory is ISkateAccountFactory {
         emit GuardSet(id, g.maxAge, g.maxPremiumBps, g.minChunk, g.poolId);
     }
 
-    /// @notice List a market's PreLiquidation contract for gentle trims (zero to stop new authorizations, which the
-    /// guardian may do too; anyone's syncTrims then revokes existing ones). Accounts check it again themselves before
-    /// authorizing it.
-    function setPreLiquidation(MarketParams calldata mp, address preLiquidation) external {
-        _onlyOwnerOr(preLiquidation == address(0));
+    /// @notice List a market's PreLiquidation contract for gentle trims (zero to stop new authorizations; anyone's
+    /// syncTrims then revokes existing ones). Accounts check it again themselves before authorizing it. Owner only:
+    /// trims are what keep a falling position from full liquidation.
+    function setPreLiquidation(MarketParams calldata mp, address preLiquidation) external onlyOwner {
         Id id = mp.id();
         if (preLiquidation != address(0)) {
             bool made = PRE_LIQUIDATION_FACTORY != address(0)
@@ -585,19 +595,18 @@ contract SkateAccountFactory is ISkateAccountFactory {
     }
 
     /// @notice Allow or disallow a router (UniversalRouter, an aggregator's router, an RFQ settlement contract). Never
-    /// a token, Morpho, or anything else that holds or moves funds on an account's behalf. The guardian may only
-    /// disallow.
-    function setRouter(address target, bool allowed) external {
-        _onlyOwnerOr(!allowed);
+    /// a token, Morpho, or anything else that holds or moves funds on an account's behalf. Owner only: exits sell
+    /// through routers, so dropping one must not be quicker than restoring it.
+    function setRouter(address target, bool allowed) external onlyOwner {
         if (target == address(0)) revert ZeroAddress();
         isRouter[target] = allowed;
         emit RouterSet(target, allowed);
     }
 
     /// @notice Allow or disallow an approval target. Usually the router itself; for some aggregators a separate,
-    /// stable contract (0x's AllowanceHolder) or one their quote names (Rialto). The guardian may only disallow.
-    function setSpender(address spender, bool allowed) external {
-        _onlyOwnerOr(!allowed);
+    /// stable contract (0x's AllowanceHolder) or one their quote names (Rialto).
+    function setSpender(address spender, bool allowed) external onlyOwner {
+
         if (spender == address(0)) revert ZeroAddress();
         isSpender[spender] = allowed;
         emit SpenderSet(spender, allowed);

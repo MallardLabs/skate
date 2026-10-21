@@ -10,7 +10,7 @@ import {SkateAccountV5Base} from "./SkateAccountV5.t.sol";
 
 /// @dev v8: fee increases wait FEE_DELAY and trades name the most they'll pay; chunk orders that can't finish are
 /// refused or ended (DOS-1); a frozen fee recipient never blocks a trade, a fill or a move (DOS-5); a wallet move always
-/// ends revoked (SIG-1); and a guardian that can only take risk away (audits/2026-10-19-gemini-4-argon).
+/// ends revoked (SIG-1); and a guardian that can only stop new risk (audits/2026-10-19-gemini-4-argon).
 contract SkateAccountV8Test is SkateAccountV5Base {
     using MorphoBalancesLib for IMorpho;
 
@@ -98,6 +98,27 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         assertEq(f.feeBps(_id()), 50, "the increase in force stays until the next one");
         vm.warp(t + 2 days);
         assertEq(f.feeBps(_id()), 80);
+    }
+
+    function test_fee_relistingKeepsAScheduledIncreasesDate() public {
+        SkateAccountFactory f = _delayed();
+        f.setGuardian(guardian);
+        uint256 t = vm.getBlockTimestamp();
+        f.setMarket(mp(), true, 50);
+        vm.warp(t + 12 hours);
+        vm.prank(guardian);
+        vm.expectEmit(true, false, false, true, address(f));
+        emit SkateAccountFactory.MarketSet(_id(), false, FEE_BPS);
+        f.delist(mp());
+        // The owner relists with the increase already scheduled: it keeps its date, not a fresh delay.
+        f.setMarket(mp(), true, 50);
+        vm.warp(t + 1 days);
+        assertEq(f.feeBps(_id()), 50);
+        // Once in force, delisting reports the fee in force.
+        vm.prank(guardian);
+        vm.expectEmit(true, false, false, true, address(f));
+        emit SkateAccountFactory.MarketSet(_id(), false, 50);
+        f.delist(mp());
     }
 
     function test_fee_delistingAndRelistingCantSkipTheDelay() public {
@@ -210,11 +231,17 @@ contract SkateAccountV8Test is SkateAccountV5Base {
             deadline: uint40(vm.getBlockTimestamp() + 7 days),
             maxLtv: 1
         });
+        // Its fills held to the oracle price itself (tolerance 0) could never pass through a pool: refused.
+        vm.prank(user);
+        vm.expectRevert(SkateAccountFactory.BadOrder.selector);
+        factory.createAndCall(abi.encodeCall(SkateAccount.openChunked, (first, rest)));
+        rest.maxOracleDeviationBps = 100;
         vm.prank(user);
         vm.expectRevert(SkateAccountFactory.LtvTooHigh.selector);
         factory.createAndCall(abi.encodeCall(SkateAccount.openChunked, (first, rest)));
 
         // A sane ceiling, but far more borrow than 100 USDG of collateral can ever back.
+
         rest.maxLtv = 0.72e18;
         vm.prank(user);
         vm.expectRevert(SkateAccountFactory.LtvTooHigh.selector);
@@ -274,6 +301,51 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         account().reduce(p);
         assertEq(orderOf(_id()).chunksLeft, 0);
         assertEq(factory.ordersCount(), 0);
+    }
+
+    function test_DOS1_anOpenThatBuysEndsTheOrder() public {
+        // The fees review's path A: an order, then a hand-made open on the same market that would have left every later
+        // fill over the order's ceiling. The open replaces the order instead.
+        _place();
+        d.marketMaker.alignAll();
+        // 1 NVDA more, borrowed up to 3x on it.
+        SkateAccount.OpenParams memory p = openArgs(1e18, 30_000, urSwap(address(d.usdg)));
+        uint256 before = usdg().balanceOf(user);
+
+        vm.expectEmit(true, false, false, true, acct);
+        emit SkateAccount.OrderEnded(_id(), 3, 30_000e6);
+        vm.prank(user);
+        account().open(p);
+        assertEq(orderOf(_id()).chunksLeft, 0);
+        assertEq(usdg().balanceOf(user) - before, 30_000e6, "the reserved deposit came back");
+        assertEq(factory.ordersCount(), 0);
+    }
+
+    function test_DOS1_addingCollateralKeepsTheOrder() public {
+        _place();
+        poke();
+        assertEq(orderOf(_id()).chunksLeft, 3, "more collateral only makes the order safer");
+    }
+
+    function test_DOS1_freshCollateralOnlyPositionNeedsAListedMarket() public {
+        // The fees review's L2: a market's first fee applies at once, so no position may start where none was listed.
+        factory.delist(mp());
+        SkateAccount.OpenParams memory p;
+        p.market = mp();
+        p.depositCollateral = 1e18;
+        p.deadline = type(uint256).max;
+        vm.prank(user);
+        vm.expectRevert(SkateAccount.MarketNotListed.selector);
+        factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
+
+        // An existing position takes more collateral on a delisted market: it only lowers risk.
+        factory.setMarket(mp(), true, FEE_BPS);
+        openFirst(10e18, 30_000);
+        factory.delist(mp());
+        uint256 c0 = pos(NVDA, acct).collateral;
+        vm.prank(user);
+        account().open(p);
+        assertEq(pos(NVDA, acct).collateral, c0 + 1e18);
     }
 
     function test_DOS1_repayingAloneKeepsTheOrder() public {
@@ -351,7 +423,36 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, _empty(), _empty(), 100)));
     }
 
+    function test_SIG1_contractWalletMovesAndRevokesInItsOwnBatch() public {
+        // A contract wallet (or an EIP-7702 one) can't sign Morpho authorizations, so it authorizes the account on-chain
+        // and takes the permission back after the move, in its own batch.
+        (address w,) = _legacyWallet();
+        vm.etch(w, hex"00");
+        address a = factory.accountOf(w);
+        vm.startPrank(w);
+        d.morpho.setAuthorization(a, true);
+        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, _empty(), _empty(), 100)));
+        d.morpho.setAuthorization(a, false);
+        vm.stopPrank();
+        assertEq(pos(NVDA, w).collateral, 0, "moved");
+        assertGt(pos(NVDA, a).collateral, 0);
+    }
+
+    function test_SIG1_aDelegatedWalletStillNeedsTheRevoke() public {
+        // An EIP-7702 wallet has code (0xef0100 ++ its delegate) but its key still signs: it is held to the revoke.
+        (address w,) = _legacyWallet();
+        vm.etch(w, abi.encodePacked(hex"ef0100", makeAddr("delegate")));
+        address a = factory.accountOf(w);
+        vm.startPrank(w);
+        d.morpho.setAuthorization(a, true);
+        vm.expectRevert(SkateAccount.RevokeFailed.selector);
+        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, _empty(), _empty(), 100)));
+        vm.stopPrank();
+    }
+
     function test_SIG1_walletMoveEndsRevoked() public {
+
+
         (address w, uint256 pk) = _legacyWallet();
         (SignedAuthorization memory allow, SignedAuthorization memory revoke) = _walletSigs(w, pk);
         vm.prank(w);
@@ -359,23 +460,18 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         assertFalse(d.morpho.isAuthorized(w, factory.accountOf(w)));
     }
 
-    /* GUARDIAN: takes risk away at once, never adds or raises anything */
+    /* GUARDIAN: stops new risk at once; never adds or raises anything, or touches what positions rely on */
 
-    function test_guardian_canTakeRiskAway() public {
+    function test_guardian_canStopNewRisk() public {
         factory.setGuardian(guardian);
         factory.setKeeper(keeper);
         address old = makeAddr("old factory");
         factory.setPredecessor(old, true);
         factory.setSuccessor(makeAddr("next factory"));
-        address pl = _listTrims();
-        assertEq(factory.preLiquidationOf(_id()), pl);
 
         vm.startPrank(guardian);
         factory.delist(mp());
         factory.setKeeper(address(0));
-        factory.setRouter(d.uniswap.universalRouter, false);
-        factory.setSpender(address(aggregator), false);
-        factory.setPreLiquidation(mp(), address(0));
         factory.setSuccessor(address(0));
         factory.setPredecessor(old, false);
         vm.stopPrank();
@@ -383,11 +479,24 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         assertFalse(factory.isListed(_id()));
         assertEq(factory.feeBps(_id()), FEE_BPS, "delisting keeps the fee");
         assertEq(factory.keeper(), address(0));
-        assertFalse(factory.isRouter(d.uniswap.universalRouter));
-        assertFalse(factory.isSpender(address(aggregator)));
-        assertEq(factory.preLiquidationOf(_id()), address(0));
         assertEq(factory.successorFactory(), address(0));
         assertFalse(factory.isPredecessor(old));
+    }
+
+    function test_guardian_cantTouchWhatPositionsRelyOn() public {
+        // Exits sell through routers and trims keep a falling position from full liquidation: dropping either must be
+        // no quicker than restoring it, so only the (timelocked) owner can.
+        factory.setGuardian(guardian);
+        _listTrims();
+        vm.startPrank(guardian);
+        vm.expectRevert(SkateAccountFactory.NotOwner.selector);
+        factory.setRouter(d.uniswap.universalRouter, false);
+        vm.expectRevert(SkateAccountFactory.NotOwner.selector);
+        factory.setSpender(address(aggregator), false);
+        vm.expectRevert(SkateAccountFactory.NotOwner.selector);
+        factory.setPreLiquidation(mp(), address(0));
+        vm.stopPrank();
+        assertTrue(factory.isRouter(d.uniswap.universalRouter));
     }
 
     function test_guardian_cantAddOrRaiseAnything() public {
