@@ -14,7 +14,9 @@ import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/Reentrancy
 /// pool.
 /// @dev Stateless and ownerless; it holds nothing between calls. Each call:
 ///  - spends exactly the amount it is given, and sends anything else it holds of the input back to the caller, so
-///    tokens sent here outside a call can't change what a call buys (a skate9 account refunds them to its owner);
+///    tokens sent here outside a call can't change what a call buys (a skate9 account refunds them to its owner).
+///    type(uint256).max spends all of it instead: the caller pays in its whole balance (a full close, whose size
+///    can change between signing and landing, e.g. when a trim lands first) and the call takes what arrived;
 ///  - measures the output as the change in `receiver`'s balance, so a vault that reports more than it delivers
 ///    can't pass the minimum;
 ///  - approves the vault for exactly the deposit and resets the approval to zero;
@@ -36,7 +38,7 @@ contract SkateVaultRouter is ReentrancyGuardTransient {
     error LeftoverBalance(address token, uint256 amount);
 
     /// @notice Deposit `assets` of `vault.asset()`, paid to this router beforehand, into `vault` for shares to
-    /// `receiver`. Any more of the asset held here goes back to the caller.
+    /// `receiver`. Any more of the asset held here goes back to the caller; type(uint256).max deposits all of it.
     /// @param minShares The fewest shares `receiver` must get; zero is refused.
     /// @return shares The shares `receiver` got.
     function deposit(IERC4626 vault, address receiver, uint256 assets, uint256 minShares)
@@ -46,7 +48,7 @@ contract SkateVaultRouter is ReentrancyGuardTransient {
     {
         IERC20 asset = IERC20(vault.asset());
         IERC20 share = IERC20(address(vault));
-        _take(asset, assets, receiver, minShares);
+        assets = _take(asset, assets, receiver, minShares);
 
         uint256 before = share.balanceOf(receiver);
         asset.forceApprove(address(vault), assets);
@@ -60,7 +62,7 @@ contract SkateVaultRouter is ReentrancyGuardTransient {
     }
 
     /// @notice Redeem `shares` of `vault`, paid to this router beforehand, for its asset to `receiver`. Any more of the
-    /// shares held here go back to the caller.
+    /// shares held here go back to the caller; type(uint256).max redeems all of them.
     /// @param minAssets The least of the asset `receiver` must get; zero is refused.
     /// @return assets The asset `receiver` got.
     function redeem(IERC4626 vault, address receiver, uint256 shares, uint256 minAssets)
@@ -70,7 +72,7 @@ contract SkateVaultRouter is ReentrancyGuardTransient {
     {
         IERC20 asset = IERC20(vault.asset());
         IERC20 share = IERC20(address(vault));
-        _take(share, shares, receiver, minAssets);
+        shares = _take(share, shares, receiver, minAssets);
 
         uint256 before = asset.balanceOf(receiver);
         vault.redeem(shares, receiver, address(this));
@@ -81,15 +83,19 @@ contract SkateVaultRouter is ReentrancyGuardTransient {
         emit Redeemed(address(vault), receiver, shares, assets);
     }
 
-    /// @dev Check the call, and that `amount` of `token` was paid in; send the caller any more than that.
-    function _take(IERC20 token, uint256 amount, address receiver, uint256 minimum) internal {
+    /// @dev Check the call, and that `amount` of `token` was paid in (type(uint256).max: all that's held); send the
+    /// caller any more than that. Returns the amount to spend.
+    function _take(IERC20 token, uint256 amount, address receiver, uint256 minimum) internal returns (uint256) {
         if (receiver == address(0) || receiver == address(this)) revert InvalidReceiver();
         if (minimum == 0) revert NoMinimum();
-        if (amount == 0) revert NothingToDo();
         uint256 held = token.balanceOf(address(this));
+        if (amount == type(uint256).max) amount = held;
+        if (amount == 0) revert NothingToDo();
         if (held < amount) revert NotPaid(held, amount);
         if (held > amount) token.safeTransfer(msg.sender, held - amount);
+        return amount;
     }
+
 
     function _checkEmpty(IERC20 token) internal view {
         uint256 left = token.balanceOf(address(this));

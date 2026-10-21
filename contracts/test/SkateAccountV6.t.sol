@@ -58,13 +58,14 @@ contract SkateAccountV6Test is SkateAccountV5Base {
     function _poolGuard() internal {
         SkateAccountFactory.Guard memory g;
         g.maxPremiumBps = 300;
+        g.minChunk = 1e6;
         g.poolId = _poolId(NVDA);
         factory.setGuard(mp(), g, market(NVDA).poolKey);
     }
 
     /// @dev A second v6 factory that takes positions from this one.
     function _successor() internal returns (SkateAccountFactory next, address b) {
-        next = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, d.uniswap.poolManager);
+        next = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager);
         next.setMarket(mp(), true, FEE_BPS);
         next.setPredecessor(address(factory), true);
         factory.setSuccessor(address(next));
@@ -92,14 +93,27 @@ contract SkateAccountV6Test is SkateAccountV5Base {
     }
 
     /// @dev A chunk order with a collateral-only first chunk and 300 USDG reserved for 3 more.
-    function _collateralOnly(MarketParams memory m)
+    /// @dev Mostly collateral: the first chunk deposits 1 NVDA and buys the market minimum (1 USDG, v8 refuses a
+    /// first chunk that buys less) for `to`; the rest buys with a reserved deposit, no borrow.
+    function _collateralOnly(MarketParams memory m, address to)
         internal
         view
         returns (SkateAccount.OpenParams memory first, ChunkParams memory rest)
     {
         first.market = m;
         first.depositCollateral = 1e18;
+        first.depositLoan = 1e6;
+        first.maxOracleDeviationBps = DEV_BPS;
+        first.maxFeeBps = 100;
         first.deadline = vm.getBlockTimestamp() + DEADLINE;
+        first.swap = Swap({
+            target: d.uniswap.universalRouter,
+            spender: address(0),
+            prefund: true,
+            data: SkateBundles.swapCalldata(
+                market(NVDA).poolKey, address(d.usdg), SkateBundles.Bounds(0, 0), to, vm.getBlockTimestamp()
+            )
+        });
         rest = ChunkParams({
             depositLoan: 300e6,
             borrowAssets: 0,
@@ -114,12 +128,12 @@ contract SkateAccountV6Test is SkateAccountV5Base {
     /// @dev `who` places a collateral-only chunk order on NVDA from a fresh account.
     function _orderFrom(address who) internal returns (address a) {
         a = factory.accountOf(who);
-        deal(address(d.usdg), who, 300e6);
+        deal(address(d.usdg), who, 301e6);
         vm.startPrank(who);
         market(NVDA).token.faucet();
         market(NVDA).token.approve(a, type(uint256).max);
         d.usdg.approve(a, type(uint256).max);
-        (SkateAccount.OpenParams memory first, ChunkParams memory rest) = _collateralOnly(mp());
+        (SkateAccount.OpenParams memory first, ChunkParams memory rest) = _collateralOnly(mp(), a);
         factory.createAndCall(abi.encodeCall(SkateAccount.openChunked, (first, rest)));
         vm.stopPrank();
     }
@@ -173,6 +187,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         // account only sees what reaches it.
         SkateAccountFactory.Guard memory g;
         g.maxPremiumBps = 300;
+        g.minChunk = 1e6;
         factory.setGuard(mp(), g, market(NVDA).poolKey);
         _place();
         poolSwap(attacker, NVDA, address(nvda()), 2_500e18);
@@ -261,7 +276,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         SignedAuthorization memory allow = _signed(pk, w, a, true, n);
         SignedAuthorization memory revoke = _signed(pk, w, a, false, n + 1);
         vm.prank(w);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke)));
+        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke, 100)));
         assertEq(pos(NVDA, w).collateral, 0);
         assertEq(pos(NVDA, w).borrowShares, 0);
         assertEq(pos(NVDA, a).collateral, afterFee(before.collateral));
@@ -279,7 +294,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         d.morpho.setAuthorizationWithSig(allow.authorization, allow.signature);
 
         vm.prank(w);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke)));
+        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke, 100)));
         assertEq(pos(NVDA, w).collateral, 0);
         assertFalse(d.morpho.isAuthorized(w, a));
         assertEq(d.morpho.nonce(w), n + 2);
@@ -308,13 +323,15 @@ contract SkateAccountV6Test is SkateAccountV5Base {
     }
 
     function test_MATH1_migrateAtExactlyMaxBorrow() public {
-        (address w,) = _legacyWallet();
+        (address w, uint256 pk) = _legacyWallet();
         Market memory m = d.morpho.market(_id());
         Position memory p = pos(NVDA, w);
         uint256 exact = uint256(p.borrowShares).toAssetsUp(m.totalBorrowAssets, m.totalBorrowShares);
         address a = factory.accountOf(w);
-        vm.prank(w);
-        d.morpho.setAuthorization(a, true);
+        // A wallet move must end revoked (v8), so it carries both signatures; a reverted move leaves the nonce as is.
+        uint256 n = d.morpho.nonce(w);
+        SignedAuthorization memory allow = _signed(pk, w, a, true, n);
+        SignedAuthorization memory revoke = _signed(pk, w, a, false, n + 1);
 
         // Exactly at max borrow, the move's fee (in collateral) would leave the position unhealthy: it fails closed.
         uint256 price = _maxBorrowPrice(exact, p.collateral);
@@ -322,7 +339,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         assertEq(uint256(p.collateral) * price / 1e36 * mp().lltv / 1e18, exact, "at max borrow");
         vm.prank(w);
         vm.expectRevert(bytes("insufficient collateral"));
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, _empty(), _empty())));
+        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke, 100)));
 
         // One fee's worth below it, the move lands exactly at max borrow, so the debt borrowed back must be exactly
         // Morpho's: one atom more and it would revert too.
@@ -331,7 +348,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         vm.mockCall(mp().oracle, abi.encodeWithSelector(IOracle.price.selector), abi.encode(price));
         assertEq(left * price / 1e36 * mp().lltv / 1e18, exact, "at max borrow after the fee");
         vm.prank(w);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, _empty(), _empty())));
+        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke, 100)));
         assertEq(pos(NVDA, w).borrowShares, 0);
         assertEq(pos(NVDA, a).collateral, left);
         assertEq(d.morpho.expectedBorrowAssets(mp(), a), exact);
@@ -425,21 +442,22 @@ contract SkateAccountV6Test is SkateAccountV5Base {
     /* DOS-1: orders only on listed markets; the keeper pages through accounts with orders */
 
     function test_DOS1_orderOnUnlistedMarketRefused() public {
-        deal(address(d.usdg), user, 300e6);
+        deal(address(d.usdg), user, 301e6);
         // A fresh Morpho market nobody listed (permissionless with an enabled IRM and LLTV).
         MarketParams memory fresh = MarketParams({
             loanToken: address(d.usdg), collateralToken: address(nvda()), oracle: mp().oracle, irm: d.irm, lltv: 0.86e18
         });
         d.morpho.createMarket(fresh);
         assertFalse(factory.isListed(fresh.id()));
-        (SkateAccount.OpenParams memory first, ChunkParams memory rest) = _collateralOnly(fresh);
+        (SkateAccount.OpenParams memory first, ChunkParams memory rest) = _collateralOnly(fresh, acct);
         vm.prank(user);
         vm.expectRevert(SkateAccountFactory.BadOrder.selector);
         factory.createAndCall(abi.encodeCall(SkateAccount.openChunked, (first, rest)));
 
         // A delisted market too.
         factory.setMarket(mp(), false, FEE_BPS);
-        (first, rest) = _collateralOnly(mp());
+        (first, rest) = _collateralOnly(mp(), acct);
+
         vm.prank(user);
         vm.expectRevert(SkateAccountFactory.BadOrder.selector);
         factory.createAndCall(abi.encodeCall(SkateAccount.openChunked, (first, rest)));

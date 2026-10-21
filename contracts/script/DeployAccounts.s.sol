@@ -21,9 +21,11 @@ import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
 /// replaced version is abandoned before anyone used it (one that shipped with a bug): the new factory takes moves
 /// from PREVIOUS, PREVIOUS names it its successor, and with RETIRE_PREVIOUS the abandoned version is retired too.
 /// @dev Usage: forge script script/DeployAccounts.s.sol --rpc-url $RH_TESTNET_RPC_URL --broadcast --private-key ...
-/// Optional env: FEE_RECIPIENT (defaults to the broadcaster), REDEPLOY=true to replace an existing factory. On mainnet,
-/// FINAL_OWNER (a timelock or multisig) is required: the broadcaster sets the factory up, then hands it over (the new
-/// owner accepts). Then run the SDK's `pnpm sync-deployments`.
+/// Optional env: FEE_RECIPIENT (defaults to the broadcaster), REDEPLOY=true to replace an existing factory, GUARDIAN
+/// (an address that may only take risk away at once: delist, stop the keeper, drop a router; none by default). On
+/// mainnet, FINAL_OWNER (a timelock or multisig) is required: the broadcaster sets the factory up, then hands it over
+/// (the new owner accepts); a GUARDIAN is strongly advised there, since the timelock makes the owner slow. Then run the
+/// SDK's `pnpm sync-deployments`.
 contract DeployAccounts is Script, SkateSystem {
     function run() external {
         string memory path = string.concat("deployments/", vm.toString(block.chainid), ".json");
@@ -36,6 +38,7 @@ contract DeployAccounts is Script, SkateSystem {
         require(address(old) == address(0) || vm.envOr("REDEPLOY", false), "factory exists: set REDEPLOY=true");
         address feeRecipient = vm.envOr("FEE_RECIPIENT", msg.sender);
         address finalOwner = vm.envOr("FINAL_OWNER", address(0));
+        address guardian = vm.envOr("GUARDIAN", address(0));
         if (block.chainid == MAINNET_CHAIN_ID) {
             require(finalOwner.code.length > 0, "mainnet: FINAL_OWNER must be a timelock or multisig");
         }
@@ -60,7 +63,9 @@ contract DeployAccounts is Script, SkateSystem {
         } else {
             deployAccountFactory(d, msg.sender, feeRecipient, vm.parseJsonAddress(json, ".keeper"));
         }
+        if (guardian != address(0)) d.accountFactory.setGuardian(guardian);
         if (finalOwner != address(0)) d.accountFactory.transferOwnership(finalOwner);
+
         vm.stopBroadcast();
 
         console2.log("SkateAccountFactory", address(d.accountFactory));

@@ -209,6 +209,7 @@ contract SkateAddMarketsTest is SkateTestBase {
             minCollateralOut: expected,
             maxOracleDeviationBps: 10,
             deadline: block.timestamp + DEADLINE,
+            maxFeeBps: 100,
             swap: Swap({
                 target: address(router),
                 spender: address(0),
@@ -274,6 +275,7 @@ contract SkateAddMarketsTest is SkateTestBase {
             minCollateralOut: expected,
             maxOracleDeviationBps: 10,
             deadline: block.timestamp + DEADLINE,
+            maxFeeBps: 100,
             swap: Swap({
                 target: address(router),
                 spender: address(0),

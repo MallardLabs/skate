@@ -71,9 +71,16 @@ abstract contract SkateAccountBase is SkateTestBase {
         vm.warp(1_790_000_000);
         _deploy();
         plFactory = deployCode("PreLiquidationFactory.sol:PreLiquidationFactory", abi.encode(address(d.morpho)));
-        factory = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, d.uniswap.poolManager);
+        factory = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager);
+        uint32[4] memory noAges;
         for (uint256 i; i < d.markets.length; ++i) {
             factory.setMarket(market(i).params, true, FEE_BPS);
+            // Chunk orders need a market minimum (v8): 1 USDG, so the tests' orders all clear it.
+            factory.setGuard(
+                market(i).params,
+                SkateAccountFactory.Guard({maxAge: noAges, maxPremiumBps: 0, minChunk: 1e6, poolId: bytes32(0)}),
+                market(i).poolKey
+            );
         }
         factory.setRouter(d.uniswap.universalRouter, true);
         aggregator = new MockAggregator();
@@ -118,6 +125,7 @@ abstract contract SkateAccountBase is SkateTestBase {
             minCollateralOut: minOut,
             maxOracleDeviationBps: DEV_BPS,
             deadline: block.timestamp + DEADLINE,
+            maxFeeBps: 100,
             swap: s
         });
     }
