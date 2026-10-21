@@ -12,13 +12,22 @@ skate9 charges **10 bps (0.1%) on longs and 1 bp on Earn** each time a position 
 | Move a position in from the wallet | The position's collateral | In the asset, as if it had been opened here. A move the fee would tip past liquidation reverts. |
 | Move a position in from an older skate9 account, add collateral, repay from the wallet | Nothing | Free (a position from an older skate9 account already paid to open) |
 
-One thing the fee doesn't cover, by design: collateral bought elsewhere and deposited pays none on the deposit (it pays on the way out). A position opened elsewhere on Morpho pays when it moves in (decided 2026-10-19), so opening elsewhere doesn't skip the fee. Opens fail closed if skate9's fee address can't receive USDG (for example if it were frozen), so keep the fee recipient an address that can, and change it with `setFeeRecipient` if it ever can't.
+One thing the fee doesn't cover, by design: collateral bought elsewhere and deposited pays none on the deposit (it pays on the way out). A position opened elsewhere on Morpho pays when it moves in (decided 2026-10-19), so opening elsewhere doesn't skip the fee.
+
+If skate9's fee address can't receive a token (for example if it were frozen), the fee is waived and goes back to the user, on every action: opens, chunk fills, moves and exits (account v8; v7 opens failed instead). Change the recipient with `setFeeRecipient` if that ever happens, since nothing is collected meanwhile.
+
+**When the fee changes** (account v8): a lower fee applies from the next trade. A higher one only applies `FEE_DELAY` after it's set (7 days on mainnet, an hour on testnet), so every user sees it coming; until then the old fee stays in force. On top of that:
+- an open, and a move in from the wallet, name the highest fee they accept (`maxFeeBps`, the fee the app sized the trade with) and revert above it;
+- a chunk order's fills never pay more than its first chunk did (the order keeps that fee), and do pay less if it drops.
+
+Exits carry no cap: one would either block the exit or let anyone pass 0 and skip the fee. The delay protects them.
 
 Nothing is ever left owed. Near the leverage cap the opening fee is still taken in the same transaction: Morpho checks the position's health with the fee in its debt, so an open the fee would tip past liquidation reverts instead. The app's slider stops 5 LTV points short of that.
 
 **"% cheaper"** (decided 2026-10-19) is a year's cost on each side: interest plus the pool's and skate9's fees on opening and closing, against funding plus the perp's taker fees, spread over a year's hold. The cost panel also shows a 30-day hold, where the fees paid once weigh more ("Held 30 days: …").
 
-Code: `SkateAccount._buy`, `_chargeSale` and `_withdraw` (contracts/src/SkateAccount.sol), the rate per market in `SkateAccountFactory.marketConfig` (at most `MAX_FEE_BPS`, 1%), and the planners in `packages/sdk/src/plan.ts` (`tradeFeeBps`). The model and simulations are in `packages/sdk/src/feeRoutes.ts` and `pnpm --filter @skate/sdk fee-sim`.
+Code: `SkateAccount._buy`, `_payFee` and `_withdraw` (contracts/src/SkateAccount.sol), the fee in force per market in `SkateAccountFactory.feeBps` (at most `MAX_FEE_BPS`, 1%; `setMarket` schedules increases), and the planners in `packages/sdk/src/plan.ts` (`tradeFeeBps`, which also sets `maxFeeBps`).
+ The model and simulations are in `packages/sdk/src/feeRoutes.ts` and `pnpm --filter @skate/sdk fee-sim`.
 
 ### How the interest cut worked, to bring it back
 
