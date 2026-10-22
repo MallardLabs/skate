@@ -1,6 +1,6 @@
 import { accountFactoryAbi, deployments } from '@skate/sdk';
-import { createPublicClient } from 'viem';
-import { robinhoodTestnet } from 'viem/chains';
+import { createPublicClient, type PublicClient } from 'viem';
+import { robinhood, robinhoodTestnet } from 'viem/chains';
 import { cached, type WaitUntil } from '../cache';
 import { gateFromState, SEQUENCER_KEY, type SequencerState } from '../chunks/sequencer';
 import type { Env } from '../env';
@@ -8,20 +8,22 @@ import { publicTransport } from '../http';
 import { keeperStore } from '../state';
 import { SUMMARY_KEY } from '../trims/run';
 import type { KeeperFeedStatus, KeeperStatusResponse, SequencerStatus, SessionStatus, TrimsRunSummary } from '../types';
-import { DEFAULT_TESTNET_RPC } from './config';
+import { DEFAULT_MAINNET_RPC, DEFAULT_TESTNET_RPC } from './config';
 import { readFeeds, toReading } from './chain';
 import { feedMarketOpen, STALE_AFTER_S } from './config';
 import { isStale } from './decide';
 import { rateStatus } from '../rates/status';
 import { getLastRun } from './run';
 
-/** Short cache: both RPCs are public and rate-limited. */
+/** Short cache: both RPCs are public and rate-limited. A failed read is remembered as long. */
 const STATUS_TTL_S = 15;
+/** Past its TTL, a status is still served this long while a fresh one loads. */
+const STATUS_STALE_S = 60;
 
 export async function keeperStatus(env: Env, ctx?: WaitUntil): Promise<KeeperStatusResponse> {
   const store = keeperStore(env);
   const [feeds, lastRun, rates, trims, sequencer, session] = await Promise.all([
-    cached('keeper:status:v1', STATUS_TTL_S, () => readStatus(env), { ctx }),
+    cached('keeper:status:v1', STATUS_TTL_S, () => readStatus(env), { ctx, failSeconds: STATUS_TTL_S, staleSeconds: STATUS_STALE_S }),
     getLastRun(),
     rateStatus(env, ctx),
     store.get<TrimsRunSummary>(SUMMARY_KEY).catch(() => null),
@@ -57,8 +59,11 @@ async function sessionStatus(env: Env, ctx?: WaitUntil): Promise<SessionStatus |
   return { closed };
 }
 
+/** Reads for a request: each RPC entry once, no retries, entries that just failed asked last (http.ts publicTransport). */
 async function readStatus(env: Env): Promise<KeeperFeedStatus[]> {
-  const { feeds, testnetBlockTimestamp } = await readFeeds(env);
+  const testnet = createPublicClient({ chain: robinhoodTestnet, transport: publicTransport(env.TESTNET_RPC_URL || DEFAULT_TESTNET_RPC) }) as PublicClient;
+  const mainnet = createPublicClient({ chain: robinhood, transport: publicTransport(env.MAINNET_RPC_URL || DEFAULT_MAINNET_RPC) }) as PublicClient;
+  const { feeds, testnetBlockTimestamp } = await readFeeds(env, { testnet, mainnet });
   const nowMs = Date.now();
   const nowS = Math.floor(nowMs / 1000);
   // Testnet staleness is judged the way SkateOracleSwapper does: against block.timestamp, not wall time.

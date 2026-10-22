@@ -128,7 +128,7 @@ export interface FeedsSnapshot {
  * testnet client defaults to the env's list; the keeper passes its signing client. With `agree`, mainnet is read from
  * each of MAINNET_RPC_URL's entries on its own and a round counts only where two of them answer alike.
  */
-export async function readFeeds(env: Env, opts: { testnet?: PublicClient; agree?: boolean } = {}): Promise<FeedsSnapshot> {
+export async function readFeeds(env: Env, opts: { testnet?: PublicClient; mainnet?: PublicClient; agree?: boolean } = {}): Promise<FeedsSnapshot> {
   const testAddrs = testnetFeeds(env);
   const testKeys = FEED_KEYS.filter((k) => testAddrs[k]);
   const mainKeys = FEED_KEYS.filter((k) => MAINNET_FEEDS[k]);
@@ -136,7 +136,7 @@ export async function readFeeds(env: Env, opts: { testnet?: PublicClient; agree?
   const mainAddrs = mainKeys.map((k) => MAINNET_FEEDS[k]!);
 
   const [mainRes, testRes, blockRes] = await Promise.allSettled([
-    opts.agree ? readAgreedRounds(rpcList(env.MAINNET_RPC_URL, DEFAULT_MAINNET_RPC), mainAddrs) : readRounds(mainnetClient(env), mainAddrs),
+    opts.agree ? readAgreedRounds(rpcList(env.MAINNET_RPC_URL, DEFAULT_MAINNET_RPC), mainAddrs) : readRounds(opts.mainnet ?? mainnetClient(env), mainAddrs),
     testKeys.length ? readRounds(testnet, testKeys.map((k) => testAddrs[k]!)) : Promise.resolve([]),
     testKeys.length ? testnet.getBlock({ blockTag: 'latest' }) : Promise.resolve(null),
   ]);

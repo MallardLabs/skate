@@ -1,16 +1,20 @@
-import { privateKeyToAccount } from 'viem/accounts';
+import { createPublicClient, type PublicClient } from 'viem';
+import { robinhoodTestnet } from 'viem/chains';
 import { cached, type WaitUntil } from '../cache';
 import type { Env } from '../env';
-import { errorMessage } from '../http';
-import { testnetClient } from '../keeper/chain';
-import { normalizePrivateKey } from '../keeper/run';
+import { errorMessage, publicTransport } from '../http';
+import { DEFAULT_TESTNET_RPC } from '../keeper/config';
+import { keeperAddress } from '../keeper/run';
 import type { RateKeeperStatus, RateMarketStatus } from '../types';
 import { ratesDeployment, readRates, type RateMarketState } from './chain';
 import { rampUtilization, rateTargets, type RateTargets } from './config';
 import { rateToApy } from './decide';
 import { getLastRatesRun } from './run';
 
+/** A failed read is remembered as long. */
 const STATUS_TTL_S = 15;
+/** Past its TTL, a status is still served this long while a fresh one loads. */
+const STATUS_STALE_S = 60;
 
 /** Each market's rate against its target and what the next run would do (a dry run), plus the last run. */
 export async function rateStatus(env: Env, ctx?: WaitUntil): Promise<RateKeeperStatus> {
@@ -23,17 +27,19 @@ export async function rateStatus(env: Env, ctx?: WaitUntil): Promise<RateKeeperS
   }
   const d = ratesDeployment();
   if (!d) return { markets: [], lastRun, error: 'no testnet deployment in @skate/sdk yet' };
-  const pk = normalizePrivateKey(env.KEEPER_PK);
-  const keeper = pk ? privateKeyToAccount(pk).address : null;
+  // Derived once per isolate, and null (never thrown) for a key that can't sign.
+  const keeper = keeperAddress(env);
 
   try {
+    // Each RPC entry once, no retries: a page view during an outage costs one attempt per entry.
+    const client = createPublicClient({ chain: robinhoodTestnet, transport: publicTransport(env.TESTNET_RPC_URL || DEFAULT_TESTNET_RPC) }) as PublicClient;
     const markets = await cached(
       'rates:status:v1',
       STATUS_TTL_S,
-      async () => (await readRates(testnetClient(env), d, targets ?? {}, keeper, rampUtilization(env))).markets.map(toStatus),
-      { ctx },
+      async () => (await readRates(client, d, targets ?? {}, keeper, rampUtilization(env))).markets.map(toStatus),
+      { ctx, failSeconds: STATUS_TTL_S, staleSeconds: STATUS_STALE_S },
     );
-    const error = !targets ? 'RATE_TARGETS not set; rate keeper off' : !keeper ? 'KEEPER_PK not set' : undefined;
+    const error = !targets ? 'RATE_TARGETS not set; rate keeper off' : !keeper ? 'KEEPER_PK not set or malformed' : undefined;
     return { markets, lastRun, ...(error && { error }) };
   } catch (err) {
     return { markets: [], lastRun, error: errorMessage(err) };
