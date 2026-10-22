@@ -65,6 +65,14 @@ The syrupUSDG feed is the one the mainnet syrupUSDG/USDG Morpho market's oracle 
 
 Skate's testnet keeper copies these mainnet answers onto the testnet mock feeds. Testnet freshness is driven by market hours, not by mainnet `updatedAt`: these feeds are deviation-triggered, so their age says little about whether a market is open. While a market is open, the keeper re-stamps its feed every 5 min. Off-hours it lets the feed go stale. See `docs/perp-funding-apis.md`, "Worker implementation notes".
 
+## Trust
+
+What the chain and the token issuers can do, whatever skate9's contracts say. Checked 2026-10-21.
+
+- **Censorship.** Mainnet runs ArbOS 61 (`ArbSys(0x64).arbOSVersion()` = 116) [CHAIN]. Its operator can filter any transaction by registering its hash in the `ArbFilteredTransactionsManager` precompile, even one force-included through Ethereum's delayed inbox, so force inclusion is no reliable escape. L2BEAT doesn't rate the chain even Stage 0, and its core contracts can be upgraded by a Robinhood multisig with no delay, so there is no exit window [3P, [L2BEAT](https://l2beat.com/layer2s/projects/robinhood)]. skate9's `FEE_DELAY`, `SUCCESSOR_DELAY` and every exit only help while the chain includes the user's transactions.
+- **USDG.** An upgradeable EIP-1967 proxy (implementation `0x6818…6f8f`) that answers `isFrozen(address)`, so its issuer can freeze any address, a skate9 account included [CHAIN]. A frozen account can't take USDG in, so its `repay` and `reduce` revert; anyone can still repay its Morpho debt directly (docs/exit-without-skate9.md, section 6).
+- **Stock tokens.** NVDA is a beacon proxy (beacon `0xe10b…1b00`) whose implementation (`0xb354…5aE2`) has `adminBurn(address,uint256)`, `pause()` and `isBlocked(address)` [CHAIN]: the issuer can burn from any holder, pause transfers and block addresses, and can upgrade all of it through the beacon. Who holds those roles, and whether a timelock sits in front of them, isn't checked.
+
 ## Existing mainnet Morpho markets (USDG loan)
 
 Large, listed: USDe 91.5% (`0xc845…ddd6`, ~$354M), syrupUSDG 91.5% (`0x919a…61c7`, $133M supplied, ~89% utilized, ~4.2% borrow), spUSDG 91.5% (`0x0309…4114`), mGLO 91.5%. Skate's testnet syrupUSDG market copies the syrupUSDG one: same LLTV, decimals and oracle shape. Its spUSDG market copies the spUSDG one (oracle `0xe694…1574`, a MorphoChainlinkOracleV2 that reads the vault itself, no feeds): same LLTV, decimals and oracle shape, over a mock Spark vault whose rate follows mainnet's. There is no Chainlink spUSDG feed.
