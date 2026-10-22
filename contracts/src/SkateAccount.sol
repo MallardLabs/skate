@@ -192,7 +192,9 @@ contract SkateAccount {
         MarketParams market;
         /// Borrow shares to burn. type(uint256).max burns them all.
         uint256 repayShares;
-        /// Collateral withdrawn and sold for the loan token. type(uint256).max sells all of it.
+        /// Collateral withdrawn and sold for the loan token. type(uint256).max sells all of it. When the oracle can't
+        /// price the sale, skate9's fee comes out of it in collateral first and the route gets the rest, so a route
+        /// for an exact amount must be sized for that rest (one that spends the whole balance needn't be).
         uint256 collateralToSell;
         /// Least loan token the swap must return. Must cover what the repay owes.
         uint256 minLoanOut;
@@ -303,6 +305,8 @@ contract SkateAccount {
     event ChunkFilled(Id indexed id, uint256 chunk, uint256 amountIn, uint256 collateralBought);
     /// @param chunksLeft 0 when every chunk filled; otherwise it was cancelled, expired, closed or delisted.
     event OrderEnded(Id indexed id, uint256 chunksLeft, uint256 refunded);
+    /// @notice Leftovers the owner can't receive (a frozen address) stay here, free for the next action or a sweep.
+    event RefundHeld(address indexed token, uint256 amount);
     event Migrated(Id indexed id, address indexed source, uint256 collateral, uint256 debt);
     event TrimsSet(Id indexed id, address trimmer);
     event SuccessorAuthorized(address indexed next);
@@ -971,7 +975,7 @@ contract SkateAccount {
 
     function _refund(IERC20 token) internal {
         uint256 bal = _free(token);
-        if (bal > 0) _tryTransfer(token, owner, bal);
+        if (bal > 0 && !_tryTransfer(token, owner, bal)) emit RefundHeld(address(token), bal);
     }
 
     /// @dev A transfer that reports failure instead of reverting (a frozen fee recipient mustn't block an exit), as

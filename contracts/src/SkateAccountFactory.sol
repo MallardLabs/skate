@@ -801,9 +801,10 @@ contract SkateAccountFactory is ISkateAccountFactory {
                 revert StalePrice(feed);
             }
         }
+        // An answer is one word: anything but false counts as paused. No answer counts as paused only on a market
+        // whose collateral must answer (pauseProbe).
         (bool ok, bytes memory paused) = mp.collateralToken.staticcall(abi.encodeWithSignature("oraclePaused()"));
-        bool answered = ok && paused.length == 32 && uint256(bytes32(paused)) < 2;
-        if (answered ? abi.decode(paused, (bool)) : g.pauseProbe) revert PricePaused();
+        if (ok && paused.length == 32 ? uint256(bytes32(paused)) != 0 : g.pauseProbe) revert PricePaused();
         _checkPool(mp, g);
     }
 
