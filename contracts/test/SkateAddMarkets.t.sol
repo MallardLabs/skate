@@ -49,6 +49,8 @@ contract SkateAddMarketsTest is SkateTestBase {
 
         Deployment memory dm = d;
         assertEq(addMarkets(dm, address(this), keeper, addedCollaterals()), 2);
+        // A new market's fee, like every increase, applies FEE_DELAY after it is set (v9).
+        vm.warp(vm.getBlockTimestamp() + d.accountFactory.FEE_DELAY());
         for (uint256 i = launchMarkets; i < dm.markets.length; ++i) d.markets.push(dm.markets[i]);
         d.vaultRouter = dm.vaultRouter;
         syrup = launchMarkets;
@@ -210,6 +212,7 @@ contract SkateAddMarketsTest is SkateTestBase {
             maxOracleDeviationBps: 10,
             deadline: block.timestamp + DEADLINE,
             maxFeeBps: 100,
+            maxLtv: 1e18,
             swap: Swap({
                 target: address(router),
                 spender: address(0),
@@ -276,6 +279,7 @@ contract SkateAddMarketsTest is SkateTestBase {
             maxOracleDeviationBps: 10,
             deadline: block.timestamp + DEADLINE,
             maxFeeBps: 100,
+            maxLtv: 1e18,
             swap: Swap({
                 target: address(router),
                 spender: address(0),

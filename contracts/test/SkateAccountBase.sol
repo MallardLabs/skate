@@ -18,7 +18,7 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 
 import {SkateAccount, Swap, SignedAuthorization} from "../src/SkateAccount.sol";
-import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
+import {SkateAccountFactory, IChainlinkOracleLike} from "../src/SkateAccountFactory.sol";
 import {SkateMockToken} from "../src/mocks/SkateMockToken.sol";
 import {PreLiquidationParams} from "../src/SkateAccount.sol";
 import {SkateTestBase, IPreLiquidationFactory} from "./SkateLeverage.t.sol";
@@ -72,15 +72,11 @@ abstract contract SkateAccountBase is SkateTestBase {
         _deploy();
         plFactory = deployCode("PreLiquidationFactory.sol:PreLiquidationFactory", abi.encode(address(d.morpho)));
         factory = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager);
-        uint32[4] memory noAges;
         for (uint256 i; i < d.markets.length; ++i) {
+            // Chunk orders need a market minimum (v8): 1 USDG, so the tests' orders all clear it. A market lists only
+            // once it has a guard (v9).
+            factory.setGuard(market(i).params, testGuard(market(i).params, 1e6), market(i).poolKey);
             factory.setMarket(market(i).params, true, FEE_BPS);
-            // Chunk orders need a market minimum (v8): 1 USDG, so the tests' orders all clear it.
-            factory.setGuard(
-                market(i).params,
-                SkateAccountFactory.Guard({maxAge: noAges, maxPremiumBps: 0, minChunk: 1e6, poolId: bytes32(0)}),
-                market(i).poolKey
-            );
         }
         factory.setRouter(d.uniswap.universalRouter, true);
         aggregator = new MockAggregator();
@@ -95,6 +91,22 @@ abstract contract SkateAccountBase is SkateTestBase {
     }
 
     /* HELPERS */
+
+    /// @dev A guard the factory accepts on `m` (v9 refuses all-zero ages on an oracle with feeds): the longest age
+    /// allowed for every feed the oracle uses, so only the tests that set a guard of their own check prices.
+    function testGuard(MarketParams memory m, uint128 minChunk_)
+        internal
+        view
+        returns (SkateAccountFactory.Guard memory g)
+    {
+        IChainlinkOracleLike o = IChainlinkOracleLike(m.oracle);
+        uint32 age = factory.MAX_PRICE_AGE();
+        if (o.BASE_FEED_1() != address(0)) g.maxAge[0] = age;
+        if (o.BASE_FEED_2() != address(0)) g.maxAge[1] = age;
+        if (o.QUOTE_FEED_1() != address(0)) g.maxAge[2] = age;
+        if (o.QUOTE_FEED_2() != address(0)) g.maxAge[3] = age;
+        g.minChunk = minChunk_;
+    }
 
     function mp() internal view returns (MarketParams memory) {
         return market(NVDA).params;
@@ -126,6 +138,7 @@ abstract contract SkateAccountBase is SkateTestBase {
             maxOracleDeviationBps: DEV_BPS,
             deadline: block.timestamp + DEADLINE,
             maxFeeBps: 100,
+            maxLtv: 1e18,
             swap: s
         });
     }
@@ -139,7 +152,8 @@ abstract contract SkateAccountBase is SkateTestBase {
 
     /// @dev What's left of `amount` after skate9's fee: what a buy swaps, and what a withdrawal sends the owner.
     function afterFee(uint256 amount) internal pure returns (uint256) {
-        return amount - amount * FEE_BPS / 10_000;
+        // v9 rounds every fee up.
+        return amount - (amount * FEE_BPS + 9_999) / 10_000;
     }
 
     function owed() internal view returns (uint256) {

@@ -41,6 +41,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
             maxOracleDeviationBps: DEV_BPS,
             deadline: block.timestamp + DEADLINE,
             maxFeeBps: 100,
+            maxLtv: 1e18,
             swap: urSwap(address(d.usdg))
         });
         rest = ChunkParams({
