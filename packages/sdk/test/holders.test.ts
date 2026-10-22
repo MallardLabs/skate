@@ -3,9 +3,19 @@
  * older accounts, and the wallet. Each non-empty one is reported beside the current account's view, never collapsed
  * by precedence, and each carries the fee its own factory charges.
  */
-import { getAddress, type Address } from "viem";
+import { decodeFunctionData, getAddress, maxUint256, type Address } from "viem";
 import { describe, expect, it } from "vitest";
-import { predictAccount } from "../src/account";
+import { accountFactoryAbi } from "../src/abis";
+import {
+  accountMigrateTx,
+  accountOpenTx,
+  accountReduceTx,
+  accountRepayTx,
+  accountSupplyCollateralTx,
+  accountWithdrawTx,
+  predictAccount,
+  type AccountHolder,
+} from "../src/account";
 import { getDeployment, getMarket } from "../src/deployments";
 import { holdersOf, readHoldings } from "../src/holders";
 import { usdToOraclePrice } from "../src/position";
@@ -117,5 +127,57 @@ describe("readHoldings", () => {
     const [n, m] = await readHoldings(client, d, owner, snaps);
     expect(n!.unreadable.map((r) => r.role)).toEqual(["previous"]);
     expect(m!.unreadable).toEqual([]);
+  });
+});
+
+describe("a holder that isn't deployed", () => {
+  // Anyone can supply collateral to a predicted address, so an older account that was never deployed can show a
+  // position. The factory's createAndCall only ever deploys the current account and runs the call there.
+  const close = {
+    repayShares: 1n,
+    collateralToSell: maxUint256,
+    minLoanOut: 1n,
+    minPriceX36: 1n,
+    deadline: 1_790_000_600n,
+    withdrawRest: false,
+    routeIn: 10n ** 16n,
+  };
+  const repayClose = { pull: 1n, repayShares: maxUint256, withdrawCollateral: maxUint256 };
+
+  it("is never acted on through the current account", async () => {
+    const { client } = stubClient({
+      getCode: () => "0x",
+      feeBps: feeByFactory,
+      position: positions({ [nvda.id]: { [previous]: [0n, 0n, 10n ** 16n], [v6]: [0n, 0n, 10n ** 16n] } }),
+    });
+    const [n] = await readHoldings(client, d, owner, snaps);
+    const planted = n!.others.map((o) => o.holder as AccountHolder);
+    expect(planted.map((h) => [h.address, h.deployed])).toEqual([
+      [previous, false],
+      [v6, false],
+    ]);
+    for (const account of planted) {
+      const ctx = { deployment: d, market: nvda, account };
+      expect(() => accountReduceTx(ctx, close, 100)).toThrow(/isn't deployed/);
+      expect(() => accountRepayTx(ctx, repayClose)).toThrow(/isn't deployed/);
+      expect(() => accountWithdrawTx(ctx, maxUint256)).toThrow(/isn't deployed/);
+      // v6 has no open here at all.
+      expect(() => accountSupplyCollateralTx(ctx, 1n)).toThrow(/isn't deployed|Can't open on a version 6/);
+      expect(() => accountMigrateTx(ctx, owner)).toThrow(/isn't deployed/);
+    }
+  });
+
+  it("deploys the current account on its first trade", () => {
+    const account: AccountHolder = { kind: "account", address: current, deployed: false, version: 8 };
+    const ctx = { deployment: d, market: nvda, account };
+    for (const tx of [accountRepayTx(ctx, repayClose), accountSupplyCollateralTx(ctx, 1n), accountMigrateTx(ctx, owner)]) {
+      expect(tx.to).toBe(d.accounts!.factory);
+      expect(decodeFunctionData({ abi: accountFactoryAbi, data: tx.data }).functionName).toBe("createAndCall");
+    }
+    // A holder with no version of its own is the current one unless it's marked previous.
+    const unversioned: AccountHolder = { kind: "account", address: current, deployed: false };
+    expect(accountRepayTx({ ...ctx, account: unversioned }, repayClose).to).toBe(d.accounts!.factory);
+    const add = { ...close, equityCollateral: 1n, equityLoan: 0n, borrowAssets: 0n, minCollateralOut: 0n };
+    expect(() => accountOpenTx({ ...ctx, account: { ...unversioned, previous: true } }, add, 0)).toThrow(/isn't deployed/);
   });
 });

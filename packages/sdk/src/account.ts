@@ -166,10 +166,16 @@ export interface AccountContext {
   account: AccountHolder;
 }
 
-/** Call the account directly, or deploy it and call it in one transaction through the factory. */
-function viaAccount(d: SkateDeployment, account: AccountHolder, data: Hex): TxRequest {
+/**
+ * Call the account directly, or deploy it and call it in one transaction through the factory. Only the current
+ * version's account deploys this way: createAndCall deploys the wallet's current account and runs the call there, so
+ * a call meant for an older account that was never deployed (anyone can supply collateral to its address) would act
+ * on the current account's position instead.
+ */
+export function viaAccount(d: SkateDeployment, account: AccountHolder, data: Hex): TxRequest {
   if (account.deployed) return { to: account.address, data };
   if (!d.accounts) throw new Error("This deployment has no skate9 accounts");
+  if (account.previous || holderVersion(d, account) !== d.accounts.version) throw new Error("This account isn't deployed");
   return { to: d.accounts.factory, data: encodeFunctionData({ abi: accountFactoryAbi, functionName: "createAndCall", args: [data] }) };
 }
 

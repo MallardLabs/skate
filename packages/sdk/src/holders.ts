@@ -40,7 +40,11 @@ export function holdersOf(d: SkateDeployment, wallet: Address): HolderRef[] {
 /** One holder's position in one market. */
 export interface Holding {
   ref: HolderRef;
-  /** Ready for the transaction builders: the wallet, or the account with its version (and `previous` when it is). */
+  /**
+   * Ready for the transaction builders: the wallet, or the account with its version (and `previous` when it is). An
+   * account other than the current one that isn't deployed holds only what someone supplied to its address: the
+   * builders refuse it (viaAccount).
+   */
   holder: Holder;
   position: UserPosition;
   /**

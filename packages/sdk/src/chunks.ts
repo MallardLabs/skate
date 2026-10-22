@@ -1,10 +1,11 @@
 import { decodeFunctionResult, encodeFunctionData, type Address, type Hex, type PublicClient } from "viem";
-import { accountAbi, accountAbiFor, accountFactoryAbi, type AccountVersion } from "./abis";
+import { accountAbi, accountAbiFor, type AccountVersion } from "./abis";
 import {
   encodeOpen,
   marketLeg,
   openVersion,
   routeTolerance,
+  viaAccount,
   type AccountContext,
   type AccountOpenArgs,
   type SwapLeg,
@@ -304,10 +305,7 @@ export function accountOpenChunkedTx(ctx: AccountContext, plan: ChunkPlan, leg?:
     maxLtv: plan.rest.maxLtv,
   };
   const first = { ...a, maxLtv: plan.rest.maxLtv };
-  const data = encodeOpen(version, m, first, routeTolerance(m, plan.firstMaxLossBps, "buy"), swap, rest);
-  if (account.deployed) return { to: account.address, data };
-  if (!d.accounts) throw new Error("This deployment has no skate9 accounts");
-  return { to: d.accounts.factory, data: encodeFunctionData({ abi: accountFactoryAbi, functionName: "createAndCall", args: [data] }) };
+  return viaAccount(d, account, encodeOpen(version, m, first, routeTolerance(m, plan.firstMaxLossBps, "buy"), swap, rest));
 }
 
 /** Stop an order: what's filled stays, the unused deposit comes back. */
