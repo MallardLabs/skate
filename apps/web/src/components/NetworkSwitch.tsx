@@ -35,7 +35,7 @@ export function NetworkSwitch() {
         {LABEL[net]}
         <ChevronDown width={15} height={15} aria-hidden className={cn("hidden transition-transform duration-200 sm:block", open && "rotate-180")} />
       </button>
-      <Popover open={open} onClose={close} className="w-[268px]">
+      <Popover open={open} onClose={close} className="w-[268px] max-sm:fixed max-sm:inset-x-3 max-sm:top-[72px] max-sm:w-auto">
         <MenuItem icon={FlaskConical} onClick={() => pick("testnet")} trail={net === "testnet" && <Check width={15} height={15} aria-hidden />}>
           Testnet
         </MenuItem>
