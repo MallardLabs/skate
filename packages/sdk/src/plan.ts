@@ -9,6 +9,7 @@ import {
   DEFAULT_DEADLINE_SECONDS,
   DEFAULT_MAX_ORACLE_DEVIATION_BPS,
   DEFAULT_SLIPPAGE_BPS,
+  MAX_SELL_TOLERANCE_BPS,
   oracleAmountOut,
   oracleFloorX36,
   oracleMinOut,
@@ -161,8 +162,18 @@ export function protectionInputs(o: ProtectionOptions) {
   return { slippageBps, maxDeviationBps, equityCap, deadlineSeconds, tradeFeeBps };
 }
 
+/**
+ * The widest oracle limit an exit may opt into: the most a skate9 account lets a sale fill under the oracle
+ * (MAX_SELL_TOLERANCE_BPS), less the slippage on top. Pass it as `maxOracleDeviationBps` when a sale is refused
+ * because the oracle sits above the market (a frozen price); the default stays DEFAULT_MAX_ORACLE_DEVIATION_BPS.
+ */
+export const widestExitDeviationBps = (slippageBps = DEFAULT_SLIPPAGE_BPS): number => MAX_SELL_TOLERANCE_BPS - slippageBps;
+
 function protection(snap: MarketSnapshot, o: ProtectionOptions, action: "increase" | "reduce") {
   const { slippageBps, maxDeviationBps, equityCap, deadlineSeconds, tradeFeeBps } = protectionInputs(o);
+  if (action === "reduce" && maxDeviationBps + slippageBps > MAX_SELL_TOLERANCE_BPS) {
+    throw new Error(`Invalid maxOracleDeviationBps: ${maxDeviationBps} plus ${slippageBps} slippage is past ${MAX_SELL_TOLERANCE_BPS} bps`);
+  }
   if (snap.oraclePrice <= 0n) throw new Error("No oracle price");
 
   if (o.refuseWhenStale ?? action === "increase") assertFreshPrice(snap, o, action);
