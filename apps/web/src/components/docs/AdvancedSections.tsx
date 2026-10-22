@@ -598,16 +598,22 @@ export function SwapperCompare() {
 
 /* ---------- MEV ---------- */
 
-const MEV_GUARDS = [
+/** Whether the network's live accounts are v9 or later. The page shows the rules of the version that's live. */
+const isV9 = (d: SkateDeployment | undefined) => (d?.accounts?.version ?? 0) >= 9;
+
+/** The factory's hooked-pool refusal and session-aware stock ages came with account v9. */
+const mevGuards = (v9: boolean): [string, string][] => [
   ["Oracle anchor", "Planning refuses a quote more than 1.5% under the oracle. On-chain, the fill can't land more than 1.5% plus your slippage under it."],
   ["Price floor", "minHopPriceX36 sets the same limit per unit sold."],
   ["Deadline", "10 minutes. A held-back transaction can't land later."],
-  ["Pool key", "Only the market's own pool: the right tokens and no hooks. The factory won't guard a hooked pool either."],
+  ["Pool key", `Only the market's own pool: the right tokens and no hooks.${v9 ? " The factory won't guard a hooked pool either." : ""}`],
   ["Equity cap", `Every increase is capped at ${MAX_EQUITY_LOSS_BPS / 100}% of equity. Exits aren't capped.`],
   ["Hard caps", "Your account never lets a buy fill more than 5% under the oracle, or a sale more than 20%, whatever it's asked."],
   [
     "Lagging feeds",
-    "Each feed has a max age, checked on-chain: a day for crypto, USDG and Earn's exchange rates. Stocks get 26 hours while their market is open and 100 hours while it's closed. Past it, increases wait. Exits don't need a fresh price.",
+    `Each feed has a max age, checked on-chain: a day for crypto, USDG and Earn's exchange rates. ${
+      v9 ? "Stocks get 26 hours while their market is open and 100 hours while it's closed." : "Stocks get 100 hours, to cover a weekend."
+    } Past it, increases wait. Exits don't need a fresh price.`,
   ],
   [
     "Weekends",
@@ -619,7 +625,7 @@ const MEV_GUARDS = [
   ],
   ["Liquidation", "Pools can't liquidate you. Morpho prices with the oracle."],
   ["Ordering", "Robinhood Chain's sequencer is first come, first served, with no public mempool. It can also refuse or filter transactions."],
-] as const;
+];
 
 function CheckList({ items }: { items: readonly (readonly [string, string])[] }) {
   return (
@@ -637,8 +643,8 @@ function CheckList({ items }: { items: readonly (readonly [string, string])[] })
   );
 }
 
-export function MevGuards() {
-  return <CheckList items={MEV_GUARDS} />;
+export function MevGuards({ deployment }: { deployment: SkateDeployment | undefined }) {
+  return <CheckList items={mevGuards(isV9(deployment))} />;
 }
 
 const LEVERAGES = [2, 3, 5];
@@ -708,34 +714,67 @@ export function ResidualRisks() {
 
 /* ---------- Accounts ---------- */
 
-const ACCOUNT_RULES = [
-  ["Fees", "0.1% a trade, 0.01% on Earn, rounded up. A rise waits an hour on testnet and 7 days on mainnet, a market's first fee too."],
-  ["Opens", "Each open names the highest fee it accepts and the highest LTV it may leave. Past either, it reverts."],
+/** The account's rules: v9 changed most of them (v4 to v8 share v8's trim bounds). */
+const accountRules = (v9: boolean): [string, string][] => [
+  [
+    "Fees",
+    v9
+      ? "0.1% a trade, 0.01% on Earn, rounded up. A rise waits an hour on testnet and 7 days on mainnet, a market's first fee too."
+      : "0.1% a trade, 0.01% on Earn. A rise waits an hour on testnet and 7 days on mainnet.",
+  ],
+  [
+    "Opens",
+    v9
+      ? "Each open names the highest fee it accepts and the highest LTV it may leave. Past either, it reverts."
+      : "Each open names the highest fee it accepts. Above it, it reverts.",
+  ],
   [
     "Chunk orders",
-    "Fills must pass the price guard the order was placed under and stop at the line where trims start. A trim or liquidation that takes collateral ends the order.",
+    v9
+      ? "Fills must pass the price guard the order was placed under and stop at the line where trims start. A trim or liquidation that takes collateral ends the order."
+      : "Fills must pass the market's price guard and stop at the order's LTV limit.",
   ],
-  ["Stock hours", "Keeper fills on stock markets pause from Saturday 00:00 to Monday 02:00 UTC. In session, a price older than 26 hours stops them."],
+  ...(v9
+    ? ([
+        ["Stock hours", "Keeper fills on stock markets pause from Saturday 00:00 to Monday 02:00 UTC. In session, a price older than 26 hours stops them."],
+      ] as [string, string][])
+    : []),
   [
     "Trims",
-    "Start at most 3 LTV points before liquidation, repay at most a fifth of the debt per step and pay at most 2%. No skate9 fee, your own included.",
+    v9
+      ? "Start at most 3 LTV points before liquidation, repay at most a fifth of the debt per step and pay at most 2%. No skate9 fee, your own included."
+      : "Start at most 10 LTV points before liquidation, repay at most half the debt per step and pay at most 3%. No skate9 fee, your own included.",
   ],
   ["Your wallet", "Your account belongs to it for good. To change wallets, close and reopen."],
-  ["Moving on", "You can take back a newer version's permission at any time. Once skate9 stops naming that version, anyone can take it back."],
+  [
+    "Moving on",
+    v9
+      ? "You can take back a newer version's permission at any time. Once skate9 stops naming that version, anyone can take it back."
+      : "You can take back a newer version's permission at any time.",
+  ],
   ["Exits", "Repaying from your wallet needs no price, no sale and no keeper."],
-] as const;
+];
 
-export function AccountRules() {
-  return <CheckList items={ACCOUNT_RULES} />;
+export function AccountRules({ deployment }: { deployment: SkateDeployment | undefined }) {
+  const version = deployment?.accounts?.version;
+  return (
+    <>
+      <CheckList items={accountRules(isV9(deployment))} />
+      {version !== undefined && <p className="mt-3 text-[13px] text-ink-3">Rules for account v{version}. Older versions differ.</p>}
+    </>
+  );
 }
 
-/** The direct calls that close a position with no app, filled in with this network's factory. */
+/** The direct calls that close a position with no app, filled in with this network's factories. */
 export function ExitCalls({ deployment }: { deployment: SkateDeployment | undefined }) {
-  const factory = deployment?.accounts?.factory;
-  if (!deployment || !factory) return null;
+  const accounts = deployment?.accounts;
+  if (!deployment || !accounts) return null;
+  // accountOf is per factory: each version's factory finds the account on that version.
+  const prev = deployment.previousAccounts;
   const lines = [
-    "# your account",
-    `cast call ${factory} "accountOf(address)(address)" <wallet>`,
+    `# your account on v${accounts.version}`,
+    `cast call ${accounts.factory} "accountOf(address)(address)" <wallet>`,
+    ...(prev ? [`# or on v${prev.version}`, `cast call ${prev.factory} "accountOf(address)(address)" <wallet>`] : []),
     "# close: pull USDG for the debt, burn every share, send all collateral home",
     `cast send ${deployment.usdg} "approve(address,uint256)" <account> <amount>`,
     `cast send <account> "repay(((address,address,address,address,uint256),uint256,uint256,uint256))" "(<market>,<amount>,<max>,<max>)"`,
@@ -757,9 +796,10 @@ export function AddressList({ deployment, chainId, explorer }: { deployment: Ska
     ["Morpho Blue", "Lending markets", d.morpho],
     ["AdaptiveCurveIrm", "Interest rates", d.irm],
     ["Oracle factory", "MorphoChainlinkOracleV2Factory", extra?.oracleFactory],
-    ["Account factory", "Deploys each wallet's skate9 account", d.accounts?.factory],
+    [`Account factory v${d.accounts?.version}`, "Deploys each wallet's skate9 account", d.accounts?.factory],
     ["Account implementation", "Holds positions and chunk orders, takes skate9's fee", d.accounts?.implementation],
-    ["Previous account factory", "Positions can move from here", d.previousAccounts?.factory],
+    [`Account factory v${d.previousAccounts?.version}`, "Previous version: positions can move from here", d.previousAccounts?.factory],
+    ...d.olderAccounts.map((a): [string, string, string] => [`Account factory v${a.version}`, "Older version: close positions there", a.factory]),
     ["Vault router", "Buys and sells vault collateral for accounts", d.vaultRouter],
     ["Bundler3", "Older positions held by the wallet", d.bundler3],
     ["GeneralAdapter1", "Calls Morpho for older positions", d.generalAdapter1],

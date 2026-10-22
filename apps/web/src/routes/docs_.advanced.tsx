@@ -196,7 +196,7 @@ function Advanced() {
           title="MEV and sandwiches"
           lede="The swap is the only part of a bundle a searcher can trade against. Its limits come from the Morpho oracle, not the pool. A worse fill reverts the whole bundle."
         >
-          <MevGuards />
+          <MevGuards deployment={deployment} />
 
           <h3 className="mt-8 text-[15px] font-semibold">Worst case</h3>
           <p className="mt-1.5 mb-3 text-[13px] leading-normal text-ink-3 text-pretty">
@@ -219,7 +219,7 @@ function Advanced() {
           title="Your skate9 account"
           lede="One contract per wallet holds your positions in Morpho. Only your wallet can act through it, and what it withdraws goes to your wallet."
         >
-          <AccountRules />
+          <AccountRules deployment={deployment} />
 
           <h3 className="mt-8 text-[15px] font-semibold">Exit without skate9</h3>
           <p className="mt-1.5 mb-3 text-[13px] leading-normal text-ink-3 text-pretty">
@@ -232,7 +232,11 @@ function Advanced() {
           <p className="mt-3 text-[13px] leading-normal text-ink-3 text-pretty">
             <code className="num text-ink-2">&lt;market&gt;</code> is the market&rsquo;s five Morpho parameters, from Morpho&rsquo;s{" "}
             <code className="num text-ink-2">idToMarketParams</code> with its market id. If your account can&rsquo;t receive USDG, repay
-            its debt on Morpho directly, then withdraw.
+            its debt on Morpho directly, then withdraw. On an older version, use that version&rsquo;s factory from{" "}
+            <a href="#addresses" onClick={onNav("addresses")} className={linkClass}>
+              Contracts
+            </a>
+            .
           </p>
         </Section>
 

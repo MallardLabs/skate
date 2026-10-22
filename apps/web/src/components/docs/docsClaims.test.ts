@@ -167,6 +167,10 @@ describe("fee docs", () => {
   it("drops 'closing always works' from the demo script (B:docs-claims #13a)", () => {
     expect(flat(demoScript).toLowerCase()).not.toContain("closing always works");
   });
+
+  it("says weekend chunk pauses come with v9", () => {
+    expect(sentenceWith(demoScript, "pause chunk fills")).toMatch(NAMES_V9);
+  });
 });
 
 describe("chain facts", () => {
@@ -182,6 +186,9 @@ describe("chain facts", () => {
 describe("in-app docs", () => {
   it("drops claims the audits found wrong (B:docs-claims #2, #13a; B:L-12)", () => {
     expect(docsRoute).not.toContain("skate9 adds no contracts");
+    // The Contracts table lists the vault router and the testnet mocks too (B:docs-claims #2).
+    expect(docsRoute).not.toContain("adds one contract per wallet");
+    expect(docsRoute).toContain("skate9 adds your account, its factory and a vault router.");
     expect(advanced).not.toContain("so you can always leave");
     expect(sections).not.toContain("in a position under your own address");
     // The accounts row isn't a mock.

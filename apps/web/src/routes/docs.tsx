@@ -182,7 +182,7 @@ function Docs() {
         <Section
           id="contracts"
           title="Contracts"
-          lede="skate9 adds one contract per wallet, your account, and a factory that sets its rules. Everything else is Morpho and Uniswap, unmodified."
+          lede="skate9 adds your account, its factory and a vault router. The rest is Morpho and Uniswap, unmodified, plus testnet mocks."
         >
           <ContractTable deployment={deployment} explorer={explorer} />
         </Section>
