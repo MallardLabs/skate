@@ -12,7 +12,7 @@ import {
 } from "./account";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { BPS, collateralValue, leverageToBps, mulDivDown, ORACLE_PRICE_SCALE, WAD } from "./math";
-import { assertFreshPrice, grossOfTradeFee, poolFeeBps, protectionInputs, tradeFee } from "./plan";
+import { assertFreshPrice, feeRoundsUp, grossOfTradeFee, poolFeeBps, protectionInputs, tradeFee } from "./plan";
 import { positionMetrics, type PositionMetrics } from "./position";
 import type { MarketSnapshot, UserPosition } from "./reads";
 import {
@@ -131,6 +131,8 @@ export async function planChunks(p: {
   maxStalenessSeconds?: number;
   /** skate9's fee on each trade, in bps (the snapshot's `tradeFeeBps`): every chunk pays it on what it puts in. */
   tradeFeeBps?: number;
+  /** As in planIncrease: the account version, which rounds the fee (default: the snapshot's). */
+  accountVersion?: AccountVersion;
 }): Promise<ChunkPlan | null> {
   const { snap, position, quoter } = p;
   // The same checks as every planner's protection settings.
@@ -157,7 +159,8 @@ export async function planChunks(p: {
   const totalIn = (num * (BPS - fee) * BPS) / ((BPS - fee) * BPS + L * fee);
   // Each chunk pays skate9's fee on what it puts in, so the order borrows it on top: the chunks still swap totalIn.
   const feeBps = BigInt(inputs.tradeFeeBps);
-  const totalGross = grossOfTradeFee(totalIn, feeBps);
+  const up = feeRoundsUp(p.accountVersion ?? snap.accountVersion);
+  const totalGross = grossOfTradeFee(totalIn, feeBps, up);
   if (totalGross <= addU) return null;
   const totalBorrow = totalGross - addU;
 
@@ -207,7 +210,7 @@ export async function planChunks(p: {
   // market's minimum, which n was capped by) and the later ones still average at least that.
   const firstLoan = addU / n;
   const firstBorrow = totalBorrow - (totalBorrow * (n - 1n)) / n;
-  const firstIn = firstLoan + firstBorrow - tradeFee(firstLoan + firstBorrow, feeBps);
+  const firstIn = firstLoan + firstBorrow - tradeFee(firstLoan + firstBorrow, feeBps, up);
   const firstOut = firstIn === perIn ? perOut : await quoter.quote(m.pool, m.loan.address, firstIn);
   const firstMaxLossBps = limit;
   const planned = (firstOut * (BPS - slip)) / BPS;
@@ -234,7 +237,7 @@ export async function planChunks(p: {
   const landing = BigInt(Math.ceil(metrics.ltv * 1e6)) * 10n ** 12n;
   const firstValue = collateralValue(baseCollateral + firstOut, snap.oraclePrice);
   const restGross = totalGross - firstLoan - firstBorrow;
-  const restBought = ((restGross - tradeFee(restGross, feeBps)) * BigInt(10_000 - restTolerance)) / 10_000n;
+  const restBought = ((restGross - tradeFee(restGross, feeBps, up)) * BigInt(10_000 - restTolerance)) / 10_000n;
   const afterFirst = ltv(position.debt + firstBorrow, firstValue);
   const worst = ltv(debt, firstValue + restBought);
   let floor = landing > afterFirst ? landing : afterFirst;
@@ -335,6 +338,8 @@ export interface ChunkOrder {
   collateralAfter?: bigint;
   /** v9: the factory's price guard the order was placed under (its guardAt index + 1); fills must pass it too. */
   guard?: number;
+  /** The account's version, when the order was read with it (decodeLiveOrders, readOrders): v9 rounds fees up. */
+  version?: AccountVersion;
 }
 
 /** The most skate9 fee any account factory charges (SkateAccountFactory.MAX_FEE_BPS). */
@@ -356,7 +361,12 @@ type RawOrder = {
 };
 
 /** liveOrders' (ids, orders), any version, as ChunkOrders for markets this deployment lists (others are skipped). */
-function toChunkOrders(d: Pick<SkateDeployment, "markets">, ids: readonly Hex[], orders: readonly RawOrder[]): ChunkOrder[] {
+function toChunkOrders(
+  d: Pick<SkateDeployment, "markets">,
+  version: AccountVersion,
+  ids: readonly Hex[],
+  orders: readonly RawOrder[],
+): ChunkOrder[] {
   const out: ChunkOrder[] = [];
   ids.forEach((id, i) => {
     const market = d.markets.find((m) => m.id.toLowerCase() === id.toLowerCase());
@@ -375,6 +385,7 @@ function toChunkOrders(d: Pick<SkateDeployment, "markets">, ids: readonly Hex[],
       maxLtv: o.maxLtv,
       feeBps: o.feeBps === undefined ? MAX_FEE_BPS : Number(o.feeBps),
       ...(o.collateralAfter !== undefined && { collateralAfter: o.collateralAfter, guard: Number(o.guard) }),
+      version,
     });
   });
   return out;
@@ -386,7 +397,7 @@ function toChunkOrders(d: Pick<SkateDeployment, "markets">, ids: readonly Hex[],
  */
 export function decodeLiveOrders(version: AccountVersion, raw: Hex, d: Pick<SkateDeployment, "markets">): ChunkOrder[] {
   const [ids, orders] = decodeFunctionResult({ abi: accountAbiFor(version) as typeof accountAbi, functionName: "liveOrders", data: raw });
-  return toChunkOrders(d, ids, orders as readonly RawOrder[]);
+  return toChunkOrders(d, version, ids, orders as readonly RawOrder[]);
 }
 
 /**
@@ -407,7 +418,7 @@ export async function readOrders(
     abi: accountAbiFor(version) as typeof accountAbi,
     functionName: "liveOrders",
   });
-  return toChunkOrders(d, ids, orders as readonly RawOrder[]);
+  return toChunkOrders(d, version, ids, orders as readonly RawOrder[]);
 }
 
 /** The next chunk's amounts, exactly as SkateAccount.fillChunk splits what's left. */
@@ -423,12 +434,12 @@ export function nextChunk(o: Pick<ChunkOrder, "loanLeft" | "borrowLeft" | "chunk
  * Quote and route the fill on this amount.
  */
 export function nextChunkSwapIn(
-  o: Pick<ChunkOrder, "loanLeft" | "borrowLeft" | "chunksLeft"> & { feeBps?: number },
+  o: Pick<ChunkOrder, "loanLeft" | "borrowLeft" | "chunksLeft"> & { feeBps?: number; version?: AccountVersion },
   feeBps: number | bigint,
 ): bigint {
   const { loanIn, borrow } = nextChunk(o);
   const fee = o.feeBps !== undefined && BigInt(o.feeBps) < BigInt(feeBps) ? o.feeBps : feeBps;
-  return loanIn + borrow - tradeFee(loanIn + borrow, fee);
+  return loanIn + borrow - tradeFee(loanIn + borrow, fee, feeRoundsUp(o.version));
 }
 
 

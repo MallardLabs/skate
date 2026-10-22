@@ -1,5 +1,15 @@
 import { BaseError, ContractFunctionRevertedError, type Address, type Hex, type PublicClient } from "viem";
-import { accountFactoryAbi, accountFactoryAbiFor, feedAbi, irmAbi, morphoAbi, oracleAbi, preLiquidationAbi, tokenAbi } from "./abis";
+import {
+  accountFactoryAbi,
+  accountFactoryAbiFor,
+  feedAbi,
+  irmAbi,
+  morphoAbi,
+  oracleAbi,
+  preLiquidationAbi,
+  tokenAbi,
+  type AccountVersion,
+} from "./abis";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { accrue, rateToApy, supplyApy, toAssetsUp, utilization, type MarketState } from "./math";
 import { oraclePriceToUsd } from "./position";
@@ -78,6 +88,8 @@ export interface MarketSnapshot {
    * brings back, and of collateral withdrawn (0 without accounts).
    */
   tradeFeeBps: number;
+  /** The account version `tradeFeeBps` is for (the deployment's current one; null without accounts): v9 rounds it up. */
+  accountVersion?: AccountVersion | null;
   /**
    * Gentle trims on this market (Morpho PreLiquidation, the deployment's pinned contract), or null when there are none
    * or `trimsUnknown`.
@@ -247,6 +259,7 @@ export async function readMarketSnapshot(
     poolPrice,
     poolDeviationBps: priceDeviationBps(poolPrice, oraclePrice),
     tradeFeeBps: Number(tradeFeeBps),
+    accountVersion: d.accounts?.version ?? null,
     trims: trims.trims,
     trimsUnknown: trims.unknown,
   };
