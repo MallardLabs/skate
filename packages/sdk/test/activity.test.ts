@@ -144,6 +144,49 @@ describe("foldChunks", () => {
   });
 });
 
+describe("positionLeg", () => {
+  const WALLET = "0x00000000000000000000000000000000000000a1" as Address;
+  const PREV = "0x00000000000000000000000000000000000000b1" as Address;
+  const ACCOUNT = "0x00000000000000000000000000000000000000c2" as Address;
+  const as = (holder: Address, logs: MorphoLog[]) => logs.map((l) => ({ ...l, holder }));
+  const open = (holder: Address) =>
+    as(holder, txLogs({ event: "SupplyCollateral", id: ID, assets: 30n * E18 }, { event: "Borrow", id: ID, assets: 2000n * USDG, shares: 2000n * SH }));
+  // SkateAccount.migrate: the source's position closes and the account's opens, in one transaction.
+  const move = (from: Address, to: Address) => {
+    const logs = txLogs(
+      { event: "Repay", id: ID, assets: 2000n * USDG, shares: 2000n * SH },
+      { event: "WithdrawCollateral", id: ID, assets: 30n * E18 },
+      { event: "SupplyCollateral", id: ID, assets: 30n * E18 },
+      { event: "Borrow", id: ID, assets: 2000n * USDG, shares: 2000n * SH },
+    );
+    return [...as(from, logs.slice(0, 2)), ...as(to, logs.slice(2))];
+  };
+  const deposit = (holder: Address, assets: bigint) => as(holder, txLogs({ event: "SupplyCollateral", id: ID, assets }));
+
+  // The move folds the source's close away: a wei on the source later starts a new position there, not one that
+  // carries the moved position's open.
+  it("ends a holder's leg where it moved its position out", () => {
+    const logs = [...open(WALLET), ...move(WALLET, ACCOUNT), ...deposit(WALLET, 1n)];
+    const items = buildActivity(logs, [market]).reverse();
+    const blocks = (h: Address) => positionLeg(items, market, h).map((i) => i.blockNumber);
+    expect(blocks(WALLET)).toEqual([logs.at(-1)!.blockNumber]);
+    expect(blocks(ACCOUNT)).toEqual([logs[0]!.blockNumber, logs[2]!.blockNumber]);
+  });
+
+  it("follows a chain of moves back to the first open", () => {
+    const logs = [...open(WALLET), ...move(WALLET, PREV), ...move(PREV, ACCOUNT), ...deposit(WALLET, 1n), ...deposit(ACCOUNT, E18)];
+    const items = buildActivity(logs, [market]).reverse();
+    expect(positionLeg(items, market, WALLET).map((i) => i.kind)).toEqual(["deposit"]);
+    expect(positionLeg(items, market, PREV)).toEqual([]);
+    expect(positionLeg(items, market, ACCOUNT).map((i) => [i.kind, i.holder])).toEqual([
+      ["open", WALLET],
+      ["move", PREV],
+      ["move", ACCOUNT],
+      ["deposit", ACCOUNT],
+    ]);
+  });
+});
+
 describe("readActivity", () => {
   const d = getDeployment(46630);
   const nvda = getMarket(d, "NVDA");

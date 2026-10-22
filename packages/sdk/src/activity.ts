@@ -238,25 +238,32 @@ function foldMoves(items: ActivityItem[]): ActivityItem[] {
  * Pure: the actions behind the position `holder` holds in `market` now, oldest first, from newest-first activity (as
  * readActivity returns it): everything since the position was last empty, following each move back to the position it
  * came from. Another holder's actions in the market are left out, so a third party's deposit on the wallet doesn't
- * end an account position's history. Without `holder`, every holder's actions in the market count.
+ * end an account position's history, and a holder's position moved out of it ends there (a move takes it all).
+ * Without `holder`, every holder's actions in the market count.
  */
 export function positionLeg(activity: readonly ActivityItem[], market: Pick<SkateMarket, "id">, holder?: Address): ActivityItem[] {
   const id = market.id.toLowerCase();
   const live = new Set(holder ? [holder.toLowerCase()] : []);
   const leg: ActivityItem[] = [];
+  // That holder's position was empty before this: nothing older of theirs belongs to this one.
+  const ended = (h: string) => live.delete(h) && live.size === 0;
   for (const i of activity) {
     if (i.market?.id.toLowerCase() !== id) continue;
     const h = holder && i.holder ? i.holder.toLowerCase() : undefined;
-    if (h !== undefined && !live.has(h)) continue;
+    if (h !== undefined && !live.has(h)) {
+      // A move out of a holder followed here (its close folded into the move): its older actions went with it.
+      if (i.kind === "move" && i.from && ended(i.from.toLowerCase())) break;
+      continue;
+    }
     if (i.after && empty(i.after)) {
-      // That holder's position was empty here: nothing older of theirs belongs to this one.
-      if (h === undefined) break;
-      live.delete(h);
-      if (live.size === 0) break;
+      if (h === undefined || ended(h)) break;
       continue;
     }
     leg.push(i);
-    if (h !== undefined && i.kind === "move" && i.from) live.add(i.from.toLowerCase());
+    if (h === undefined) continue;
+    if (i.kind === "move" && i.from) live.add(i.from.toLowerCase());
+    // A move's `before` is its source's; anything else from empty started this holder's position.
+    else if (i.before && empty(i.before) && ended(h)) break;
   }
   return leg.reverse();
 }
