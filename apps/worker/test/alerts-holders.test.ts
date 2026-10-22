@@ -1,84 +1,20 @@
-import { deployments, predictAccount, type SkateDeployment, type SkateMarket } from '@skate/sdk';
-import type { Address, PublicClient } from 'viem';
+import { predictAccount, type SkateDeployment, type SkateMarket } from '@skate/sdk';
+import type { Address } from 'viem';
 import { describe, expect, it } from 'vitest';
 import { holdersOf, readHealth, readOpenPositions } from '../src/alerts/chain';
+import { at, D, fakeClient } from './alerts-chain-fake';
 
 // Since account v5 every position is held by the wallet's skate9 account, not the wallet. The alerts must read every
 // holder a wallet can have: its current account, its previous-version account, older accounts still listed in the
 // deployment, and the wallet itself (legacy bundles), and report the least healthy open position in each market.
 
 const WALLET = '0x48b8dEC6329b6514a56BF98aC2188602D4709cF7' as Address;
-const D = deployments[46630]!;
 const MARKETS = D.markets.filter((m) => !m.vault).slice(0, 2);
 const [M1, M2] = MARKETS as [SkateMarket, SkateMarket];
 const ACCOUNT = predictAccount(D.accounts!, WALLET);
 const PREVIOUS = predictAccount(D.previousAccounts!, WALLET);
 const OLDER_FACTORY = '0x00000000000000000000000000000000000f0001' as Address;
 const OLDER_ACCOUNT = '0x00000000000000000000000000000000000a0001' as Address;
-const ZERO = '0x0000000000000000000000000000000000000000';
-
-/** Borrow shares and collateral (one whole token at $100) for a position at about `health`. */
-function at(market: SkateMarket, health: number): [bigint, bigint] {
-  const coll = 10n ** BigInt(market.collateral.decimals);
-  const debt = BigInt(Math.floor((100 * 1e6 * Number(market.params.lltv)) / 1e18 / health));
-  return [debt * 10n ** 6n, coll]; // 1e6 shares per asset at the totals below
-}
-
-interface Chain {
-  /** holder (lowercase) → market id → [borrowShares, collateral]. */
-  positions?: Record<string, Record<string, [bigint, bigint]>>;
-  /** `holder:marketId` (lowercase) whose position read fails. */
-  failing?: Set<string>;
-  /** Older factories' accountOf answers (lowercase factory → account); missing = the read fails. */
-  older?: Record<string, Address>;
-}
-
-/** A client that answers the SDK's market snapshot reads and Morpho.position for the given holders. */
-function fakeClient(chain: Chain, asked: string[] = []): PublicClient {
-  return {
-    getBlock: async () => ({ timestamp: 1_800_000_000n }),
-    readContract: async ({ address, functionName, args }: { address: string; functionName: string; args?: readonly unknown[] }) => {
-      switch (functionName) {
-        case 'market':
-          return [10n ** 12n, 10n ** 18n, 10n ** 12n, 10n ** 18n, 1_800_000_000n, 0n];
-        case 'price': {
-          const m = D.markets.find((x) => x.params.oracle.toLowerCase() === address.toLowerCase())!;
-          return (10n ** 36n * 100n * 10n ** 6n) / 10n ** BigInt(m.collateral.decimals);
-        }
-        case 'latestRoundData':
-          return [1n, 100n * 10n ** 8n, 0n, 1_800_000_000n, 1n];
-        case 'extsload':
-          return 0n;
-        case 'feeBps':
-          return 10;
-        case 'trimmerFor':
-        case 'preLiquidationOf':
-          return ZERO;
-        case 'checkOpen':
-          return 0;
-        case 'guardOf':
-          throw new Error('n/a');
-        case 'borrowRateView':
-          return 0n;
-        case 'accountOf': {
-          const a = chain.older?.[address.toLowerCase()];
-          if (!a) throw new Error('accountOf failed');
-          return a;
-        }
-        case 'position': {
-          const id = String(args![0]);
-          const who = String(args![1]).toLowerCase();
-          asked.push(who);
-          if (chain.failing?.has(`${who}:${id}`)) throw new Error('RPC Request failed');
-          const p = chain.positions?.[who]?.[id];
-          return p ? [0n, p[0], p[1]] : [0n, 0n, 0n];
-        }
-        default:
-          throw new Error(`unexpected ${functionName}`);
-      }
-    },
-  } as unknown as PublicClient;
-}
 
 const deployment = (extra: object = {}): SkateDeployment => ({ ...D, markets: MARKETS, ...extra }) as SkateDeployment;
 const lower = (a: string) => a.toLowerCase();

@@ -1,6 +1,8 @@
 import {
+  accountAbi,
   accountFactoryAbi,
   deployments,
+  morphoAbi,
   positionMetrics,
   predictAccount,
   readMarketSnapshot,
@@ -109,14 +111,34 @@ export async function readHealth(client: PublicClient, d: SkateDeployment, walle
             return null;
           }
           const healths = reads.map((r) => toHealth(snap, (r as PromiseFulfilledResult<UserPosition>).value));
-          const open = healths.filter((h) => h.open);
-          return open.length ? open.reduce((a, b) => (b.healthFactor < a.healthFactor ? b : a)) : healths[0]!;
+          const open = healths.map((h, i) => ({ h, i })).filter(({ h }) => h.open);
+          if (!open.length) return healths[0]!;
+          const { h, i } = open.reduce((a, b) => (b.h.healthFactor < a.h.healthFactor ? b : a));
+          const holder = holders[i]!;
+          if (holder === wallet || !snap.trims || !Number.isFinite(h.healthFactor)) return h;
+          return (await trimsAllowed(client, d, snap, holder)) ? { ...h, trimsAt: trimLine(snap) } : h;
         }),
       );
       byAddress.set(wallet, perMarket.filter((p): p is PositionHealth => p !== null));
     }),
   );
   return { byAddress, errors };
+}
+
+/** Health where the market's trims start: Morpho's LLTV over the trim contract's preLltv. */
+const trimLine = (snap: MarketSnapshot): number => Number(snap.market.params.lltv) / Number(snap.trims!.preLltv);
+
+/**
+ * Whether the market's trim contract can act on `account`: Morpho authorizes it and the account hasn't turned trims
+ * off, as the trimmer checks. A read that fails counts as allowed, so the alert comes early rather than late.
+ */
+async function trimsAllowed(client: PublicClient, d: SkateDeployment, snap: MarketSnapshot, account: Address): Promise<boolean> {
+  const [authorized, off] = await Promise.allSettled([
+    client.readContract({ address: d.morpho, abi: morphoAbi, functionName: 'isAuthorized', args: [account, snap.trims!.address] }),
+    client.readContract({ address: account, abi: accountAbi, functionName: 'trimsOff', args: [snap.market.id] }),
+  ]);
+  if (authorized.status === 'fulfilled' && !authorized.value) return false;
+  return !(off.status === 'fulfilled' && off.value);
 }
 
 function toHealth(snap: MarketSnapshot, p: UserPosition): PositionHealth {

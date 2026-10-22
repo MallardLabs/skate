@@ -13,6 +13,8 @@ export interface PositionHealth {
   leverage: number;
   /** Fractional price drop to the liquidation price; null without debt. */
   distanceToLiquidation: number | null;
+  /** Health where trims start (lltv / preLltv), when the position's account lets the market's trim contract act. */
+  trimsAt?: number;
 }
 
 /**
@@ -56,7 +58,7 @@ export function checkSubscription(
   const below = { ...sub.below };
   const alerts: PositionHealth[] = [];
   for (const p of positions) {
-    const r = evaluateHealth(p.healthFactor, thresholdFor(sub.threshold, p.symbol), sub.below[p.symbol], nowMs);
+    const r = evaluateHealth(p.healthFactor, thresholdFor(sub.threshold, p.symbol, p.trimsAt), sub.below[p.symbol], nowMs);
     if (r.alert) alerts.push(p);
     if (r.lastAlertAt === undefined) delete below[p.symbol];
     else below[p.symbol] = r.lastAlertAt;
@@ -67,16 +69,19 @@ export function checkSubscription(
 }
 
 /**
- * "MSTR 4.1× long: health 1.04. 4% from liquidation." A yield loop ("syrupUSDG 5.0× loop: health 1.01.") leaves out
- * the distance: its price is the issuer's exchange rate, so a "% from liquidation" would read like a market dip.
+ * "MSTR 4.1× long: health 1.06. Trims start at 1.05. 6% from liquidation." A yield loop ("spUSDG 5.0× loop: health
+ * 1.04. Trims start at 1.03.") leaves out the distance: its price is the issuer's exchange rate, so a "% from
+ * liquidation" would read like a market dip. The trim line shows only when the position's account allows trims.
  */
 export function describePosition(p: PositionHealth): string {
   const lev = Number.isFinite(p.leverage) ? `${p.leverage.toFixed(1)}× ` : '';
   const kind = isYieldMarket(p.symbol) ? 'loop' : 'long';
   if (!Number.isFinite(p.healthFactor)) return `${p.symbol} ${lev}${kind}: no debt.`;
+  const trims = p.trimsAt !== undefined ? ` Trims start at ${p.trimsAt.toFixed(2)}.` : '';
   const head = `${p.symbol} ${lev}${kind}: health ${p.healthFactor.toFixed(2)}.`;
   const d = p.distanceToLiquidation;
   if (p.healthFactor < 1 || d === null || d <= 0) return `${head} Liquidatable now.`;
+  if (trims) return isYieldMarket(p.symbol) ? `${head}${trims}` : `${head}${trims} ${percent(d)} from liquidation.`;
   return isYieldMarket(p.symbol) ? head : `${head} ${percent(d)} from liquidation.`;
 }
 
@@ -91,10 +96,11 @@ export function alertMessage(positions: readonly PositionHealth[]): string {
 
 export const shortAddress = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
 
-/** Reply to /status: the watched wallet, its threshold, and each open position, least healthy first. */
+/** Reply to /status: the watched wallet, its levels, and each open position, least healthy first. */
 export function statusMessage(address: string, threshold: number, positions: readonly PositionHealth[]): string {
   const loops = positions.some((p) => isYieldMarket(p.symbol)) ? `, loops below ${yieldThreshold(threshold).toFixed(2)}` : '';
-  const head = `${shortAddress(address)}, alerts below ${threshold.toFixed(2)}${loops}.`;
+  const trims = positions.some((p) => p.trimsAt !== undefined) ? ', and before trims start' : '';
+  const head = `${shortAddress(address)}, alerts below ${threshold.toFixed(2)}${loops}${trims}.`;
   if (!positions.length) return `${head}\nNo open positions.`;
   const sorted = [...positions].sort((a, b) => a.healthFactor - b.healthFactor);
   return [head, ...sorted.map(describePosition)].join('\n');

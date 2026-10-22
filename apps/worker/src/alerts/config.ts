@@ -25,8 +25,20 @@ export function yieldThreshold(level: number): number {
   return i >= 0 ? YIELD_THRESHOLDS[i]! : level;
 }
 
-/** A subscriber's level as it applies to one market: a yield loop gets the matching yield level. */
-export const thresholdFor = (level: number, symbol: string): number => (isYieldMarket(symbol) ? yieldThreshold(level) : level);
+/**
+ * How far above the trim line (the health where trims start, lltv / preLltv) a position's alert level sits at least:
+ * an alert should leave time to act before the first trim, and Earn's levels and MSTR's lowest sit inside the band.
+ */
+export const TRIM_ALERT_MARGIN = 0.02;
+
+/**
+ * A subscriber's level as it applies to one position: a yield loop gets the matching yield level, and a position its
+ * account lets trim (`trimsAt`, the health where trims start) never less than TRIM_ALERT_MARGIN above that.
+ */
+export function thresholdFor(level: number, symbol: string, trimsAt?: number): number {
+  const base = isYieldMarket(symbol) ? yieldThreshold(level) : level;
+  return trimsAt === undefined ? base : Math.max(base, trimsAt + TRIM_ALERT_MARGIN);
+}
 
 /** Positions are watched on Robinhood Chain testnet, where Skate's markets live. */
 export const ALERTS_CHAIN_ID = 46630;
