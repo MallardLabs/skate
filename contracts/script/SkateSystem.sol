@@ -276,6 +276,8 @@ abstract contract SkateSystem {
         address keeper,
         address plFactory
     ) internal {
+        // Off a testnet the guard's pool checks need Uniswap's PoolManager (B:L-52).
+        require(isTestnet() || address(d.uniswap.poolManager) != address(0), "no Uniswap PoolManager");
         d.accountFactory = new SkateAccountFactory(
             d.morpho, owner, feeRecipient, plFactory, successorDelay(), feeDelay(), d.uniswap.poolManager
 
@@ -291,8 +293,12 @@ abstract contract SkateSystem {
     /// @notice Lists `m` on the account factory at its fee and price guard, with a PreLiquidation contract for gentle
     /// trims (one per market and parameter set: an existing one is reused).
     function listAccountMarket(Deployment memory d, MarketDeployment memory m) internal {
-        // A market lists only once it has a guard. Its fee, like every increase, applies FEE_DELAY later.
-        d.accountFactory.setGuard(m.params, accountGuard(m), m.poolKey);
+        // A market lists only once it has a guard. Its fee, like every increase, applies FEE_DELAY later. Off a
+        // testnet every market but a vault's is checked against its pool, so a file entry without one is refused
+        // rather than listed without the check (B:L-52).
+        SkateAccountFactory.Guard memory g = accountGuard(m);
+        require(isTestnet() || m.vault || g.poolId != bytes32(0), "market has no pool for its guard");
+        d.accountFactory.setGuard(m.params, g, m.poolKey);
         d.accountFactory.setMarket(m.params, listMarkets, accountFeeBps(m.token.symbol()));
         address plFactory = d.accountFactory.PRE_LIQUIDATION_FACTORY();
         if (plFactory == address(0)) return;
@@ -526,6 +532,7 @@ abstract contract SkateSystem {
         internal
         returns (MarketDeployment memory m)
     {
+        requireTestnet();
         if (c.vaultVsr != 0) {
             _deployVault(d, owner, c, m);
         } else {
@@ -898,12 +905,13 @@ abstract contract SkateSystem {
 
         string memory marketsJson;
         for (uint256 i; i < d.markets.length; ++i) {
-            // The trim contract the factory lists, pinned so the keeper never takes an RPC's word for it.
+            // The trim contract accounts authorize (the listed one, if it passes the factory's checks), pinned so the
+            // keeper never takes an RPC's word for it. Zero: no trims.
             if (address(d.accountFactory) != address(0)) {
                 VM.serializeAddress(
                     string.concat("market:", d.markets[i].token.symbol()),
                     "preLiquidation",
-                    d.accountFactory.preLiquidationOf(d.markets[i].id)
+                    d.accountFactory.trimmerFor(d.markets[i].params)
                 );
             }
             marketsJson = VM.serializeString("markets", d.markets[i].token.symbol(), marketJson(d.markets[i]));

@@ -16,6 +16,7 @@ import {SkateMarketMaker} from "../src/mocks/SkateMarketMaker.sol";
 /// Must be broadcast by the deployer, who owns the mock tokens. Then run the SDK's `pnpm sync-deployments`.
 contract MigrateToUniswap is Script, SkateSystem {
     function run() external {
+        requireTestnet();
         string memory path = string.concat("deployments/", vm.toString(block.chainid), ".json");
         string memory json = vm.readFile(path);
         require(!vm.keyExistsJson(json, ".marketMaker"), "already migrated");

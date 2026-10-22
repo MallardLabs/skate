@@ -58,6 +58,11 @@ contract DeployAccounts is Script, SkateSystem {
             checkIdentity(old, json);
             require(address(prev).code.length > 0, "PREVIOUS has no code");
             require(prev.PRE_LIQUIDATION_FACTORY() == old.PRE_LIQUIDATION_FACTORY(), "PREVIOUS trims differ");
+            checkSameMorpho(old, d);
+            checkSameMorpho(prev, d);
+        }
+        for (uint256 i; i < more.length; ++i) {
+            checkSameMorpho(SkateAccountFactory(more[i]), d);
         }
         listMarkets = !vm.envOr("LIST_LATER", false);
 
@@ -121,6 +126,12 @@ contract DeployAccounts is Script, SkateSystem {
             "accountFactory's implementation doesn't match the file"
         );
         require(f.owner() != address(0), "accountFactory has no owner");
+    }
+
+    /// @dev A factory positions move from must be a factory on this file's Morpho (every version has MORPHO()).
+    function checkSameMorpho(SkateAccountFactory f, Deployment memory d) internal view {
+        require(address(f).code.length > 0, "a factory to move from has no code");
+        require(address(f.MORPHO()) == address(d.morpho), "a factory to move from uses another Morpho");
     }
 
     /// @dev Outside a testnet the factory must end up with a slow owner and a fast guardian, and fees must go where
