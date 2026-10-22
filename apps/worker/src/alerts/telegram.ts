@@ -100,8 +100,12 @@ export async function handleUpdate(update: TelegramUpdate, deps: UpdateDeps): Pr
 
 export type SendResult =
   | { ok: true }
-  /** `gone`: the chat no longer exists or blocked the bot, so the subscription should be dropped. */
-  | { ok: false; error: string; gone: boolean };
+  /**
+   * `gone`: the chat no longer exists or blocked the bot, so the subscription should be dropped. `retryAfter`
+   * (seconds): Telegram's 429 asks the bot to send nothing more until then. `migrateTo`: the group became a
+   * supergroup with this id.
+   */
+  | { ok: false; error: string; gone: boolean; retryAfter?: number; migrateTo?: number };
 
 /**
  * Sends an alert. Never throws, and never reports the bot token: redirects aren't followed (the request's path holds
@@ -118,9 +122,20 @@ export async function sendMessage(botToken: string, chatId: number, text: string
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
     if (res.ok) return { ok: true };
-    const body = (await res.json().catch(() => null)) as { description?: string } | null;
+    const body = (await res.json().catch(() => null)) as {
+      description?: string;
+      parameters?: { retry_after?: unknown; migrate_to_chat_id?: unknown };
+    } | null;
     const error = redact(body?.description ?? `HTTP ${res.status}`);
-    return { ok: false, error, gone: res.status === 403 || (res.status === 400 && /chat not found/i.test(error)) };
+    const retryAfter = body?.parameters?.retry_after;
+    const migrateTo = body?.parameters?.migrate_to_chat_id;
+    return {
+      ok: false,
+      error,
+      gone: res.status === 403 || (res.status === 400 && /chat not found/i.test(error)),
+      ...(res.status === 429 && { retryAfter: typeof retryAfter === 'number' && retryAfter > 0 ? retryAfter : 60 }),
+      ...(typeof migrateTo === 'number' && { migrateTo }),
+    };
   } catch (err) {
     return { ok: false, error: (err as Error)?.name === 'TimeoutError' ? 'timed out' : redact(errorMessage(err)), gone: false };
   }

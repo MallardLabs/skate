@@ -4,6 +4,25 @@ import type { AlertThreshold } from '../types';
 /** The alerts' cron trigger. Must match the second entry of `triggers.crons` in wrangler.jsonc character for character. */
 export const ALERTS_CRON = '*/5 * * * *';
 
+/** The alerts run every this many minutes. */
+export const ALERTS_EVERY_MIN = 5;
+
+/**
+ * Whether the minute cron at `scheduledTimeMs` should end with an alerts run: every ALERTS_EVERY_MIN minutes. Running
+ * them as the keeper chain's last step, rather than on their own trigger, keeps the two off the testnet RPC at once.
+ */
+export const alertsDue = (scheduledTimeMs: number): boolean => new Date(scheduledTimeMs).getUTCMinutes() % ALERTS_EVERY_MIN === 0;
+
+/** Telegram sends per run: each is a subrequest, and Workers Free allows 50 per invocation, reads included. */
+export const ALERTS_MAX_SENDS = 25;
+/** A run starts no send this long after it began. */
+export const ALERTS_RUN_BUDGET_MS = 20_000;
+/** A chat whose sends fail (other than blocked or gone) waits this long, doubling each time up to the cap. */
+export const SEND_BACKOFF_MS = 5 * 60 * 1000;
+export const SEND_BACKOFF_MAX_MS = 6 * 60 * 60 * 1000;
+/** After this many failed sends in a row (about ten hours of backing off), the subscription is dropped. */
+export const MAX_SEND_FAILURES = 8;
+
 /** Health factors a subscriber can pick. They apply to longs; a yield loop uses the matching YIELD_THRESHOLDS level. */
 export const THRESHOLDS: readonly AlertThreshold[] = [1.25, 1.15, 1.05];
 

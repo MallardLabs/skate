@@ -1,9 +1,28 @@
 import type { Env } from '../env';
 import { errorMessage } from '../http';
 import { alertsClient, alertsDeployment, readHealth } from './chain';
-import { ALERTS_CHAIN_ID, alertsConfig, SUB_REFRESH_BEFORE_S } from './config';
+import {
+  ALERTS_CHAIN_ID,
+  ALERTS_MAX_SENDS,
+  ALERTS_RUN_BUDGET_MS,
+  alertsConfig,
+  MAX_SEND_FAILURES,
+  SEND_BACKOFF_MAX_MS,
+  SEND_BACKOFF_MS,
+  SUB_REFRESH_BEFORE_S,
+} from './config';
 import { alertMessage, chatTag, checkSubscription } from './rules';
-import { deleteSubscription, listSubscriptions, putSubscription } from './store';
+import {
+  deleteSubscription,
+  getRunState,
+  listSubscriptions,
+  moveSubscription,
+  putRunState,
+  putSubscription,
+  type ListedSubscription,
+  type RunState,
+  type Subscription,
+} from './store';
 import { sendMessage } from './telegram';
 
 export interface AlertsRunSummary {
@@ -13,23 +32,37 @@ export interface AlertsRunSummary {
   subscriptions: number;
   /** Chats messaged this run. */
   alerted: number;
-  /** Subscriptions removed because the chat blocked the bot or no longer exists. */
+  /** Subscriptions removed because the chat blocked the bot, no longer exists, or kept failing. */
   dropped: number;
+  /** Subscriptions with an alert due that this run left for the next: its budget ran out, or Telegram asked to wait. */
+  deferred: number;
   errors: string[];
   /** Set when the run did nothing (alerts not configured, no deployment). */
   skipped?: string;
 }
 
+export interface RunLimits {
+  /** Telegram sends per run (ALERTS_MAX_SENDS). */
+  maxSends: number;
+  /** No send starts this long into the run (ALERTS_RUN_BUDGET_MS). */
+  budgetMs: number;
+}
+
 /**
- * The alerts cron (ALERTS_CRON, every 5 minutes). Runs in its own invocation, apart from the price keeper. Reads every
- * market once and each subscriber's positions in batched multicalls, then messages the chats whose positions crossed
- * below their threshold. A failed send leaves the state untouched, so it is retried next run. A subscription whose
- * wallet holds a position is renewed when it nears its end (SUB_TTL_S), and one stored without a TTL gets one. Logs
- * name chats by chatTag, never by id.
+ * The alerts run, every ALERTS_EVERY_MIN minutes. Reads every market once and each subscriber's positions in batched
+ * multicalls, then messages the chats whose positions crossed below their threshold.
+ *
+ * Under pressure it stays bounded and fair: at most `maxSends` sends and `budgetMs` per run, private chats before
+ * groups, and each kind starting where the last run left off (RunState in KV, written only when it changes). A send
+ * that fails leaves the alert due: the chat waits SEND_BACKOFF_MS, doubling each time, and is dropped after
+ * MAX_SEND_FAILURES in a row. A 429 stops all sends until its retry_after. A group that became a supergroup is followed.
+ * A subscription whose wallet holds a position is renewed when it nears its end (SUB_TTL_S), and one stored without a
+ * TTL gets one. Logs name chats by chatTag, never by id.
  */
-export async function runAlerts(env: Env, nowMs = Date.now()): Promise<AlertsRunSummary> {
+export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<RunLimits> = {}): Promise<AlertsRunSummary> {
+  const { maxSends, budgetMs } = { maxSends: ALERTS_MAX_SENDS, budgetMs: ALERTS_RUN_BUDGET_MS, ...limits };
   const startedAt = Date.now();
-  const s: AlertsRunSummary = { startedAt, durationMs: 0, subscriptions: 0, alerted: 0, dropped: 0, errors: [] };
+  const s: AlertsRunSummary = { startedAt, durationMs: 0, subscriptions: 0, alerted: 0, dropped: 0, deferred: 0, errors: [] };
   const done = (skipped?: string): AlertsRunSummary => {
     const summary = { ...s, durationMs: Date.now() - startedAt, ...(skipped && { skipped }) };
     console.log(formatAlertsSummary(summary));
@@ -48,29 +81,99 @@ export async function runAlerts(env: Env, nowMs = Date.now()): Promise<AlertsRun
   const { byAddress, errors } = await readHealth(alertsClient(env), d, [...new Set(subs.map((x) => x.address))]);
   s.errors.push(...errors);
 
-  for (const sub of subs) {
+  const state = await getRunState(cfg.kv);
+  let pauseUntil = state.pauseUntil !== undefined && state.pauseUntil > nowMs ? state.pauseUntil : undefined;
+  let sends = 0;
+
+  /** One subscription. True when it had an alert due that must wait for a later run. */
+  const handle = async (sub: ListedSubscription): Promise<boolean> => {
     const tag = chatTag(cfg.webhookSecret, sub.chatId);
     const positions = byAddress.get(sub.address) ?? [];
-    const holds = positions.some((p) => p.open);
-    const renew = sub.expiresAt === undefined || (holds && sub.expiresAt - nowMs < SUB_REFRESH_BEFORE_S * 1000);
+    const renew = sub.expiresAt === undefined || (positions.some((p) => p.open) && sub.expiresAt - nowMs < SUB_REFRESH_BEFORE_S * 1000);
     // No market read: keep every market's state.
     const check = positions.length ? checkSubscription(sub, positions, nowMs) : null;
-    try {
-      if (check?.alerts.length) {
-        const sent = await sendMessage(cfg.botToken, sub.chatId, alertMessage(check.alerts));
-        if (!sent.ok) {
-          if (sent.gone) {
-            await deleteSubscription(cfg.kv, sub.chatId);
-            s.dropped++;
-          } else s.errors.push(`chat ${tag}: ${sent.error}`);
-          continue;
-        }
-        s.alerted++;
-      }
+    const keep = async () => {
+      if (renew) await putSubscription(cfg.kv, sub);
+    };
+
+    if (!check?.alerts.length) {
       if (check?.changed || renew) await putSubscription(cfg.kv, { ...sub, below: check?.below ?? sub.below });
-    } catch (err) {
-      s.errors.push(`chat ${tag}: ${errorMessage(err)}`);
+      return false;
     }
+    // An alert is due. Until it is sent, `below` stays as it was, so it is still due next run.
+    if (sub.retryAt !== undefined && sub.retryAt > nowMs) {
+      await keep(); // backing off
+      return false;
+    }
+    if (pauseUntil !== undefined || sends >= maxSends || Date.now() - startedAt >= budgetMs) {
+      await keep();
+      return true;
+    }
+
+    let chatId = sub.chatId;
+    sends++;
+    let sent = await sendMessage(cfg.botToken, chatId, alertMessage(check.alerts));
+    if (!sent.ok && sent.migrateTo !== undefined) {
+      await moveSubscription(cfg.kv, chatId, sent.migrateTo);
+      chatId = sent.migrateTo;
+      sends++;
+      sent = await sendMessage(cfg.botToken, chatId, alertMessage(check.alerts));
+    }
+    if (sent.ok) {
+      s.alerted++;
+      const next: Subscription = { address: sub.address, threshold: sub.threshold, chatId, below: check.below };
+      await putSubscription(cfg.kv, next);
+      return false;
+    }
+    if (sent.gone) {
+      await deleteSubscription(cfg.kv, chatId);
+      s.dropped++;
+      return false;
+    }
+    if (sent.retryAfter !== undefined) {
+      pauseUntil = nowMs + sent.retryAfter * 1000;
+      s.errors.push(`telegram rate limited for ${sent.retryAfter} s`);
+      await keep();
+      return true;
+    }
+    s.errors.push(`chat ${tag}: ${sent.error}`);
+    const fails = (sub.fails ?? 0) + 1;
+    if (fails >= MAX_SEND_FAILURES) {
+      await deleteSubscription(cfg.kv, chatId);
+      s.dropped++;
+      return false;
+    }
+    const retryAt = nowMs + Math.min(SEND_BACKOFF_MS * 2 ** (fails - 1), SEND_BACKOFF_MAX_MS);
+    await putSubscription(cfg.kv, { ...sub, chatId, fails, retryAt });
+    return false;
+  };
+
+  const byId = (a: Subscription, b: Subscription) => a.chatId - b.chatId;
+  const passes = [
+    { key: 'privateStart', subs: subs.filter((x) => x.chatId > 0).sort(byId) },
+    { key: 'groupStart', subs: subs.filter((x) => x.chatId < 0).sort(byId) },
+  ] as const;
+  const next: RunState = { privateStart: 0, groupStart: 0 };
+  for (const pass of passes) {
+    const n = pass.subs.length;
+    const start = n ? state[pass.key] % n : 0;
+    let firstDeferred: number | null = null;
+    for (let k = 0; k < n; k++) {
+      const i = (start + k) % n;
+      try {
+        if (await handle(pass.subs[i]!)) {
+          s.deferred++;
+          firstDeferred ??= i;
+        }
+      } catch (err) {
+        s.errors.push(`chat ${chatTag(cfg.webhookSecret, pass.subs[i]!.chatId)}: ${errorMessage(err)}`);
+      }
+    }
+    next[pass.key] = firstDeferred ?? 0;
+  }
+  if (pauseUntil !== undefined) next.pauseUntil = pauseUntil;
+  if (next.privateStart !== state.privateStart || next.groupStart !== state.groupStart || next.pauseUntil !== state.pauseUntil) {
+    await putRunState(cfg.kv, next).catch((err: unknown) => s.errors.push(`run state: ${errorMessage(err)}`));
   }
   return done();
 }
@@ -79,5 +182,6 @@ export function formatAlertsSummary(s: AlertsRunSummary): string {
   const head = `[alerts] ${s.durationMs}ms`;
   if (s.skipped) return `${head}: skipped (${s.skipped})`;
   const errors = s.errors.length ? ` | ${s.errors.length} error(s): ${s.errors.slice(0, 3).join('; ')}` : '';
-  return `${head}: ${s.subscriptions} subscription(s), ${s.alerted} alerted, ${s.dropped} dropped${errors}`;
+  const deferred = s.deferred ? `, ${s.deferred} deferred` : '';
+  return `${head}: ${s.subscriptions} subscription(s), ${s.alerted} alerted, ${s.dropped} dropped${deferred}${errors}`;
 }

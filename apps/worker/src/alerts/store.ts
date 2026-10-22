@@ -5,6 +5,7 @@
 //                      Expires SUB_TTL_S after its last write: every activity rewrites it (putSubscription).
 //   rl:<ip>:<window>   Link requests from one IP in a rate-limit window; expires with the window.
 //   nonce:<id>         A spent server nonce (nonce.ts); expires with it.
+//   run:v1             RunState: where the next cron run starts, and any pause Telegram asked for.
 // Writes happen only on link, start/stop, signed changes, when a position crosses its threshold, and once a cycle to
 // renew a subscription near its end, so KV usage stays small.
 import { getAddress, isAddress, isAddressEqual, type Address } from 'viem';
@@ -23,6 +24,9 @@ export interface Subscription extends LinkRequest {
   chatId: number;
   /** Markets whose position is below the threshold, and when the subscriber was last alerted about it (unix ms). */
   below: Record<string, number>;
+  /** Sends in a row that failed (not blocked or gone), and when the next may be tried (unix ms). Absent after a success. */
+  fails?: number;
+  retryAt?: number;
 }
 
 /** A subscription as listed: with when its key expires (unix ms), absent for one stored before keys had a TTL. */
@@ -86,7 +90,13 @@ const subKey = (chatId: number) => `sub:${chatId}`;
 
 /** Stores a subscription for SUB_TTL_S from now: every write is activity that renews it. */
 export async function putSubscription(kv: AlertsKv, sub: Subscription): Promise<void> {
-  const stored: Subscription = { address: sub.address, threshold: sub.threshold, chatId: sub.chatId, below: sub.below };
+  const stored: Subscription = {
+    address: sub.address,
+    threshold: sub.threshold,
+    chatId: sub.chatId,
+    below: sub.below,
+    ...(sub.fails && { fails: sub.fails, retryAt: sub.retryAt }),
+  };
   const value = JSON.stringify(stored);
   await kv.put(subKey(sub.chatId), value, {
     expirationTtl: SUB_TTL_S,
@@ -183,5 +193,31 @@ function toSubscription(v: unknown): Subscription | null {
   const o = v as Partial<Subscription>;
   if (!link || typeof o.chatId !== 'number') return null;
   const below = o.below && typeof o.below === 'object' ? o.below : {};
-  return { ...link, chatId: o.chatId, below };
+  const failing = typeof o.fails === 'number' && o.fails > 0 && typeof o.retryAt === 'number';
+  return { ...link, chatId: o.chatId, below, ...(failing && { fails: o.fails, retryAt: o.retryAt }) };
+}
+
+/** The cron's own state between runs. */
+export interface RunState {
+  /** Where the next run starts among private chats and among groups (index into each, sorted by chat id). */
+  privateStart: number;
+  groupStart: number;
+  /** Telegram asked to wait (429 retry_after) until then (unix ms). */
+  pauseUntil?: number;
+}
+
+const RUN_KEY = 'run:v1';
+
+export async function getRunState(kv: AlertsKv): Promise<RunState> {
+  const o = parse((await kv.get(RUN_KEY)) ?? 'null') as Partial<RunState> | null;
+  const int = (x: unknown) => (typeof x === 'number' && Number.isSafeInteger(x) && x >= 0 ? x : 0);
+  return {
+    privateStart: int(o?.privateStart),
+    groupStart: int(o?.groupStart),
+    ...(typeof o?.pauseUntil === 'number' && { pauseUntil: o.pauseUntil }),
+  };
+}
+
+export async function putRunState(kv: AlertsKv, state: RunState): Promise<void> {
+  await kv.put(RUN_KEY, JSON.stringify(state));
 }
