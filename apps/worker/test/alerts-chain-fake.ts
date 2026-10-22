@@ -1,5 +1,5 @@
 // A stand-in for the testnet that answers the SDK's market snapshot reads, Morpho positions and authorizations, the
-// accounts' trimsOff, and older factories' accountOf, for the alerts' chain reads.
+// accounts' trimsOff, for the alerts' chain reads.
 import { deployments, type SkateMarket } from '@skate/sdk';
 import type { Address, PublicClient } from 'viem';
 
@@ -18,8 +18,6 @@ export interface FakeChain {
   positions?: Record<string, Record<string, [bigint, bigint]>>;
   /** `holder:marketId` (lowercase) whose position read fails. */
   failing?: Set<string>;
-  /** Older factories' accountOf answers (lowercase factory → account); missing = the read fails. */
-  older?: Record<string, Address>;
   /** Market id → its trim contract and where trims start (preLltv, WAD). */
   trims?: Record<string, { address: Address; preLltv: bigint }>;
   /** `holder:trimContract` (lowercase) pairs Morpho has authorized. */
@@ -64,11 +62,6 @@ export function fakeClient(chain: FakeChain, asked: string[] = []): PublicClient
           throw new Error('n/a');
         case 'borrowRateView':
           return 0n;
-        case 'accountOf': {
-          const a = chain.older?.[address.toLowerCase()];
-          if (!a) throw new Error('accountOf failed');
-          return a;
-        }
         case 'position': {
           const id = String(args![0]);
           const who = String(args![1]).toLowerCase();

@@ -66,7 +66,8 @@ describe('readHealth: trims', () => {
   const ACCOUNT = predictAccount(D.accounts!, WALLET).toLowerCase();
   const MSTR = D.markets.find((m) => m.symbol === 'MSTR') as SkateMarket;
   const TRIMMER = '0x00000000000000000000000000000000000e0001' as Address;
-  const d = { ...D, markets: [MSTR] } as SkateDeployment;
+  // The deployment pins the market's trim contract; the factory's trimmerFor names the same one.
+  const d = { ...D, markets: [{ ...MSTR, preLiquidation: TRIMMER }] } as SkateDeployment;
   const trims = { [MSTR.id]: { address: TRIMMER, preLltv: 595_000_000_000_000_000n } };
 
   const read = async (holder: string, opts: { authorized?: boolean; off?: boolean } = {}) => {

@@ -13,17 +13,25 @@ const MARKETS = D.markets.filter((m) => !m.vault).slice(0, 2);
 const [M1, M2] = MARKETS as [SkateMarket, SkateMarket];
 const ACCOUNT = predictAccount(D.accounts!, WALLET);
 const PREVIOUS = predictAccount(D.previousAccounts!, WALLET);
-const OLDER_FACTORY = '0x00000000000000000000000000000000000f0001' as Address;
-const OLDER_ACCOUNT = '0x00000000000000000000000000000000000a0001' as Address;
+const OLDER = {
+  factory: '0x00000000000000000000000000000000000f0001' as Address,
+  implementation: '0x00000000000000000000000000000000000f0002' as Address,
+  version: 7.1 as const,
+};
+const OLDER_ACCOUNT = predictAccount(OLDER, WALLET);
 
-const deployment = (extra: object = {}): SkateDeployment => ({ ...D, markets: MARKETS, ...extra }) as SkateDeployment;
+const deployment = (extra: object = {}): SkateDeployment => ({ ...D, markets: MARKETS, olderAccounts: [], ...extra }) as SkateDeployment;
 const lower = (a: string) => a.toLowerCase();
 
 describe('holdersOf', () => {
-  it('lists the current account, the previous one, then the wallet', () => {
-    expect(holdersOf(D, WALLET)).toEqual([ACCOUNT, PREVIOUS, WALLET]);
-    expect(holdersOf({ ...D, previousAccounts: null }, WALLET)).toEqual([ACCOUNT, WALLET]);
-    expect(holdersOf({ ...D, accounts: null, previousAccounts: null }, WALLET)).toEqual([WALLET]);
+  it('lists the current account, the previous one, older ones, then the wallet', () => {
+    expect(holdersOf({ ...D, olderAccounts: [] }, WALLET)).toEqual([ACCOUNT, PREVIOUS, WALLET]);
+    expect(holdersOf({ ...D, olderAccounts: [OLDER] }, WALLET)).toEqual([ACCOUNT, PREVIOUS, OLDER_ACCOUNT, WALLET]);
+    expect(holdersOf({ ...D, previousAccounts: null, olderAccounts: [] }, WALLET)).toEqual([ACCOUNT, WALLET]);
+    expect(holdersOf({ ...D, accounts: null, previousAccounts: null, olderAccounts: [] }, WALLET)).toEqual([WALLET]);
+    // Testnet lists v3 to v7 after v8 and v7.1.
+    expect(holdersOf(D, WALLET)).toHaveLength(3 + D.olderAccounts.length);
+    expect(D.olderAccounts.length).toBeGreaterThan(0);
   });
 });
 
@@ -71,19 +79,10 @@ describe('readHealth', () => {
     expect(errors.join()).not.toMatch(/0x[0-9a-fA-F]{40}/);
   });
 
-  it("reads older accounts the deployment lists, through their factory's accountOf", async () => {
-    const d = deployment({ olderAccountFactories: [{ factory: OLDER_FACTORY, version: 7 }] });
-    const client = fakeClient({
-      older: { [lower(OLDER_FACTORY)]: OLDER_ACCOUNT },
-      positions: { [lower(OLDER_ACCOUNT)]: { [M2.id]: at(M2, 1.04) } },
-    });
-    const { byAddress } = await readHealth(client, d, [WALLET]);
+  it('reads accounts on older versions the deployment still lists', async () => {
+    const client = fakeClient({ positions: { [lower(OLDER_ACCOUNT)]: { [M2.id]: at(M2, 1.04) } } });
+    const { byAddress } = await readHealth(client, deployment({ olderAccounts: [OLDER] }), [WALLET]);
     expect(byAddress.get(WALLET)!.find((p) => p.symbol === M2.symbol)!.healthFactor).toBeCloseTo(1.04, 2);
-
-    // An older account that can't be resolved could be the one at risk: nothing is reported for the wallet.
-    const blind = await readHealth(fakeClient({}), d, [WALLET]);
-    expect(blind.byAddress.get(WALLET)).toEqual([]);
-    expect(blind.errors).toHaveLength(1);
   });
 });
 

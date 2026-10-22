@@ -1,6 +1,5 @@
 import {
   accountAbi,
-  accountFactoryAbi,
   deployments,
   morphoAbi,
   positionMetrics,
@@ -43,22 +42,15 @@ export function alertsReader(env: Env): PublicClient {
 }
 
 /**
- * Account factories older than the previous one whose accounts may still hold positions, newest first (the deployment
- * lists them from account v9 on; absent before).
- */
-type OlderFactories = readonly { factory: Address; version?: number | string }[];
-const olderFactories = (d: SkateDeployment): OlderFactories =>
-  (d as SkateDeployment & { olderAccountFactories?: OlderFactories }).olderAccountFactories ?? [];
-
-/**
  * The addresses that can hold `wallet`'s positions on Morpho, computed offline: its skate9 account, its account on the
- * previous version (until its owner moves it), then the wallet itself (positions from before accounts existed).
- * Accounts on older factories need a read; see readHealth.
+ * previous version (until its owner moves it), its accounts on older versions the deployment still lists, then the
+ * wallet itself (positions from before accounts existed).
  */
-export function holdersOf(d: Pick<SkateDeployment, 'accounts' | 'previousAccounts'>, wallet: Address): Address[] {
+export function holdersOf(d: Pick<SkateDeployment, 'accounts' | 'previousAccounts' | 'olderAccounts'>, wallet: Address): Address[] {
   const out: Address[] = [];
   if (d.accounts) out.push(predictAccount(d.accounts, wallet));
   if (d.previousAccounts) out.push(predictAccount(d.previousAccounts, wallet));
+  for (const older of d.olderAccounts ?? []) out.push(predictAccount(older, wallet));
   out.push(wallet);
   return out;
 }
@@ -84,24 +76,10 @@ export async function readHealth(client: PublicClient, d: SkateDeployment, walle
     else errors.push(`${d.markets[i]!.symbol}: ${shortError(r.reason)}`);
   });
 
-  const older = olderFactories(d);
   const byAddress = new Map<Address, PositionHealth[]>();
   await Promise.all(
     wallets.map(async (wallet) => {
-      let holders = holdersOf(d, wallet);
-      if (older.length) {
-        try {
-          const accounts = await Promise.all(
-            older.map(({ factory }) => client.readContract({ address: factory, abi: accountFactoryAbi, functionName: 'accountOf', args: [wallet] })),
-          );
-          holders = [...holders.slice(0, -1), ...accounts, wallet];
-        } catch (err) {
-          // One of them could be the account at risk: report nothing, so every market keeps its state.
-          errors.push(`older accounts: ${shortError(err)}`);
-          byAddress.set(wallet, []);
-          return;
-        }
-      }
+      const holders = holdersOf(d, wallet);
       const perMarket = await Promise.all(
         snaps.map(async (snap): Promise<PositionHealth | null> => {
           const reads = await Promise.allSettled(holders.map((h) => readPosition(client, d, snap, h)));
