@@ -132,17 +132,29 @@ describe("production bundle (B:L-43, A:H668)", () => {
     expect(ours).toHaveLength(1);
   });
 
-  it("refuses a production build aimed at a local or plain-http worker", () => {
-    for (const url of ["http://127.0.0.1:8787", "http://skate-worker.example.com", "https://localhost:8787"]) {
-      const r = spawnSync(process.execPath, [vite, "build", "--outDir", join(out, "never"), "--logLevel", "error"], {
-        cwd: root,
-        encoding: "utf8",
-        env: buildEnv({ VITE_FUNDING_API_URL: url }),
-      });
-      expect(r.status, url).not.toBe(0);
-      expect((r.stderr + r.stdout).includes("VITE_FUNDING_API_URL"), url).toBe(true);
-    }
+  /** A build that should stop before it writes anything; its output. */
+  const refused = (env: Record<string, string>) => {
+    const r = spawnSync(process.execPath, [vite, "build", "--outDir", join(out, "never"), "--logLevel", "error"], {
+      cwd: root,
+      encoding: "utf8",
+      env: buildEnv(env),
+    });
+    expect(r.status, JSON.stringify(env)).not.toBe(0);
+    return r.stderr + r.stdout;
+  };
+
+  it("refuses a production build aimed at a local or plain-http worker or RPC", () => {
+    for (const url of ["http://127.0.0.1:8787", "http://skate-worker.example.com", "https://localhost:8787"])
+      expect(refused({ VITE_FUNDING_API_URL: url }), url).toContain("VITE_FUNDING_API_URL");
+    // A node left in .env.local for anvil work would be every visitor's first RPC.
+    for (const url of ["http://127.0.0.1:8545", "http://rpc.example.com"])
+      expect(refused({ VITE_ROBINHOOD_RPC_URL: url }), url).toContain("VITE_ROBINHOOD_RPC_URL");
   }, 120_000);
+
+  it("refuses a release build it can't stamp with a clean commit", () => {
+    // No git here, so the stamp would be "unknown".
+    expect(refused({ SKATE_RELEASE: "1", GIT_DIR: join(out, "no-git") })).toMatch(/clean commit/);
+  }, 60_000);
 });
 
 describe("dependency licenses in the bundle (B:L-47)", () => {

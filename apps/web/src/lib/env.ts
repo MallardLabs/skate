@@ -42,9 +42,10 @@ export const FUNDING_API_URL = (
 ).replace(/\/$/, "");
 
 export const WALLETCONNECT_PROJECT_ID = (import.meta.env.VITE_WALLETCONNECT_PROJECT_ID as string | undefined) || "";
+/** The testnet RPC tried after the browser's own (lib/network.ts). Production builds refuse a local or plain-http one. */
 export const ROBINHOOD_RPC_URL = (import.meta.env.VITE_ROBINHOOD_RPC_URL as string | undefined) || "";
 
-/** The git commit this bundle was built from (vite.config.ts), "-dirty" when the tree had changes. */
+/** The git commit this bundle was built from (vite.config.ts), "-dirty" when the tree had changes (never in a release). */
 declare const __SKATE_COMMIT__: string;
 export const BUILD_COMMIT = __SKATE_COMMIT__;
 

@@ -105,8 +105,11 @@ function devKeyGuard(hasKey: boolean): Plugin {
   };
 }
 
-/** A production bundle may only call a public https worker. */
-function checkFundingApiUrl(url: string | undefined) {
+/**
+ * A production bundle may only call public https endpoints (the worker, the first RPC every visitor tries): a stray
+ * .env.local aimed at a local worker or anvil node must not ship.
+ */
+export function checkPublicUrl(name: string, url: string | undefined) {
   if (!url) return;
   let u: URL | null = null;
   try {
@@ -116,25 +119,41 @@ function checkFundingApiUrl(url: string | undefined) {
   }
   const local = !u || isLoopbackHost(u.hostname) || u.hostname === "0.0.0.0" || u.hostname.endsWith(".localhost");
   if (!u || u.protocol !== "https:" || local) {
-    throw new Error(`VITE_FUNDING_API_URL must be a public https URL in a production build, not ${url}.`);
+    throw new Error(`${name} must be a public https URL in a production build, not ${url}.`);
   }
 }
 
-/** The commit being built, with "-dirty" when the app's sources have uncommitted changes; "unknown" without git. */
-function gitCommit(): string {
+type Git = (...args: string[]) => string;
+const runGit: Git = (...args) =>
+  execFileSync("git", args, { cwd: fileURLToPath(new URL(".", import.meta.url)), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+
+/** What reaches the bundle: the app, the SDK, the worker's shared code, and the root manifest and lockfile (overrides). */
+const SOURCES = [".", "../../packages/sdk", "../../apps/worker/src", "../../package.json", "../../pnpm-lock.yaml", "../../pnpm-workspace.yaml"];
+
+/** The commit being built, with "-dirty" when any of SOURCES has uncommitted changes; "unknown" without git. */
+export function gitCommit(git: Git = runGit): string {
   try {
-    const cwd = fileURLToPath(new URL(".", import.meta.url));
-    const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    const dirty = git("status", "--porcelain", "--", ".", "../../packages/sdk", "../../apps/worker/src") !== "";
+    const dirty = git("status", "--porcelain", "--", ...SOURCES) !== "";
     return git("rev-parse", "HEAD") + (dirty ? "-dirty" : "");
   } catch {
     return "unknown";
   }
 }
 
+/** A release (SKATE_RELEASE=1, set by `pnpm run deploy`) ships only a committed tree, so its stamp names what's live. */
+export function checkReleaseStamp(stamp: string) {
+  if (!/^[0-9a-f]{40}$/.test(stamp)) throw new Error(`A release builds only from a clean commit, not "${stamp}". Commit first.`);
+}
+
 export default defineConfig(({ command, mode }) => {
   const devKey = command === "serve" ? (loadEnv(mode, ".", "SKATE_").SKATE_DEV_WALLET_PK ?? "") : "";
-  if (command === "build") checkFundingApiUrl(loadEnv(mode, ".", "VITE_").VITE_FUNDING_API_URL);
+  const commit = gitCommit();
+  if (command === "build") {
+    const env = loadEnv(mode, ".", "VITE_");
+    checkPublicUrl("VITE_FUNDING_API_URL", env.VITE_FUNDING_API_URL);
+    checkPublicUrl("VITE_ROBINHOOD_RPC_URL", env.VITE_ROBINHOOD_RPC_URL);
+    if (process.env.SKATE_RELEASE === "1") checkReleaseStamp(commit);
+  }
   return {
     plugins: [
       tanstackRouter({ target: "react", autoCodeSplitting: true }),
@@ -147,7 +166,7 @@ export default defineConfig(({ command, mode }) => {
       // The dev-key wallet's throwaway key (e.g. in a gitignored .env.lab.local). Not VITE_-prefixed, so it never lands
       // in import.meta.env, and only `vite serve` inlines it: builds always get "".
       __SKATE_DEV_WALLET_PK__: JSON.stringify(devKey),
-      __SKATE_COMMIT__: JSON.stringify(gitCommit()),
+      __SKATE_COMMIT__: JSON.stringify(commit),
     },
     // localhost only: `vite serve` inlines the dev key (devKeyGuard refuses --host while one is set).
     server: { host: "localhost", port: 5173, strictPort: true },
