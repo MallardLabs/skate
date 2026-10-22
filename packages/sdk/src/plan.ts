@@ -83,8 +83,9 @@ export interface ProtectionOptions {
   /** Seconds from the snapshot's block time until the swap expires (default 600). */
   deadlineSeconds?: number;
   /**
-   * skate9's fee on each trade, in bps (the snapshot's `tradeFeeBps` for a position held in a skate9 account; 0, the
-   * default, for one on the wallet or an older account version, which charge none).
+   * skate9's fee on each trade, in bps: the holder's own factory's fee (readHoldings' `tradeFeeBps`; the snapshot's
+   * for the current account). 0, the default, for a position on the wallet, whose bundles charge none. An older
+   * account version charges its own factory's fee, not 0.
    */
   tradeFeeBps?: number;
   /**

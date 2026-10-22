@@ -6,6 +6,7 @@ export * from "./chunks";
 export * from "./compare";
 export * from "./deployments";
 export * from "./feeRoutes";
+export * from "./holders";
 export * from "./mainnet";
 export * from "./math";
 export * from "./oracle";
