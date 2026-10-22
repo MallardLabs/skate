@@ -176,32 +176,41 @@ export function ProtectionList() {
 
 /* ---------- Contracts ---------- */
 
+type Status = "audited" | "unaudited" | "mock";
+const STATUS_LABEL: Record<Status, string> = { audited: "Audited", unaudited: "Unaudited", mock: "Mock" };
+
 export function ContractTable({ deployment, explorer }: { deployment: SkateDeployment | undefined; explorer: string | null }) {
   const d = deployment;
-  const rows: { name: string; note: string; audited: boolean; addrs: [string, string][] }[] = [
-    { name: "Morpho Blue", note: "v1.0.0", audited: true, addrs: d ? [["Morpho", d.morpho], ["IRM", d.irm]] : [] },
+  const rows: { name: string; note: string; status: Status; addrs: [string, string][] }[] = [
+    { name: "Morpho Blue", note: "v1.0.0", status: "audited", addrs: d ? [["Morpho", d.morpho], ["IRM", d.irm]] : [] },
     {
       name: "skate9 accounts",
       note: "not audited yet",
-      audited: false,
-      addrs: d?.accounts ? [["Factory", d.accounts.factory], ["Account", d.accounts.implementation]] : [],
+      status: "unaudited",
+      addrs: d?.accounts
+        ? [
+            ["Factory", d.accounts.factory],
+            ["Account", d.accounts.implementation],
+            ...(d.vaultRouter ? [["Vault router", d.vaultRouter] as [string, string]] : []),
+          ]
+        : [],
     },
     {
       name: "Bundler3 + GeneralAdapter1",
       note: "older positions",
-      audited: true,
+      status: "audited",
       addrs: d ? [["Bundler3", d.bundler3], ["GeneralAdapter1", d.generalAdapter1]] : [],
     },
     {
       name: "Uniswap v4 + UniversalRouter",
       note: "2.1.1",
-      audited: true,
+      status: "audited",
       addrs: d ? [["PoolManager", d.uniswap.poolManager], ["UniversalRouter", d.uniswap.universalRouter]] : [],
     },
     {
       name: "Mock tokens and feeds",
       note: "testnet only",
-      audited: false,
+      status: "mock",
       addrs: d ? [["USDG", d.usdg], ...sortMarkets(d.markets).map((mk): [string, string] => [mk.symbol, mk.collateral.address])] : [],
     },
   ];
@@ -235,13 +244,15 @@ export function ContractTable({ deployment, explorer }: { deployment: SkateDeplo
             )}
           </div>
           <span className="hidden shrink-0 text-[13px] text-ink-3 sm:inline">{r.note}</span>
-          <span className={cn("flex shrink-0 items-center gap-1 text-xs font-semibold", r.audited ? "text-up" : "text-ink-2")}>
-            {r.audited ? (
+          <span className={cn("flex shrink-0 items-center gap-1 text-xs font-semibold", r.status === "audited" ? "text-up" : "text-ink-2")}>
+            {r.status === "audited" ? (
               <ShieldCheck width={14} height={14} aria-hidden />
-            ) : (
+            ) : r.status === "mock" ? (
               <FlaskConical width={14} height={14} aria-hidden />
+            ) : (
+              <TriangleAlert width={14} height={14} aria-hidden />
             )}
-            {r.audited ? "Audited" : "Mock"}
+            {STATUS_LABEL[r.status]}
           </span>
         </li>
       ))}
@@ -258,7 +269,10 @@ const FAQ = [
     "What happens if I'm liquidated?",
     "A liquidator repays some of your debt and takes collateral at a discount. You keep the rest. Turn on alerts to hear before it gets close.",
   ],
-  ["Who holds my tokens?", "Morpho, in a position under your own address. skate9 never holds your funds."],
+  [
+    "Who holds my tokens?",
+    "Morpho, in a position held by your skate9 account: a contract only your wallet controls. We never hold your funds, and every exit works without this app.",
+  ],
   [
     "How does Earn work?",
     "It loops spUSDG, Spark's savings dollar: borrow USDG against it and deposit that into Spark's vault too, in one transaction. It goes in and out through the vault at its rate, with no pool. It beats holding while the borrow rate stays below the savings rate. The risk: a borrow rate past break-even loses money.",
@@ -266,7 +280,7 @@ const FAQ = [
   ["Why do stock prices gap?", "Stock feeds follow market hours. Over a weekend the price stands still, then can jump at the open."],
   [
     "What does skate9 charge?",
-    "0.1% when you open, add to, reduce or close a position, or move one in from your wallet (0.01% on Earn). Moving from an older skate9 account, adding collateral and repaying are free. You also pay the pool's swap fee and gas.",
+    "0.1% when you open, add to, reduce or close a position, or move one in from your wallet (0.01% on Earn). Moving from an older skate9 account, adding collateral, repaying and trims are free. You also pay the pool's swap fee and gas.",
   ],
 ] as const;
 

@@ -179,7 +179,11 @@ function Docs() {
           <ProtectionList />
         </Section>
 
-        <Section id="contracts" title="Contracts" lede="skate9 adds no contracts. Bundles are built in your browser.">
+        <Section
+          id="contracts"
+          title="Contracts"
+          lede="skate9 adds one contract per wallet, your account, and a factory that sets its rules. Everything else is Morpho and Uniswap, unmodified."
+        >
           <ContractTable deployment={deployment} explorer={explorer} />
         </Section>
 
@@ -200,7 +204,7 @@ function Docs() {
 
         <div className="mt-6 flex flex-col items-center gap-6">
           <Link to="/docs/advanced" className="text-[13px] font-medium text-ink-3 transition-colors hover:text-ink">
-            Advanced: markets, rates, pools and MEV →
+            Advanced: markets, rates, pools, MEV and accounts →
           </Link>
           <MatchboxCredit />
         </div>

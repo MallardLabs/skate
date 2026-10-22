@@ -11,7 +11,7 @@ import { Link } from "@tanstack/react-router";
 import { Check, ChevronRight, Copy, Info, Landmark, Layers, Repeat, ShieldCheck, TriangleAlert, type LucideIcon } from "lucide-react";
 import { m } from "motion/react";
 import { useState, type ReactNode } from "react";
-import type { Address } from "viem";
+import { zeroAddress } from "viem";
 import { cn } from "../../lib/cn";
 import { FUNDING_API_URL, FUNDING_FIXTURE } from "../../lib/env";
 import { fmtLev, fmtPct, fmtPrice, shortAddr } from "../../lib/format";
@@ -19,32 +19,9 @@ import { isUsEquityOpen, useNow } from "../../lib/hours";
 import { marketMeta, MAX_EQUITY_LOSS_BPS, priceDigits, skateKeys, sortMarkets, useNetwork, useQuoter } from "../../lib/skate";
 import { useNativeYield } from "../../lib/yields";
 import { AnimatedNumber, AssetMark } from "../ui";
+import { MAINNET_EXPLORER, MAINNET_FEEDS, MAINNET_USDG_FEED, MAINNET_VAULTS, RATE_TARGETS, SRC, testnetExtras } from "./reference";
 
-/* ---------- Reference data (mirrors the worker and contracts; see the comments for where each comes from) ---------- */
-
-const MAINNET_EXPLORER = "https://robinhoodchain.blockscout.com";
-
-/** Robinhood Chain mainnet Chainlink feeds the price keeper copies onto the testnet feeds (apps/worker/src/keeper/config.ts). */
-const MAINNET_FEEDS: Record<string, { name: string; address: Address }> = {
-  cbBTC: { name: "CBBTC / USD", address: "0x0009cD492adf8167f9eEBf1293556A673530a21a" },
-  NVDA: { name: "RHNVDA / USD", address: "0x379EC4f7C378F34a1B47E4F3cbeBCbAC3E8E9F15" },
-  MSTR: { name: "Robinhood MSTR / USD", address: "0x396118bdFB181e6240E74D243F266B061c0edc3D" },
-  syrupUSDG: { name: "syrupUSDG / USDG Exchange Rate", address: "0x3bEdEA9CE3ead0Db4EA60dC497568DEdDe85dBa3" },
-};
-const MAINNET_USDG_FEED: Address = "0x61B7e5650328764B076A108EFF5fa7282a1B9aD2";
-
-/** Robinhood Chain mainnet vaults whose savings rate the keeper copies onto the testnet's vaults (worker MAINNET_VAULTS). */
-const MAINNET_VAULTS: Record<string, { name: string; address: Address }> = {
-  spUSDG: { name: "Spark Savings USDG vault", address: "0xde770c84FE66E063336b31737cFE9790f18c4087" },
-};
-
-/** Addresses the SDK deployment doesn't carry (contracts/deployments/46630.json). */
-const EXTRA: Record<number, { oracleFactory: Address; keeper: Address }> = {
-  46630: { oracleFactory: "0x2525DF9fc932580F348Bd5E279a207bF3a5AFcD3", keeper: "0xed2F6344889DcFeCd9E56cA536035C300c8F00eb" },
-};
-
-/** The worker's RATE_TARGETS (apps/worker/wrangler.jsonc), shown when the worker can't be reached. */
-const RATE_TARGETS: Record<string, number> = { cbBTC: 0.049, NVDA: 0.063, MSTR: 0.075, syrupUSDG: 0.042, spUSDG: 0.031 };
+/* ---------- Reference data (addresses live in reference.ts) ---------- */
 
 /** USDG on each side of the market maker's full-range position (contracts/script/SkateSystem.sol). */
 const POOL_DEPTH_USD: Record<string, number> = { cbBTC: 10e6, NVDA: 10e6, MSTR: 5e6, syrupUSDG: 350e6 };
@@ -55,21 +32,6 @@ const POOL_MAINNET: Record<string, string> = {
   NVDA: "Mainnet's deepest is v3, 0.05%",
   MSTR: "Mainnet's v4 pools beat its 1% v3 pool",
   syrupUSDG: "Same as mainnet's v4 pool",
-};
-
-const MORPHO_RH = (id: string) => `https://app.morpho.org/robinhood-chain/market/${id}`;
-const SRC = {
-  morphoBase: "https://app.morpho.org/base/market/0x9103c3b4e834476c9a62ea009ba2c884ee42e94e6e314a26f04d312434191836",
-  aaveUsdc: "https://app.aave.com/reserve-overview/?underlyingAsset=0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48&marketName=proxy_aave_v3",
-  morphoRhNvda: MORPHO_RH("0x8b16891f032a93b771347c9cb470a780e6699dd701553d3402aa3cdba6189c3e"),
-  morphoRhSyrup: MORPHO_RH("0x919a9b6b94dae7c86620eaf7a08e597aae8a4c3a9e9c7671771fbaf62b6b61c7"),
-  morphoRhSpUsdg: MORPHO_RH("0x0309c02dabf0be02682af1a2bde9a457f4df0f0b6bc889cde3f948e5315e4114"),
-  kamino: "https://app.kamino.finance/",
-  jupiter: "https://jup.ag/lend/borrow",
-  spark: "https://app.spark.fi/",
-  spUsdgVault: `${MAINNET_EXPLORER}/address/${MAINNET_VAULTS.spUSDG!.address}`,
-  uniswapDeployments: "https://docs.uniswap.org/contracts/v4/deployments",
-  morphoIrm: "https://docs.morpho.org/learn/concepts/irm/",
 };
 
 type Source = { label: string; href: string } | { label: string; internal: "mstr" };
@@ -585,7 +547,7 @@ export function PoolTable({ markets: all, snaps }: { markets: SkateMarket[]; sna
                 <span className="min-w-0">
                   <span className="block text-sm font-semibold">{mk.symbol}/USDG</span>
                   <span className="block text-xs text-ink-3">
-                    {mk.pool.hooks === "0x0000000000000000000000000000000000000000" ? "No hooks. " : "Has a hook. "}
+                    {mk.pool.hooks === zeroAddress ? "No hooks. " : "Has a hook. "}
                     {POOL_MAINNET[mk.symbol] ?? ""}
                   </span>
                 </span>
@@ -640,19 +602,23 @@ const MEV_GUARDS = [
   ["Oracle anchor", "Planning refuses a quote more than 1.5% under the oracle. On-chain, the fill can't land more than 1.5% plus your slippage under it."],
   ["Price floor", "minHopPriceX36 sets the same limit per unit sold."],
   ["Deadline", "10 minutes. A held-back transaction can't land later."],
-  ["Pool key", "Only the market's own pool: the right tokens and no hooks."],
-  ["Equity cap", `Every increase is capped at ${MAX_EQUITY_LOSS_BPS / 100}% of equity. Exits aren't, so you can always leave.`],
+  ["Pool key", "Only the market's own pool: the right tokens and no hooks. The factory won't guard a hooked pool either."],
+  ["Equity cap", `Every increase is capped at ${MAX_EQUITY_LOSS_BPS / 100}% of equity. Exits aren't capped.`],
   ["Hard caps", "Your account never lets a buy fill more than 5% under the oracle, or a sale more than 20%, whatever it's asked."],
   [
     "Lagging feeds",
-    "Each feed has a max age, checked on-chain: a day for crypto, USDG and Earn's exchange rates, 100 hours for stocks. Past it, increases wait. Reducing and closing still work.",
+    "Each feed has a max age, checked on-chain: a day for crypto, USDG and Earn's exchange rates. Stocks get 26 hours while their market is open and 100 hours while it's closed. Past it, increases wait. Exits don't need a fresh price.",
   ],
   [
     "Weekends",
-    "Stock markets keep lending while stocks are closed. Morpho prices on the last close, and a stock's 100 hours cover a long weekend, so skate9 accepts it too. The risk is a gap at the open.",
+    "Stock markets keep lending while stocks are closed. Morpho prices on the last close, and skate9 accepts it too. The risk is a gap at the open.",
+  ],
+  [
+    "Stuck prices",
+    "A sale is held to the oracle price less its limit. If a price sticks far above the market, selling waits. Repaying from your wallet always works.",
   ],
   ["Liquidation", "Pools can't liquidate you. Morpho prices with the oracle."],
-  ["Ordering", "Robinhood Chain's sequencer is first come, first served, with no public mempool."],
+  ["Ordering", "Robinhood Chain's sequencer is first come, first served, with no public mempool. It can also refuse or filter transactions."],
 ] as const;
 
 function CheckList({ items }: { items: readonly (readonly [string, string])[] }) {
@@ -720,6 +686,7 @@ export function ResidualRisks() {
   const items: [string, string][] = [
     ["Reordering", "The sequencer or your RPC provider could still front-run. The limits hold either way."],
     ["Trusted oracle", "Limits are measured against the oracle, so they're only as good as its price."],
+    ["Trusted chain", "Delays and exits only help while the chain includes your transactions. Its operator can refuse or filter them."],
   ];
   return (
     <ul className="grid gap-3 sm:grid-cols-2">
@@ -739,18 +706,61 @@ export function ResidualRisks() {
   );
 }
 
+/* ---------- Accounts ---------- */
+
+const ACCOUNT_RULES = [
+  ["Fees", "0.1% a trade, 0.01% on Earn, rounded up. A rise waits an hour on testnet and 7 days on mainnet, a market's first fee too."],
+  ["Opens", "Each open names the highest fee it accepts and the highest LTV it may leave. Past either, it reverts."],
+  [
+    "Chunk orders",
+    "Fills must pass the price guard the order was placed under and stop at the line where trims start. A trim or liquidation that takes collateral ends the order.",
+  ],
+  ["Stock hours", "Keeper fills on stock markets pause from Saturday 00:00 to Monday 02:00 UTC. In session, a price older than 26 hours stops them."],
+  [
+    "Trims",
+    "Start at most 3 LTV points before liquidation, repay at most a fifth of the debt per step and pay at most 2%. No skate9 fee, your own included.",
+  ],
+  ["Your wallet", "Your account belongs to it for good. To change wallets, close and reopen."],
+  ["Moving on", "You can take back a newer version's permission at any time. Once skate9 stops naming that version, anyone can take it back."],
+  ["Exits", "Repaying from your wallet needs no price, no sale and no keeper."],
+] as const;
+
+export function AccountRules() {
+  return <CheckList items={ACCOUNT_RULES} />;
+}
+
+/** The direct calls that close a position with no app, filled in with this network's factory. */
+export function ExitCalls({ deployment }: { deployment: SkateDeployment | undefined }) {
+  const factory = deployment?.accounts?.factory;
+  if (!deployment || !factory) return null;
+  const lines = [
+    "# your account",
+    `cast call ${factory} "accountOf(address)(address)" <wallet>`,
+    "# close: pull USDG for the debt, burn every share, send all collateral home",
+    `cast send ${deployment.usdg} "approve(address,uint256)" <account> <amount>`,
+    `cast send <account> "repay(((address,address,address,address,uint256),uint256,uint256,uint256))" "(<market>,<amount>,<max>,<max>)"`,
+  ];
+  return (
+    <m.pre {...rise} className="num overflow-x-auto rounded-[20px] border border-line bg-panel p-5 text-[13px] leading-relaxed text-ink-2">
+      <code>{lines.join("\n")}</code>
+    </m.pre>
+  );
+}
+
 /* ---------- Contracts ---------- */
 
 export function AddressList({ deployment, chainId, explorer }: { deployment: SkateDeployment | undefined; chainId: number; explorer: string | null }) {
   const d = deployment;
   if (!d) return <p className="text-sm text-ink-3">No contracts on this network.</p>;
-  const extra = EXTRA[chainId];
+  const extra = testnetExtras(chainId);
   const rows: [string, string, string | null | undefined][] = [
     ["Morpho Blue", "Lending markets", d.morpho],
     ["AdaptiveCurveIrm", "Interest rates", d.irm],
     ["Oracle factory", "MorphoChainlinkOracleV2Factory", extra?.oracleFactory],
     ["Account factory", "Deploys each wallet's skate9 account", d.accounts?.factory],
     ["Account implementation", "Holds positions and chunk orders, takes skate9's fee", d.accounts?.implementation],
+    ["Previous account factory", "Positions can move from here", d.previousAccounts?.factory],
+    ["Vault router", "Buys and sells vault collateral for accounts", d.vaultRouter],
     ["Bundler3", "Older positions held by the wallet", d.bundler3],
     ["GeneralAdapter1", "Calls Morpho for older positions", d.generalAdapter1],
     ["PoolManager", "Uniswap v4 pools", d.uniswap.poolManager],
@@ -758,7 +768,7 @@ export function AddressList({ deployment, chainId, explorer }: { deployment: Ska
     ["UniversalRouter", "Swaps, version 2.1.1", d.uniswap.universalRouter],
     ["Market maker", "Testnet only: seeds and aligns pools", d.marketMaker],
     ["USDG", "Mock loan token", d.usdg],
-    ["Keeper", "Feeds, rates, pool alignment and chunks", extra?.keeper],
+    ["Keeper", "Feeds, rates, pool alignment, chunks and trims", extra?.keeper],
   ];
   return (
     <m.ul {...rise} className="rounded-[20px] border border-line bg-panel px-5 py-1">
