@@ -216,7 +216,9 @@ export async function planChunks(p: {
   // The order's ceiling: some room above where the plan lands, but clear of trims (or liquidation). The account (v8)
   // refuses an order whose position sits over its ceiling with the first chunk in, or would with every later chunk
   // bought at the worst price its tolerance allows (SkateAccountFactory.checkOrderFits), so the room is measured from
-  // the highest of those and where the plan lands.
+  // the highest of those and where the plan lands. Unknown trims (a failed read) could put that line anywhere up to
+  // the LLTV, so there's no ceiling to size.
+  if (snap.trimsUnknown) throw new Error("Couldn't read this market's trims. Try again.");
   const line = snap.trims ? snap.trims.preLltv : m.params.lltv;
   const ltv = (d: bigint, v: bigint) => (v > 0n ? (d * WAD + v - 1n) / v : line);
   const landing = BigInt(Math.ceil(metrics.ltv * 1e6)) * 10n ** 12n;

@@ -73,8 +73,16 @@ export interface MarketSnapshot {
    * brings back, and of collateral withdrawn (0 without accounts).
    */
   tradeFeeBps: number;
-  /** Gentle trims on this market (Morpho PreLiquidation), or null when there are none. */
+  /**
+   * Gentle trims on this market (Morpho PreLiquidation, the deployment's pinned contract), or null when there are none
+   * or `trimsUnknown`.
+   */
   trims: TrimParams | null;
+  /**
+   * True when the trims couldn't be read, or the factory named a contract other than the pinned one: `trims` is then
+   * null without meaning "none". Planning that depends on the trim line refuses (planChunks).
+   */
+  trimsUnknown?: boolean;
 }
 
 /** A market's gentle trims: they start at `preLltv` and repay preLCF1..preLCF2 of the debt per step for a fee of
@@ -124,17 +132,27 @@ async function readGuard(client: PublicClient, d: SkateDeployment, market: Skate
   };
 }
 
+/**
+ * The market's trims: null when the factory lists none. What accounts authorize is the factory's trimmerFor answer,
+ * and the keeper approves and calls whatever this returns, so only the deployment's pinned contract is trusted: any
+ * other answer (a lying RPC, or a contract the deployment file doesn't pin yet) throws, as does a failed read. There
+ * is no fallback to the factory's raw listing, which only trimmerFor vets.
+ */
 async function readTrims(client: PublicClient, d: SkateDeployment, market: SkateMarket): Promise<TrimParams | null> {
   if (!d.accounts) return null;
-  const factory = d.accounts.factory;
-  // What accounts actually authorize: the listed contract, if it passes the factory's checks (older factories only
-  // list it).
-  const address = await client
-    .readContract({ address: factory, abi: accountFactoryAbi, functionName: "trimmerFor", args: [market.params] })
-    .catch(() => client.readContract({ address: factory, abi: accountFactoryAbi, functionName: "preLiquidationOf", args: [market.id] }));
+  const address = await client.readContract({
+    address: d.accounts.factory,
+    abi: accountFactoryAbi,
+    functionName: "trimmerFor",
+    args: [market.params],
+  });
   if (address === ZERO) return null;
-  const p = await client.readContract({ address, abi: preLiquidationAbi, functionName: "preLiquidationParams" });
-  return { address, preLltv: p.preLltv, preLCF1: p.preLCF1, preLCF2: p.preLCF2, preLIF1: p.preLIF1, preLIF2: p.preLIF2 };
+  const pinned = market.preLiquidation;
+  if (!pinned || address.toLowerCase() !== pinned.toLowerCase()) {
+    throw new Error(`${market.symbol}: trim contract ${address} isn't the one the deployment pins`);
+  }
+  const p = await client.readContract({ address: pinned, abi: preLiquidationAbi, functionName: "preLiquidationParams" });
+  return { address: pinned, preLltv: p.preLltv, preLCF1: p.preLCF1, preLCF2: p.preLCF2, preLIF1: p.preLIF1, preLIF2: p.preLIF2 };
 }
 
 const marketTuple = (r: readonly bigint[]): MarketState => ({
@@ -163,7 +181,10 @@ export async function readMarketSnapshot(
     d.accounts
       ? client.readContract({ address: d.accounts.factory, abi: accountFactoryAbi, functionName: "feeBps", args: [market.id] })
       : Promise.resolve(0),
-    readTrims(client, d, market).catch(() => null),
+    readTrims(client, d, market).then(
+      (t) => ({ trims: t, unknown: false }),
+      () => ({ trims: null, unknown: true }),
+    ),
     readOpenCheck(client, d, market),
     readGuard(client, d, market).catch(() => null),
   ]);
@@ -197,7 +218,8 @@ export async function readMarketSnapshot(
     poolPrice,
     poolDeviationBps: priceDeviationBps(poolPrice, oraclePrice),
     tradeFeeBps: Number(tradeFeeBps),
-    trims,
+    trims: trims.trims,
+    trimsUnknown: trims.unknown,
   };
 }
 
