@@ -280,7 +280,7 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   } catch (err) {
     console.error('[trims] authorizations unreadable:', shortError(err));
   }
-  const toSync = planned.filter((p, t) => state[t]!.sync && (p.version ?? 0) >= SYNC_FROM_VERSION);
+  const syncable = planned.filter((p, t) => state[t]!.sync && (p.version ?? 0) >= SYNC_FROM_VERSION);
   // The closest to liquidation first, while the USDG past the rate keeper's reserve lasts.
   const ready = planned.filter((_, t) => state[t]!.allowed).sort((a, b) => (b.risk > a.risk ? 1 : b.risk < a.risk ? -1 : 0));
   let available = funds.usdg === null ? 0n : funds.usdg > reserve ? funds.usdg - reserve : 0n;
@@ -329,12 +329,18 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
     }),
   );
 
-  // Accounts that should follow the listing: in the band without the listed contract, or still authorizing one their
-  // factory stopped listing (a delist, or a retune that left none).
+  // Accounts that should follow the listing: in the band without the listed contract (when their own factory lists it,
+  // else a sync changes nothing), or still authorizing one their factory stopped listing (a delist, or a retune that
+  // left none).
   try {
-    const stale = await staleTrimmers(client, d, factories, debtorsOn);
-    const wanted = [...toSync.map((p) => ({ account: p.account, market: p.snap.market })), ...stale];
-    await syncTrims(send, store, wanted, end, (account, symbol) => act(account, symbol, 'synced'));
+    const wanted = syncable.length || debtorsOn.some((l) => l.length) ? await trimListings(client, d, factories) : null;
+    if (wanted) {
+      const inBand = syncable.filter((p) => wanted.lists(p.version!, p.snap.market) === p.snap.trims.address.toLowerCase());
+      const stale = await staleTrimmers(client, d, wanted, debtorsOn);
+      await syncTrims(send, store, [...inBand.map((p) => ({ account: p.account, market: p.snap.market })), ...stale], end, (account, symbol) =>
+        act(account, symbol, 'synced'),
+      );
+    }
   } catch (err) {
     console.error('[trims] trim permissions unreadable:', shortError(err));
   }
@@ -535,27 +541,34 @@ async function approveTrims(
   return ok;
 }
 
-/**
- * Borrowers (from SYNC_FROM_VERSION on) on a market their factory no longer lists a trim contract for that still
- * authorize one: each factory's trimmerFor is read per market, and an account's own trimmer only where that is zero.
- */
-async function staleTrimmers(
-  client: Pick<PublicClient, 'multicall'>,
-  d: SkateDeployment,
-  factories: readonly TrimFactory[],
-  debtorsOn: readonly { account: Address; version: AccountVersion }[][],
-): Promise<{ account: Address; market: SkateMarket }[]> {
+/** What each factory (from SYNC_FROM_VERSION on) lists for each market: `lists` answers lowercase, or null when unread. */
+async function trimListings(client: Pick<PublicClient, 'multicall'>, d: SkateDeployment, factories: readonly TrimFactory[]) {
   const syncable = factories.filter((f) => f.version >= SYNC_FROM_VERSION);
-  if (!debtorsOn.some((list) => list.some((x) => x.version >= SYNC_FROM_VERSION))) return [];
   const listed = await client.multicall({
     contracts: syncable.flatMap((f) => d.markets.map((m) => ({ address: f.factory, abi: accountFactoryAbi, functionName: 'trimmerFor', args: [m.params] }) as const)),
     allowFailure: true,
   });
-  const listsNone = (version: AccountVersion, k: number) => {
-    const f = syncable.findIndex((x) => x.version === version);
-    const r = f < 0 ? undefined : listed[f * d.markets.length + k];
-    return r?.status === 'success' && r.result === zeroAddress;
+  return {
+    lists(version: AccountVersion, market: SkateMarket): string | null {
+      const f = syncable.findIndex((x) => x.version === version);
+      const k = d.markets.findIndex((m) => m.id === market.id);
+      const r = f < 0 || k < 0 ? undefined : listed[f * d.markets.length + k];
+      return r?.status === 'success' ? r.result.toLowerCase() : null;
+    },
   };
+}
+
+/**
+ * Borrowers (from SYNC_FROM_VERSION on) on a market their factory no longer lists a trim contract for that still
+ * authorize one: an account's own trimmer is read only where its factory's trimmerFor is zero.
+ */
+async function staleTrimmers(
+  client: Pick<PublicClient, 'multicall'>,
+  d: SkateDeployment,
+  listings: Awaited<ReturnType<typeof trimListings>>,
+  debtorsOn: readonly { account: Address; version: AccountVersion }[][],
+): Promise<{ account: Address; market: SkateMarket }[]> {
+  const listsNone = (version: AccountVersion, k: number) => listings.lists(version, d.markets[k]!) === zeroAddress;
   const check = debtorsOn.flatMap((list, k) => list.filter((x) => x.version >= SYNC_FROM_VERSION && listsNone(x.version, k)).map((x) => ({ ...x, k })));
   if (check.length === 0) return [];
   const trimmers = await client.multicall({

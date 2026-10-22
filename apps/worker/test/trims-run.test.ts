@@ -355,3 +355,15 @@ describe("a vault short of idle USDG (A:H625, 10-19:DOS-3)", () => {
     expect(sends(s).filter((t) => t.fn === 'redeem')).toEqual([]);
   });
 });
+
+describe('syncs that would change something (B:L-4)', () => {
+  it("doesn't ask an older account to sync when its own factory lists another trim contract", async () => {
+    const s = fakeState(testDeployment());
+    const A71 = acct(0xa71);
+    addAccount(s, A71, 'previous');
+    setPosition(s, 'NVDA', A71, 100n * 10n ** 18n, 7_550n);
+    s.factories.get(lc(s.d.previousAccounts!.factory))!.trimmerFor = { NVDA: acct(0x01d) };
+    await run(s);
+    expect(sends(s)).toEqual([]);
+  });
+});
