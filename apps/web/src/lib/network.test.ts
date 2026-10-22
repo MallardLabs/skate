@@ -18,6 +18,9 @@ function stubStorage(broken = false) {
 /** The URLs a transport tries, in order. */
 const urlsOf = (t: { value?: { transports?: Array<{ value?: { url?: string } }> } }) => t.value?.transports?.map((x) => x.value?.url);
 
+/** A fresh import of wagmi.ts reloads RainbowKit and the connectors: several seconds, more beside the build test. */
+const IMPORT_TIMEOUT = 60_000;
+
 beforeEach(() => vi.resetModules());
 afterEach(() => vi.unstubAllGlobals());
 
@@ -68,11 +71,11 @@ describe("custom RPC per chain (B:L-44)", () => {
     const { wagmiConfig } = await import("./wagmi");
     const client = wagmiConfig.getClient({ chainId: robinhoodTestnet.id });
     expect(urlsOf({ value: client.transport as never })).toEqual(["https://my-node.example", "https://rpc.testnet.chain.robinhood.com"]);
-  });
+  }, IMPORT_TIMEOUT);
 
   it("feeds the mainnet view's client", async () => {
     stubStorage().set(`skate9:rpc:${robinhoodMainnet.id}`, "https://my-mainnet.example");
     const { mainnetClient } = await import("./mainnet");
     expect(urlsOf({ value: mainnetClient.transport as never })).toEqual(["https://my-mainnet.example", "https://rpc.mainnet.chain.robinhood.com"]);
-  });
+  }, IMPORT_TIMEOUT);
 });
