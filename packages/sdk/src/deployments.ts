@@ -49,7 +49,7 @@ export interface RawMarket {
   poolHooks: string;
   /** True when the collateral is an ERC-4626 vault on the loan token (spUSDG): it has no feed and no pool. */
   vault?: boolean;
-  /** The market's Morpho PreLiquidation (trim) contract the deployment vetted; null without one. */
+  /** The market's Morpho PreLiquidation (trim) contract the deployment vetted; null (or zero) without one. */
   preLiquidation?: string | null;
 }
 
@@ -211,7 +211,8 @@ export function toMarket(r: Pick<RawDeployment, "usdg" | "usdgFeed" | "adaptiveC
     loan: { address: a(r.usdg), symbol: "USDG", decimals: 6, feed: a(r.usdgFeed) },
     pool: poolKeyFor(a(m.collateralToken), a(r.usdg), m.poolFee, m.poolTickSpacing, a(m.poolHooks)),
     vault: !!m.vault,
-    preLiquidation: m.preLiquidation ? a(m.preLiquidation) : null,
+    // The deploy scripts write the zero address for a market without trims.
+    preLiquidation: m.preLiquidation && BigInt(m.preLiquidation) !== 0n ? a(m.preLiquidation) : null,
   };
 }
 

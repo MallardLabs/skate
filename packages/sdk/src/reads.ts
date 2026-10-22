@@ -152,8 +152,9 @@ async function readGuard(client: PublicClient, d: SkateDeployment, market: Skate
 /**
  * The market's trims: null when the factory lists none. What accounts authorize is the factory's trimmerFor answer,
  * and the keeper approves and calls whatever this returns, so only the deployment's pinned contract is trusted: any
- * other answer (a lying RPC, or a contract the deployment file doesn't pin yet) throws, as does a failed read. There
- * is no fallback to the factory's raw listing, which only trimmerFor vets.
+ * other answer (a lying RPC, or a contract the deployment file doesn't pin yet) throws, as does a failed read. So does
+ * a zero answer on a market that pins one: an RPC could hide the trims that way. There is no fallback to the factory's
+ * raw listing, which only trimmerFor vets.
  */
 async function readTrims(client: PublicClient, d: SkateDeployment, market: SkateMarket): Promise<TrimParams | null> {
   if (!d.accounts) return null;
@@ -163,8 +164,11 @@ async function readTrims(client: PublicClient, d: SkateDeployment, market: Skate
     functionName: "trimmerFor",
     args: [market.params],
   });
-  if (address === ZERO) return null;
   const pinned = market.preLiquidation;
+  if (address === ZERO) {
+    if (pinned) throw new Error(`${market.symbol}: the factory names no trim contract, but the deployment pins ${pinned}`);
+    return null;
+  }
   if (!pinned || address.toLowerCase() !== pinned.toLowerCase()) {
     throw new Error(`${market.symbol}: trim contract ${address} isn't the one the deployment pins`);
   }

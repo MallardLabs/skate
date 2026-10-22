@@ -6,7 +6,8 @@
 import { getAddress } from "viem";
 import { describe, expect, it } from "vitest";
 import { planChunks } from "../src/chunks";
-import { getDeployment, getMarket, type SkateDeployment, type SkateMarket } from "../src/deployments";
+import { toRawDeployment } from "../scripts/deployments-lib.mjs";
+import { getDeployment, getMarket, toMarket, type RawMarket, type SkateDeployment, type SkateMarket } from "../src/deployments";
 import { usdToOraclePrice } from "../src/position";
 import { readMarketSnapshot, type MarketSnapshot } from "../src/reads";
 import type { Quoter } from "../src/swap";
@@ -38,9 +39,44 @@ describe("reading trims", () => {
     expect(snap.trimsUnknown).toBe(false);
   });
 
-  it("says none when the factory lists none", async () => {
+  it("says none when the factory lists none on a market with no pin", async () => {
+    const unpinned: SkateMarket = { ...nvda, preLiquidation: null };
     const { client } = stubClient();
+    const snap = await readMarketSnapshot(client, { ...d, markets: [unpinned] } as SkateDeployment, unpinned);
+    expect(snap.trims).toBeNull();
+    expect(snap.trimsUnknown).toBe(false);
+  });
+
+  it("calls a zero answer unknown on a market that pins trims", async () => {
+    // An RPC that answers zero would otherwise hide the trims, and chunk ceilings would rise into the trim band.
+    const { client, calls } = stubClient();
     const snap = await readMarketSnapshot(client, d, nvda);
+    expect(snap.trims).toBeNull();
+    expect(snap.trimsUnknown).toBe(true);
+    expect(calls.some((c) => c.functionName === "preLiquidationParams")).toBe(false);
+  });
+
+  it("reads a zero pin as no pin", async () => {
+    // The deploy scripts write the factory's answer, the zero address for a market without trims.
+    const raw = { preLiquidation: "0x0000000000000000000000000000000000000000" } as RawMarket;
+    const file = { markets: { NVDA: { ...raw, symbol: "NVDA", lltv: "1", poolFee: 500 } } };
+    expect(toRawDeployment("46630.json", file).markets[0]!.preLiquidation).toBeNull();
+    const zeroPin = toMarket({ usdg: nvda.loan.address, usdgFeed: nvda.loan.feed, adaptiveCurveIrm: nvda.params.irm }, {
+      ...raw,
+      symbol: "NVDA",
+      id: nvda.id,
+      collateralToken: nvda.collateral.address,
+      collateralDecimals: 18,
+      feed: nvda.collateral.feed,
+      oracle: nvda.params.oracle,
+      lltv: String(nvda.params.lltv),
+      poolFee: 500,
+      poolTickSpacing: 10,
+      poolHooks: nvda.pool.hooks,
+    });
+    expect(zeroPin.preLiquidation).toBeNull();
+    const { client } = stubClient();
+    const snap = await readMarketSnapshot(client, { ...d, markets: [zeroPin] } as SkateDeployment, zeroPin);
     expect(snap.trims).toBeNull();
     expect(snap.trimsUnknown).toBe(false);
   });

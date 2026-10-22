@@ -74,7 +74,8 @@ export function toRawDeployment(file, d) {
       poolTickSpacing: Number(m.poolTickSpacing),
       poolHooks: m.poolHooks,
       vault: m.vault === true,
-      preLiquidation: m.preLiquidation ?? null,
+      // The deploy scripts write the zero address for a market without trims: no pin.
+      preLiquidation: m.preLiquidation && BigInt(m.preLiquidation) !== 0n ? m.preLiquidation : null,
     }))
     .sort((a, b) => rank(a.symbol) - rank(b.symbol) || a.symbol.localeCompare(b.symbol));
   return {
