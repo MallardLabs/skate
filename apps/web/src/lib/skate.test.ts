@@ -18,7 +18,7 @@ import {
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { getAddress, type Address } from "viem";
 import { describe, expect, it } from "vitest";
-import { belongsTo, keepForSameWallet, openViews, toViews, watchViews, type MarketViews } from "./skate";
+import { belongsTo, exitFeeBps, freshFeeBps, keepForSameWallet, openViews, toViews, watchViews, type MarketViews } from "./skate";
 
 const d = deployments[46630]!;
 const owner = getAddress("0x48b8dEC6329b6514a56BF98aC2188602D4709cF7");
@@ -147,7 +147,7 @@ describe("what each holder can do here (B:L-18, A:H672, A:H675)", () => {
         return 30;
       },
     } as never;
-    const fresh = { tradeFeeBps: 12 };
+    const fresh = { tradeFeeBps: 12, timestamp: 0n };
     expect(await Promise.all([m!.current, ...m!.others].map((v) => freshFeeBps(client, v, fresh)))).toEqual([12, 30, 0, 0]);
     expect(asked).toEqual([`feeBps@${d.previousAccounts!.factory}`]);
   });
@@ -262,5 +262,53 @@ describe("reading the permissions left on", () => {
       },
     } as never;
     expect(await readPermissions(client, d, owner)).toEqual({ walletTo: [current], adapter: true, successors: [{ from: previous, to: current }] });
+  });
+});
+
+describe("an exit pays a scheduled fee rise that lands before it does (B:L-14)", () => {
+  const T = 1_790_000_000n;
+  const v8Factory = getAddress("0x4C6ae21e12f2962DC74b03469b57F8f1D591C9cE");
+  const rise = (inS: number) => ({ nextFeeBps: 20, nextFeeFrom: Number(T) + inS });
+
+  it("plans with the higher fee when it takes effect before the plan's deadline", () => {
+    expect(exitFeeBps(10, rise(60), T)).toBe(20);
+    expect(exitFeeBps(10, rise(3_600), T)).toBe(10);
+    expect(exitFeeBps(10, { nextFeeBps: 5, nextFeeFrom: Number(T) + 60 }, T)).toBe(10);
+    expect(exitFeeBps(10, { nextFeeBps: 0, nextFeeFrom: 0 }, T)).toBe(10);
+    expect(exitFeeBps(10, null, T)).toBe(10);
+  });
+
+  /** A holder's factory: today's fee 10 bps, and 20 bps from `from`. */
+  const factory = (from: number) => {
+    const reads: string[] = [];
+    const client = {
+      readContract: async ({ functionName }: { functionName: string }) => {
+        reads.push(functionName);
+        if (functionName === "feeBps") return 10;
+        if (functionName === "marketConfig") return [true, 10, 20, from, true] as const;
+        throw new Error(functionName);
+      },
+    };
+    return { reads, client: client as never };
+  };
+  const fresh = { tradeFeeBps: 10, timestamp: T };
+
+  it("reads the schedule on the holder's own factory for a close sent 60 s before the rise", async () => {
+    // A v8 account once v9 is current: its own factory's fee and schedule.
+    const view = { ref: { role: "previous" as const, address: owner, version: 8 as const, factory: v8Factory }, key: "NVDA:previous", market: nvda };
+    const { client, reads } = factory(Number(T) + 60);
+    expect(await freshFeeBps(client, view, fresh, { exit: true })).toBe(20);
+    expect(reads).toContain("marketConfig");
+    // Adds keep today's fee (they sign it as their cap).
+    expect(await freshFeeBps(client, view, fresh)).toBe(10);
+  });
+
+  it("does the same for the current account, and skips factories with no delay (before v8)", async () => {
+    const cur = { ref: { ...ref("current"), version: 8 as const, factory: v8Factory }, key: "NVDA", market: nvda };
+    expect(await freshFeeBps(factory(Number(T) + 60).client, cur, fresh, { exit: true })).toBe(20);
+    const old = { ref: ref("previous"), key: "NVDA:previous", market: nvda };
+    const { client, reads } = factory(Number(T) + 60);
+    expect(await freshFeeBps(client, old, fresh, { exit: true })).toBe(10);
+    expect(reads).not.toContain("marketConfig");
   });
 });

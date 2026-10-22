@@ -1,11 +1,11 @@
 import type { MarketSnapshot } from "@skate/sdk";
 import { CalendarClock, Moon } from "lucide-react";
 import { useMarketOpensIn } from "../lib/hours";
-import { marketMeta, useFeeSchedule, type FeeSchedule } from "../lib/skate";
+import { marketMeta, useFeeSchedule, useHolderFeeSchedule, type FeeSchedule, type PositionView } from "../lib/skate";
 import { Notice } from "./ui";
 
 /** A scheduled increase of skate9's fee on a market, not yet in force at the snapshot's block. */
-export function feeRise(s: FeeSchedule | undefined, snap: Pick<MarketSnapshot, "tradeFeeBps" | "timestamp">): { bps: number; from: number } | null {
+export function feeRise(s: FeeSchedule | null | undefined, snap: Pick<MarketSnapshot, "tradeFeeBps" | "timestamp">): { bps: number; from: number } | null {
   if (!s || s.nextFeeFrom <= Number(snap.timestamp) || s.nextFeeBps <= snap.tradeFeeBps) return null;
   return { bps: s.nextFeeBps, from: s.nextFeeFrom };
 }
@@ -21,6 +21,14 @@ export const feeRiseText = (r: { bps: number; from: number }, timeZone?: string)
 export function FeeRiseNotice({ snap, className }: { snap: MarketSnapshot; className?: string }) {
   const schedule = useFeeSchedule();
   const rise = feeRise(schedule.data?.[snap.market.symbol], snap);
+  if (!rise) return null;
+  return <Notice icon={CalendarClock} lead={feeRiseText(rise)} className={className} />;
+}
+
+/** The same for a position in an older account: its own factory's schedule, which its reduces and closes pay. */
+export function HolderFeeRiseNotice({ view, className }: { view: PositionView; className?: string }) {
+  const schedule = useHolderFeeSchedule(view);
+  const rise = feeRise(schedule.data, { tradeFeeBps: view.tradeFeeBps ?? 0, timestamp: view.snap.timestamp });
   if (!rise) return null;
   return <Notice icon={CalendarClock} lead={feeRiseText(rise)} className={className} />;
 }

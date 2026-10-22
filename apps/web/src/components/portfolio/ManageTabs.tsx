@@ -21,7 +21,17 @@ import { cn } from "../../lib/cn";
 import { friendlyError } from "../../lib/errors";
 import { cleanDecimal, fmtLev, fmtToken, fmtUsd } from "../../lib/format";
 import { authorizeNonceFor, openTx, planShownIncrease, reduceTx, repayTx, spenderFor, supplyTx, type ShownAdd } from "../../lib/positionTx";
-import { canAdd, feeOptions, hasPosition, increaseOptions, isYieldMarket, priceDigits, type PositionView } from "../../lib/skate";
+import {
+  canAdd,
+  exitFeeBps,
+  feeOptions,
+  hasPosition,
+  increaseOptions,
+  isYieldMarket,
+  priceDigits,
+  useHolderFeeSchedule,
+  type PositionView,
+} from "../../lib/skate";
 import { useTxRunner } from "../../lib/tx";
 import { useDebounced } from "../../lib/useDebounced";
 import { LeverageReadout, LeverageRuler } from "../LeverageRuler";
@@ -105,6 +115,9 @@ export function LeverageTab({ view, metrics, trims, onBusy, onShare }: TabProps)
   const ctx = useActionContext(view);
   const fees = feeOptions(view);
   const { tradeFeeBps } = fees;
+  // A reduce carries no fee cap: it's sized for a rise that lands before its deadline (B:L-14).
+  const schedule = useHolderFeeSchedule(view);
+  const exitFees = feeOptions(view, exitFeeBps(tradeFeeBps, schedule.data, snap.timestamp));
   // Only the current account takes more leverage: another holder's position moves there first.
   const grows = canAdd(view);
   const limits = leverageLimits(market.params.lltv);
@@ -124,7 +137,17 @@ export function LeverageTab({ view, metrics, trims, onBusy, onShare }: TabProps)
   const [wide, setWide] = useState(false);
 
   const plan = useQuery({
-    queryKey: ["plan-adjust", ctx.chainId, market.symbol, settled, wide, snap.timestamp.toString(), position.borrowShares.toString(), position.collateral.toString()],
+    queryKey: [
+      "plan-adjust",
+      ctx.chainId,
+      market.symbol,
+      settled,
+      wide,
+      exitFees.tradeFeeBps,
+      snap.timestamp.toString(),
+      position.borrowShares.toString(),
+      position.collateral.toString(),
+    ],
     enabled: direction !== "none" && !!ctx.quoter && (direction === "down" || grows),
     placeholderData: keepPreviousData,
     retry: false,
@@ -132,7 +155,7 @@ export function LeverageTab({ view, metrics, trims, onBusy, onShare }: TabProps)
       const tag = tagOf(String(settled), position);
       if (direction === "up")
         return { tag, ...(await planIncrease({ snap, position, targetLeverage: settled, ...increaseOptions(snap), ...fees, quoter: ctx.quoter! })) };
-      return { tag, ...(await planDecrease({ snap, position, targetLeverage: settled, ...fees, ...wideExit(wide), quoter: ctx.quoter! })) };
+      return { tag, ...(await planDecrease({ snap, position, targetLeverage: settled, ...exitFees, ...wideExit(wide), quoter: ctx.quoter! })) };
     },
   });
   const p = live !== "none" ? plan.data : undefined;
@@ -180,7 +203,7 @@ export function LeverageTab({ view, metrics, trims, onBusy, onShare }: TabProps)
         errorContext: { symbol: market.symbol, exit: !up },
         // Re-plan on fresh chain state at send time, not on the preview's.
         build: async (authorization) => {
-          const f = await freshState(ctx);
+          const f = await freshState(ctx, { exit: !up });
           if (up) {
             const fp = await planShownIncrease(shown!, {
               ...f,
@@ -246,7 +269,7 @@ export function LeverageTab({ view, metrics, trims, onBusy, onShare }: TabProps)
           before={{ metrics, debt: position.debt }}
           after={p ? { metrics: p.preview.metrics, debt: p.preview.debt } : null}
           swapCost={p ? p.preview.swapCost : null}
-          skateFee={tradeFeeBps > 0 ? (p ? (p.preview.skateFee ?? 0n) : null) : undefined}
+          skateFee={(live === "down" ? exitFees : fees).tradeFeeBps > 0 ? (p ? (p.preview.skateFee ?? 0n) : null) : undefined}
           trims={trims}
           dim={!!p && !ready}
           onShare={onShare}
@@ -528,8 +551,10 @@ type CloseWith = "swap" | "wallet";
 export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: TabProps & { onClosed: (hash: Hash, chainId: number) => void }) {
   const { market, snap, position } = view;
   const ctx = useActionContext(view);
-  const fees = feeOptions(view);
-  const { tradeFeeBps } = fees;
+  // A close carries no fee cap: it's sized for a rise that lands before its deadline (B:L-14).
+  const schedule = useHolderFeeSchedule(view);
+  const tradeFeeBps = exitFeeBps(view.tradeFeeBps ?? 0, schedule.data, snap.timestamp);
+  const fees = feeOptions(view, tradeFeeBps);
   const sym = market.symbol;
   // Swap sells collateral to repay; My USDG repays from the wallet and never touches the pool.
   const [method, setMethod] = useState<CloseWith>("swap");
@@ -543,7 +568,7 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
 
   const choice = `${receive}:${wide}`;
   const plan = useQuery({
-    queryKey: ["plan-close", ctx.chainId, sym, choice, snap.timestamp.toString(), position.borrowShares.toString(), position.collateral.toString()],
+    queryKey: ["plan-close", ctx.chainId, sym, choice, tradeFeeBps, snap.timestamp.toString(), position.borrowShares.toString(), position.collateral.toString()],
     enabled: method === "swap" && !!ctx.quoter,
     placeholderData: keepPreviousData,
     retry: false,
@@ -559,15 +584,18 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
   // No swap, so no quote: the repay plan is exact from the snapshot. (Null for the moment a landed close leaves the
   // position empty before its row goes.)
   const repay = useMemo(
-    () => (hasPosition(position) ? planRepayClose({ snap, position, ...feeOptions(view) }) : null),
-    [snap, position, view],
+    () => (hasPosition(position) ? planRepayClose({ snap, position, ...feeOptions(view, tradeFeeBps) }) : null),
+    [snap, position, view, tradeFeeBps],
   );
   const pull = repay?.args.pull ?? 0n;
   const usdgBalance = ctx.wallet?.loanBalance;
   const short = usdgBalance !== undefined && usdgBalance < pull;
   // Past the widest limit nothing sells through the account: take collateral out with no sale, sell it anywhere, and
   // repay what the wallet holds, again (B:M-2).
-  const withdrawal = useMemo(() => (refused && wide ? exitWithdraw(snap, position, feeOptions(view)) : null), [refused, wide, snap, position, view]);
+  const withdrawal = useMemo(
+    () => (refused && wide ? exitWithdraw(snap, position, feeOptions(view, tradeFeeBps)) : null),
+    [refused, wide, snap, position, view, tradeFeeBps],
+  );
   const part = short && usdgBalance ? partialRepay(snap, position, usdgBalance) : null;
 
   const receiveText = (() => {
@@ -600,7 +628,7 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
       submitLabel: `Withdraw ${sym}`,
       errorContext: { symbol: sym, exit: true },
       build: async (authorization) => {
-        const f = await freshState(ctx);
+        const f = await freshState(ctx, { exit: true });
         const fp = exitWithdraw(f.snap, f.position, f);
         if (!fp) throw new Error("Nothing to withdraw now.");
         return repayTx(d, market, ctx.holder, fp.args, authorization);
@@ -664,7 +692,7 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
         submitLabel: `Close ${sym} position`,
         errorContext: { symbol: sym, exit: true },
         build: async (authorization) => {
-          const f = await freshState(ctx);
+          const f = await freshState(ctx, { exit: true });
           if (method === "wallet") {
             const fp = planRepayClose(f);
             return repayTx(d, market, ctx.holder, { ...fp.args, pull: fp.args.pull > approved ? approved : fp.args.pull }, authorization);

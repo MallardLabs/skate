@@ -5,7 +5,7 @@ import { useCallback, useState } from "react";
 import type { Hash } from "viem";
 import { cn } from "../../lib/cn";
 import { canAdd, exitsHere, placeOf, trimsOn, useTrimState, type PositionView } from "../../lib/skate";
-import { FeeRiseNotice, FrozenPriceNotice } from "../MarketNotices";
+import { FeeRiseNotice, FrozenPriceNotice, HolderFeeRiseNotice } from "../MarketNotices";
 import { Notice, Segmented } from "../ui";
 import { SLOT } from "./actions";
 import { AddTab, CloseTab, LeverageTab } from "./ManageTabs";
@@ -61,7 +61,14 @@ export function ManagePanel({
   return (
     <div>
       <FrozenPriceNotice snap={view.snap} mode="manage" className="mb-5" />
-      {grows ? <FeeRiseNotice snap={view.snap} className="mb-5" /> : <MoveFirst view={view} />}
+      {grows ? (
+        <FeeRiseNotice snap={view.snap} className="mb-5" />
+      ) : (
+        <>
+          <MoveFirst view={view} />
+          <HolderFeeRiseNotice view={view} className="mb-5" />
+        </>
+      )}
       <div className="grid grid-cols-1 gap-y-[18px] md:grid-cols-[300px_minmax(0,1fr)] md:grid-rows-[auto_1fr_auto] md:gap-x-8">
         {/* Locked while a transaction runs, so its progress can't be unmounted. */}
         <div className={cn(SLOT.tabs, busy && "opacity-50")} inert={busy}>

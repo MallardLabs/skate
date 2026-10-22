@@ -1,6 +1,7 @@
 import {
   accountAbi,
   accountFactoryAbi,
+  DEFAULT_DEADLINE_SECONDS,
   deployments,
   FEED_STALE_AFTER_S,
   holdersOf,
@@ -25,7 +26,7 @@ import {
 } from "@skate/sdk";
 import { useQuery, useQueryClient, type Query } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
-import type { Address, PublicClient } from "viem";
+import type { Address, Hex, PublicClient } from "viem";
 import { useAccount, usePublicClient } from "wagmi";
 import { ENABLE_LAB, FUNDING_API_URL, FUNDING_FIXTURE } from "./env";
 import { chainLag, fillPause, lastUsEquityClose, readSequencer } from "./hours";
@@ -182,6 +183,40 @@ export function useSnapshots() {
 export interface FeeSchedule {
   nextFeeBps: number;
   nextFeeFrom: number;
+}
+
+/** A market's scheduled fee on `factory` (marketConfig), or null when it can't be read. */
+export async function readFeeSchedule(client: Pick<PublicClient, "readContract">, factory: Address, id: Hex): Promise<FeeSchedule | null> {
+  try {
+    const [, , nextFeeBps, nextFeeFrom] = await client.readContract({ address: factory, abi: accountFactoryAbi, functionName: "marketConfig", args: [id] });
+    return { nextFeeBps, nextFeeFrom };
+  } catch {
+    return null;
+  }
+}
+
+/** The factory whose fee schedule a holder's trades follow: from v8 on a rise waits FEE_DELAY; before, it applied at once. */
+const scheduleFactory = (ref: HolderRef): Address | null => (ref.factory && ref.version !== null && ref.version >= 8 ? ref.factory : null);
+
+/**
+ * The fee an exit planned at `now` is sized for. Exits carry no fee cap, so a scheduled rise that takes effect before
+ * the plan's deadline may be the one it pays: plan with the higher fee. Planning high is safe (a lower fee leaves the
+ * user a little more); planning low could leave a close short.
+ */
+export const exitFeeBps = (fee: number, s: FeeSchedule | null | undefined, now: bigint, windowS = DEFAULT_DEADLINE_SECONDS): number =>
+  s && s.nextFeeFrom > 0 && s.nextFeeFrom <= Number(now) + windowS && s.nextFeeBps > fee ? s.nextFeeBps : fee;
+
+/** `view`'s holder's scheduled fee on its own factory (null for the wallet and factories before v8). */
+export function useHolderFeeSchedule(view: Pick<PositionView, "ref" | "market">) {
+  const { chainId } = useNetwork();
+  const client = useSkateClient(chainId);
+  const factory = scheduleFactory(view.ref);
+  return useQuery({
+    queryKey: [...skateKeys.all(chainId), "feeSchedule", factory, view.market.id],
+    enabled: !!client && !!factory,
+    staleTime: 5 * 60_000,
+    queryFn: () => readFeeSchedule(client!, factory!, view.market.id),
+  });
 }
 
 /** The current factory's scheduled fee for every market, by symbol (marketConfig). Empty without accounts. */
@@ -365,9 +400,20 @@ export const tradeFeeBpsFor = (snap: Pick<MarketSnapshot, "tradeFeeBps">, holder
 /**
  * The fee `view`'s holder pays now, read fresh before a build: the current account's from the fresh snapshot, an
  * older account's from its own factory (0 for accounts before v7, which charged a share of interest instead), and 0
- * for the wallet.
+ * for the wallet. For an `exit`, a rise its factory has scheduled before the plan's deadline counts (exitFeeBps).
  */
 export async function freshFeeBps(
+  client: Pick<PublicClient, "readContract">,
+  view: Pick<PositionView, "ref" | "key" | "market">,
+  fresh: Pick<MarketSnapshot, "tradeFeeBps" | "timestamp">,
+  o: { exit?: boolean } = {},
+): Promise<number> {
+  const factory = o.exit ? scheduleFactory(view.ref) : null;
+  const [fee, schedule] = await Promise.all([feeNow(client, view, fresh), factory ? readFeeSchedule(client, factory, view.market.id) : null]);
+  return exitFeeBps(fee, schedule, fresh.timestamp);
+}
+
+async function feeNow(
   client: Pick<PublicClient, "readContract">,
   view: Pick<PositionView, "ref" | "key" | "market">,
   fresh: Pick<MarketSnapshot, "tradeFeeBps">,
