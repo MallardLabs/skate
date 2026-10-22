@@ -4,13 +4,10 @@ import { encodeOpen, marketLeg, openVersion, routeTolerance, type AccountContext
 import type { OpenArgs } from "./bundles";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { BPS, collateralValue, leverageToBps, mulDivDown, ORACLE_PRICE_SCALE, WAD } from "./math";
-import { assertFreshPrice, grossOfTradeFee, tradeFee } from "./plan";
+import { assertFreshPrice, grossOfTradeFee, protectionInputs, tradeFee } from "./plan";
 import { positionMetrics, type PositionMetrics } from "./position";
 import type { MarketSnapshot, UserPosition } from "./reads";
 import {
-  DEFAULT_DEADLINE_SECONDS,
-  DEFAULT_MAX_ORACLE_DEVIATION_BPS,
-  DEFAULT_SLIPPAGE_BPS,
   oracleAmountOut,
   oracleFloorX36,
   oracleMinOut,
@@ -128,13 +125,15 @@ export async function planChunks(p: {
   tradeFeeBps?: number;
 }): Promise<ChunkPlan | null> {
   const { snap, position, quoter } = p;
+  // The same checks as every planner's protection settings.
+  const inputs = protectionInputs(p);
   assertFreshPrice(snap, p);
   const m = snap.market;
   if (m.vault) return null;
   const addC = p.addCollateral ?? 0n;
   const addU = p.addLoan ?? 0n;
-  const slip = BigInt(p.slippageBps ?? DEFAULT_SLIPPAGE_BPS);
-  const maxDev = p.maxOracleDeviationBps ?? DEFAULT_MAX_ORACLE_DEVIATION_BPS;
+  const slip = BigInt(inputs.slippageBps);
+  const maxDev = inputs.maxDeviationBps;
   const fee = BigInt(snap.swapFeeBps);
   const L = leverageToBps(p.targetLeverage);
   if (L <= BPS) return null;
@@ -148,7 +147,7 @@ export async function planChunks(p: {
   if (num <= 0n) return null;
   const totalIn = (num * (BPS - fee) * BPS) / ((BPS - fee) * BPS + L * fee);
   // Each chunk pays skate9's fee on what it puts in, so the order borrows it on top: the chunks still swap totalIn.
-  const feeBps = BigInt(p.tradeFeeBps ?? 0);
+  const feeBps = BigInt(inputs.tradeFeeBps);
   const totalGross = grossOfTradeFee(totalIn, feeBps);
   if (totalGross <= addU) return null;
   const totalBorrow = totalGross - addU;
@@ -157,7 +156,7 @@ export async function planChunks(p: {
   // Same on-chain limit as planIncrease's lossLimitBps: maxDev + slippage, capped so the whole order (totalIn) can't
   // lose more than maxEquityLossBps of equity. Under a cap the slippage folds into the floor, as in planIncrease.
   const swapLoss = maxDev + Number(slip);
-  const limit = p.maxEquityLossBps === undefined ? swapLoss : Math.min(swapLoss, Number((BigInt(p.maxEquityLossBps) * eq) / totalIn));
+  const limit = inputs.equityCap === undefined ? swapLoss : Math.min(swapLoss, Number((BigInt(inputs.equityCap) * eq) / totalIn));
   const budget = Math.min(maxDev, limit);
   const slipRoom = Math.min(Number(slip), limit - budget);
   const singleOut = await quoter.quote(m.pool, m.loan.address, totalIn);
@@ -195,15 +194,17 @@ export async function planChunks(p: {
   const singleRefused = singleDeviationBps > budget;
 
   // First chunk: the collateral deposit, 1/n of the USDG deposit and 1/n of the borrow, less skate9's fee on them.
+  // The borrow's share rounds up, so the first chunk is at least totalGross / n rounded down (never under the
+  // market's minimum, which n was capped by) and the later ones still average at least that.
   const firstLoan = addU / n;
-  const firstBorrow = totalBorrow / n;
+  const firstBorrow = totalBorrow - (totalBorrow * (n - 1n)) / n;
   const firstIn = firstLoan + firstBorrow - tradeFee(firstLoan + firstBorrow, feeBps);
   const firstOut = firstIn === perIn ? perOut : await quoter.quote(m.pool, m.loan.address, firstIn);
   const firstMaxLossBps = limit;
   const planned = (firstOut * (BPS - slip)) / BPS;
   const oracleMin = oracleMinOut(firstIn, snap.oraclePrice, "buyCollateral", firstMaxLossBps);
   if (firstOut < oracleMin) throw new PriceDeviationError(shortfallBps(fair(firstIn), firstOut, "received"), limit);
-  const deadline = snap.timestamp + BigInt(p.deadlineSeconds ?? DEFAULT_DEADLINE_SECONDS);
+  const deadline = snap.timestamp + BigInt(inputs.deadlineSeconds);
 
   const collateral = baseCollateral + chunkedOut;
   const debt = position.debt + totalBorrow;

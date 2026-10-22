@@ -145,12 +145,22 @@ export function assertFreshPrice(
   throw new StalePriceError(snap.market.symbol, age, maxAge, action, check === "paused" ? "paused" : "stale");
 }
 
-function protection(snap: MarketSnapshot, o: ProtectionOptions, action: "increase" | "reduce") {
+/**
+ * The protection settings, defaulted and checked (whole bps in range, a whole positive deadline, skate9's fee at most
+ * 1%): throws "Invalid <name>: <value>" otherwise. Every planner runs it before planning.
+ */
+export function protectionInputs(o: ProtectionOptions) {
   const slippageBps = bpsOption("slippageBps", o.slippageBps ?? DEFAULT_SLIPPAGE_BPS);
   const maxDeviationBps = bpsOption("maxOracleDeviationBps", o.maxOracleDeviationBps ?? DEFAULT_MAX_ORACLE_DEVIATION_BPS);
   const equityCap = o.maxEquityLossBps === undefined ? undefined : bpsOption("maxEquityLossBps", o.maxEquityLossBps, 2 ** 31);
   const deadlineSeconds = o.deadlineSeconds ?? DEFAULT_DEADLINE_SECONDS;
   if (!Number.isInteger(deadlineSeconds) || deadlineSeconds <= 0) throw new Error(`Invalid deadlineSeconds: ${deadlineSeconds}`);
+  const tradeFeeBps = bpsOption("tradeFeeBps", o.tradeFeeBps ?? 0, 101);
+  return { slippageBps, maxDeviationBps, equityCap, deadlineSeconds, tradeFeeBps };
+}
+
+function protection(snap: MarketSnapshot, o: ProtectionOptions, action: "increase" | "reduce") {
+  const { slippageBps, maxDeviationBps, equityCap, deadlineSeconds, tradeFeeBps } = protectionInputs(o);
   if (snap.oraclePrice <= 0n) throw new Error("No oracle price");
 
   if (o.refuseWhenStale ?? action === "increase") assertFreshPrice(snap, o, action);
@@ -158,7 +168,7 @@ function protection(snap: MarketSnapshot, o: ProtectionOptions, action: "increas
   const swapLossBps = maxDeviationBps + slippageBps;
   return {
     slip: BigInt(slippageBps),
-    tradeFee: BigInt(bpsOption("tradeFeeBps", o.tradeFeeBps ?? 0, 101)),
+    tradeFee: BigInt(tradeFeeBps),
     maxDeviationBps,
     deadline: snap.timestamp + BigInt(deadlineSeconds),
     /** On-chain limit vs the oracle for a swap worth `swapValue` USDG on `equity`, in bps of the swap. */
