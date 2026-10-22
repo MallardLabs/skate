@@ -645,12 +645,17 @@ export function planRepay(p: { snap: MarketSnapshot; position: UserPosition; rep
   };
 }
 
+/** How far (WAD) under the point trims start a planned LTV stays, so a small price move doesn't trim it. */
+export const TRIM_LINE_MARGIN = 5_000_000_000_000_000n; // 0.5 LTV points
+
 /**
  * Plan a withdrawal through the account with no sale and no repay: the most collateral that keeps the position at or
- * under `targetLtv` (WAD, under the LLTV) at the oracle price, with interest accrued before inclusion covered. Send it
- * with accountRepayTx (a withdraw-only repay). It is one round of the exit for when a sale through the account is
- * refused (an oracle frozen far above the market): withdraw, sell from the wallet, repay with planRepay, again. The
- * collateral coming out pays skate9's fee in the asset (`tradeFeeBps`). Everything comes out once there's no debt.
+ * under `targetLtv` (WAD, under the LLTV, and TRIM_LINE_MARGIN under the trim line) at the oracle price, with interest
+ * accrued before inclusion covered. Send it with accountRepayTx (a withdraw-only repay). It is one round of the exit
+ * for when a sale through the account is refused (an oracle frozen far above the market): withdraw, sell from the
+ * wallet, repay with planRepay, again. A round that landed in the trim band would be trimmed for the trim fee, and the
+ * account doesn't stop it, so this does. The collateral coming out pays skate9's fee in the asset (`tradeFeeBps`).
+ * Everything comes out once there's no debt.
  */
 export function planWithdraw(p: {
   snap: MarketSnapshot;
@@ -665,6 +670,10 @@ export function planWithdraw(p: {
   if (position.collateral === 0n) throw new Error("Nothing to withdraw");
   if (snap.oraclePrice <= 0n) throw new Error("No oracle price");
   const owes = position.borrowShares > 0n;
+  if (owes && snap.trimsUnknown) throw new Error("Couldn't read this market's trims. Try again.");
+  if (owes && snap.trims && targetLtv >= snap.trims.preLltv - TRIM_LINE_MARGIN) {
+    throw new Error("Target LTV is too close to the trim line");
+  }
   let taken = position.collateral;
   if (owes) {
     // The least collateral whose oracle value (rounded down, as Morpho values it) keeps the debt, with its buffer, at

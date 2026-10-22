@@ -13,7 +13,7 @@ import {
 } from "./account";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { BPS, collateralValue, leverageToBps, mulDivDown, ORACLE_PRICE_SCALE, WAD } from "./math";
-import { assertFreshPrice, feeRoundsUp, grossOfTradeFee, poolFeeBps, protectionInputs, tradeFee } from "./plan";
+import { assertFreshPrice, feeRoundsUp, grossOfTradeFee, poolFeeBps, protectionInputs, tradeFee, TRIM_LINE_MARGIN } from "./plan";
 import { positionMetrics, type PositionMetrics } from "./position";
 import type { MarketSnapshot, UserPosition } from "./reads";
 import {
@@ -57,7 +57,7 @@ export const CHUNK_ORDER_LIFETIME_S = 3 * 24 * 60 * 60;
  * point trims start (or under Morpho's liquidation line without trims).
  */
 export const CHUNK_LTV_HEADROOM = 25_000_000_000_000_000n; // 2.5 LTV points
-export const CHUNK_LTV_MARGIN = 5_000_000_000_000_000n; // 0.5 LTV points
+export const CHUNK_LTV_MARGIN = TRIM_LINE_MARGIN; // 0.5 LTV points
 /** The least room an order's ceiling leaves above the worst it can land on; with less, the plan offers no chunks. */
 export const CHUNK_LTV_MIN_HEADROOM = 5_000_000_000_000_000n; // 0.5 LTV points
 /** The least oracle tolerance the account (v8) accepts for an order's fills (SkateAccountFactory.MIN_FILL_TOLERANCE_BPS). */

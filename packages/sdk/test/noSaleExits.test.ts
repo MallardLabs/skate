@@ -63,6 +63,22 @@ describe("withdrawing under a target LTV", () => {
     expect(() => planWithdraw({ snap, position, targetLtv: market.params.lltv })).toThrow(/target LTV/);
   });
 
+  it("keeps the position clear of the trim line", () => {
+    // NVDA trims from 74% (LLTV 77%): a round that lands in the band gets trimmed for a 1-2% fee within a minute.
+    const trims = { address: ZERO, preLltv: 740_000_000_000_000_000n, preLCF1: 0n, preLCF2: 0n, preLIF1: 0n, preLIF2: 0n };
+    const trimmed = { ...snap, trims } as MarketSnapshot;
+    expect(() => planWithdraw({ snap: trimmed, position, targetLtv: 750_000_000_000_000_000n })).toThrow(/trim/);
+    expect(() => planWithdraw({ snap: trimmed, position, targetLtv: 735_000_000_000_000_000n })).toThrow(/trim/);
+    const plan = planWithdraw({ snap: trimmed, position, targetLtv: 734_000_000_000_000_000n });
+    expect(plan.preview.metrics.ltv).toBeLessThanOrEqual(0.734);
+    // Trims that couldn't be read could start anywhere up to the LLTV.
+    const unknown = { ...snap, trims: null, trimsUnknown: true } as MarketSnapshot;
+    expect(() => planWithdraw({ snap: unknown, position, targetLtv: 700_000_000_000_000_000n })).toThrow(/trims/);
+    // With no debt there's nothing to trim.
+    const free = planWithdraw({ snap: unknown, position: { collateral: 5n, debt: 0n, borrowShares: 0n }, targetLtv: 700_000_000_000_000_000n });
+    expect(free.args.withdrawCollateral).toBe(maxUint256);
+  });
+
   it("takes everything once there's no debt", () => {
     const plan = planWithdraw({ snap, position: { collateral: 5n, debt: 0n, borrowShares: 0n }, targetLtv: 500_000_000_000_000_000n });
     expect(plan.args.withdrawCollateral).toBe(maxUint256);
