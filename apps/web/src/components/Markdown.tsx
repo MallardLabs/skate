@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode } from "react";
+import { safeHref } from "../lib/safeHref";
 
 /*
  * A small Markdown renderer for the legal pages (docs/legal/*.md): headings, paragraphs, lists, one-level quotes and
@@ -72,12 +73,18 @@ export function inline(text: string): ReactNode[] {
     else if (t.startsWith("`")) out.push(<code key={k++} className="rounded bg-raised px-1 py-0.5 font-mono text-[0.9em] text-ink">{t.slice(1, -1)}</code>);
     else if (t.startsWith("*")) out.push(<em key={k++}>{inline(t.slice(1, -1))}</em>);
     else if (t.includes("](")) {
-      const [, label, href] = t.match(/^\[([^\]]+)\]\(([^)]+)\)$/)!;
-      const external = /^https?:/.test(href!);
+      const [, label, raw] = t.match(/^\[([^\]]+)\]\(([^)]+)\)$/)!;
+      // Only http(s) and same-site links; anything else shows as its label.
+      const href = safeHref(raw!, { relative: true });
+      const external = href !== null && /^https?:/i.test(href);
       out.push(
-        <a key={k++} href={href} {...(external ? { target: "_blank", rel: "noreferrer noopener" } : {})} className="font-medium text-ink underline decoration-ink/30 underline-offset-2 hover:decoration-ink">
-          {inline(label!)}
-        </a>,
+        href === null ? (
+          <Fragment key={k++}>{inline(label!)}</Fragment>
+        ) : (
+          <a key={k++} href={href} {...(external ? { target: "_blank", rel: "noreferrer noopener" } : {})} className="font-medium text-ink underline decoration-ink/30 underline-offset-2 hover:decoration-ink">
+            {inline(label!)}
+          </a>
+        ),
       );
     } else
       out.push(

@@ -1,9 +1,10 @@
 import type { FundingResponse, Venue, VenueFunding } from "@skate/sdk";
 import { useQuery } from "@tanstack/react-query";
 import { FUNDING_API_URL, FUNDING_FIXTURE } from "./env";
+import { safeHref } from "./safeHref";
 import { FUNDING_ASSET, useNetwork } from "./skate";
 
-async function fetchFunding(assets: string[], signal: AbortSignal): Promise<FundingResponse> {
+export async function fetchFunding(assets: string[], signal: AbortSignal): Promise<FundingResponse> {
   if (FUNDING_FIXTURE) return fundingFixture();
   const get = (list: string[]) =>
     fetch(`${FUNDING_API_URL}/v1/funding?assets=${list.join(",")}`, {
@@ -20,7 +21,18 @@ async function fetchFunding(assets: string[], signal: AbortSignal): Promise<Fund
   if (!res.ok) throw new Error(`Funding feed returned HTTP ${res.status}`);
   const body = (await res.json()) as FundingResponse;
   if (!body || typeof body !== "object" || !body.assets) throw new Error("Funding feed returned an unexpected shape");
-  return fillBlockedVenues(body);
+  return safeLinks(await fillBlockedVenues(body));
+}
+
+/** Venue links render as hrefs: anything but http(s) becomes "" (no link). */
+function safeLinks(body: FundingResponse): FundingResponse {
+  const assets = Object.fromEntries(
+    Object.entries(body.assets).map(([asset, rows]) => [
+      asset,
+      rows.map((r) => ({ ...r, marketUrl: (typeof r.marketUrl === "string" && safeHref(r.marketUrl)) || "" })),
+    ]),
+  );
+  return { ...body, assets };
 }
 
 /**
