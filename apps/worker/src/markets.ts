@@ -2,10 +2,13 @@
 // so the numbers are exactly what the browser would compute; the worker just serves them from its edge cache, saving a
 // first-time visitor the chained testnet RPC calls.
 import { getDeployment, readMarketSnapshot } from '@skate/sdk';
+import { createPublicClient, type PublicClient } from 'viem';
 import { robinhoodTestnet } from 'viem/chains';
 import { cached, type WaitUntil } from './cache';
 import type { Env } from './env';
-import { shortError, testnetClient } from './keeper/chain';
+import { publicTransport } from './http';
+import { shortError } from './keeper/chain';
+import { DEFAULT_TESTNET_RPC } from './keeper/config';
 import type { MarketRates, MarketRatesResponse } from './types';
 
 const CHAIN_ID = robinhoodTestnet.id;
@@ -14,20 +17,27 @@ const CHAIN_ID = robinhoodTestnet.id;
 export const MARKETS_TTL_S = 15;
 /** How long past the TTL the last rates may still be served while they refresh. */
 export const MARKETS_STALE_S = 45;
+/** When no market could be read, page views answer from that failure this long instead of reading again. */
+export const MARKETS_FAIL_S = 15;
 
-/** GET /v1/markets. Throws (and caches nothing) only when no market could be read. */
+/** GET /v1/markets. Throws only when no market could be read, and keeps that failure MARKETS_FAIL_S. */
 export function getMarketRates(env: Env, ctx?: WaitUntil): Promise<MarketRatesResponse> {
   return cached(`markets:v1:${CHAIN_ID}`, MARKETS_TTL_S, () => readMarketRates(env), {
     edge: true,
     ctx,
     staleSeconds: MARKETS_STALE_S,
+    failSeconds: MARKETS_FAIL_S,
   });
 }
 
 async function readMarketRates(env: Env): Promise<MarketRatesResponse> {
   const d = getDeployment(CHAIN_ID);
-  // One JSON-RPC batch per round of reads, not a subrequest per call.
-  const client = testnetClient(env, true);
+  // One JSON-RPC batch per round of reads, not a subrequest per call, and no retries: a page view shouldn't multiply
+  // requests to an RPC that is already failing.
+  const client = createPublicClient({
+    chain: robinhoodTestnet,
+    transport: publicTransport(env.TESTNET_RPC_URL || DEFAULT_TESTNET_RPC, { batch: true }),
+  }) as PublicClient;
   const results = await Promise.allSettled(d.markets.map((m) => readMarketSnapshot(client, d, m)));
   const markets: Record<string, MarketRates> = {};
   results.forEach((r, i) => {

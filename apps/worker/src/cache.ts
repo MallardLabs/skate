@@ -1,8 +1,11 @@
+import { forgetRpcFailures } from './http';
+
 // Two-level read-through cache:
 //   L1: isolate memory. Holds SETTLED values only, shared by every request the isolate serves.
 //   L2: Cache API (caches.default), shared by isolates in the same colo. No binding needed. It is a no-op in
 //       some environments (dashboard previews, Access-fronted workers), which is why L1 exists too.
-// Failures are never cached.
+// Failures are kept only with `failSeconds`, in isolate memory: for that long the error is rethrown without loading,
+// so an upstream outage costs one call per window, not one per request.
 //
 // In-flight loads are deduped per request (keyed by its ExecutionContext), never across requests. A Workers promise is
 // tied to the request that created it: if that request is canceled (client gave up), its subrequests and timers are
@@ -37,11 +40,27 @@ export interface CacheOptions {
    * load (on `ctx.waitUntil`) refreshes it, so no caller waits on slow upstreams once a value exists. Needs `ctx`.
    */
   staleSeconds?: number;
+  /**
+   * Remember a failed load this long (per isolate) and rethrow its error instead of loading again. A usable stale value
+   * is still served first, and its background refresh waits out the same window.
+   */
+  failSeconds?: number;
 }
 
 /** Keys with a background refresh running, and when it started (a refresh older than this is presumed lost). */
 const refreshing = new Map<string, number>();
 const REFRESH_TIMEOUT_MS = 30_000;
+
+/** Failed loads of keys cached with `failSeconds`: the error, and until when it stands in for a load. */
+const failures = new Map<string, { until: number; error: unknown }>();
+
+function recentFailure(key: string): { error: unknown } | null {
+  const f = failures.get(key);
+  if (!f) return null;
+  if (f.until > Date.now()) return f;
+  failures.delete(key);
+  return null;
+}
 
 function inflightFor(ctx: WaitUntil | undefined): Inflight {
   if (!ctx) return globalInflight;
@@ -58,7 +77,15 @@ export async function cached<T>(key: string, ttlSeconds: number, load: () => Pro
 
   const useEdge = opts.edge !== false && edgeCache() !== null;
   const fresh = async (): Promise<Entry<T>> => {
-    const entry: Entry<T> = { value: await load(), expiresAt: Date.now() + ttlSeconds * 1000 };
+    let value: T;
+    try {
+      value = await load();
+    } catch (error) {
+      if (opts.failSeconds) failures.set(key, { until: Date.now() + opts.failSeconds * 1000, error });
+      throw error;
+    }
+    failures.delete(key);
+    const entry: Entry<T> = { value, expiresAt: Date.now() + ttlSeconds * 1000 };
     memory.set(key, entry);
     if (useEdge) {
       // L2 keeps it through the stale window too.
@@ -71,6 +98,7 @@ export async function cached<T>(key: string, ttlSeconds: number, load: () => Pro
   const revalidate = () => {
     const started = refreshing.get(key);
     if (started !== undefined && Date.now() - started < REFRESH_TIMEOUT_MS) return;
+    if (recentFailure(key)) return;
     refreshing.set(key, Date.now());
     opts.ctx!.waitUntil(
       fresh()
@@ -96,6 +124,8 @@ export async function cached<T>(key: string, ttlSeconds: number, load: () => Pro
         return edgeHit;
       }
     }
+    const failed = recentFailure(key);
+    if (failed) throw failed.error;
     return fresh();
   })();
 
@@ -125,8 +155,11 @@ export async function cacheGet<T>(key: string): Promise<T | null> {
 }
 
 export function clearMemoryCache(): void {
+  forgetRpcFailures();
   memory.clear();
   globalInflight.clear();
+  failures.clear();
+  refreshing.clear();
 }
 
 function edgeCache(): Cache | null {

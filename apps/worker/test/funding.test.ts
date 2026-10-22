@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MARKETS, parseAssets, SUPPORTED_ASSETS } from '../src/assets';
 import { cached, clearMemoryCache, type WaitUntil } from '../src/cache';
-import { historyAprs, venueFunding } from '../src/funding';
+import { CURRENT_FAIL_S, getFunding, HISTORY_FAIL_S, historyAprs, venueFunding } from '../src/funding';
 import { HOUR_MS } from '../src/funding/math';
 import type { VenueAdapter } from '../src/venues/types';
 
@@ -20,6 +20,7 @@ function fakeAdapter(overrides: Partial<VenueAdapter> = {}): VenueAdapter {
 }
 
 beforeEach(() => clearMemoryCache());
+afterEach(() => vi.restoreAllMocks());
 
 describe('venueFunding', () => {
   it('combines current and history', async () => {
@@ -61,16 +62,56 @@ describe('venueFunding', () => {
     expect(v.error).toBeUndefined();
   });
 
-  it('does not cache failures', async () => {
-    let calls = 0;
+  it('remembers a failure for a minute (history for ten), keeping the error, then tries again', async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    let current = 0;
+    let history = 0;
     const adapter = fakeAdapter({
       fetchCurrent: async () => {
-        if (calls++ === 0) throw new Error('flaky');
+        if (current++ === 0) throw new Error('flaky');
         return { currentApr: 0.2, intervalHours: 8, nextFundingTime: null, markPrice: null };
+      },
+      fetchHistory: async () => {
+        history++;
+        throw new Error('history down');
       },
     });
     expect((await venueFunding(adapter, 'BTC', { symbol: 'BTCUSDT' })).error).toBe('flaky');
+    // Within the minute: the same error (the web's browser fallback keys on it), and no new upstream call.
+    const again = await venueFunding(adapter, 'BTC', { symbol: 'BTCUSDT' });
+    expect(again.error).toBe('flaky');
+    expect(again.notes).toEqual(['History unavailable: history down']);
+    expect([current, history]).toEqual([1, 1]);
+
+    clock.mockReturnValue(now + CURRENT_FAIL_S * 1000);
     expect((await venueFunding(adapter, 'BTC', { symbol: 'BTCUSDT' })).currentApr).toBe(0.2);
+    expect(history).toBe(1);
+    clock.mockReturnValue(now + HISTORY_FAIL_S * 1000);
+    await venueFunding(adapter, 'BTC', { symbol: 'BTCUSDT' });
+    expect(history).toBe(2);
+    expect([CURRENT_FAIL_S, HISTORY_FAIL_S]).toEqual([60, 600]);
+  });
+});
+
+describe('getFunding', () => {
+  it('asks a venue that refuses the worker once per minute, not on every request', async () => {
+    // Binance and Bitget answer Workers with 403 or a WAF block (see client.ts); the others are down too here.
+    const hosts: Record<string, number> = {};
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const host = new URL(String(input)).host;
+      hosts[host] = (hosts[host] ?? 0) + 1;
+      if (host.includes('binance') || host.includes('bitget')) return new Response('blocked', { status: 403 });
+      return new Response('{}', { status: 500 });
+    });
+    const ctx = () => ({ waitUntil: () => {} });
+    const first = await getFunding(SUPPORTED_ASSETS, ctx());
+    const after1 = { ...hosts };
+    await getFunding(SUPPORTED_ASSETS, ctx());
+    await getFunding(SUPPORTED_ASSETS, ctx());
+    expect(hosts).toEqual(after1);
+    // The blocked venues still report an error, so the web fetches them from the browser.
+    expect(first.assets.NVDA!.find((r) => r.venue === 'binance')!.error).toBe('fapi.binance.com HTTP 403');
   });
 });
 
@@ -142,7 +183,7 @@ describe('cached', () => {
     expect(await cached('fresh', 0, load, { ctx: requestCtx() })).toBe(3);
   });
 
-  it('does not keep failures', async () => {
+  it('does not keep failures unless asked to', async () => {
     let calls = 0;
     const load = async () => {
       if (calls++ === 0) throw new Error('flaky');
@@ -150,6 +191,49 @@ describe('cached', () => {
     };
     await expect(cached('k', 60, load, { ctx: requestCtx() })).rejects.toThrow('flaky');
     expect(await cached('k', 60, load, { ctx: requestCtx() })).toBe('ok');
+  });
+
+  it('remembers a failure for failSeconds and rethrows it without loading', async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    let calls = 0;
+    const load = async () => {
+      calls++;
+      if (calls === 1) throw new Error('down');
+      return 'ok';
+    };
+    const opts = { ctx: requestCtx(), failSeconds: 15 };
+    await expect(cached('neg', 60, load, opts)).rejects.toThrow('down');
+    await expect(cached('neg', 60, load, { ...opts, ctx: requestCtx() })).rejects.toThrow('down');
+    expect(calls).toBe(1);
+    clock.mockReturnValue(now + 15_000);
+    expect(await cached('neg', 60, load, { ...opts, ctx: requestCtx() })).toBe('ok');
+    expect(calls).toBe(2);
+    clock.mockRestore();
+  });
+
+  it('serves a stale value over a remembered failure, and refreshes it at most once per failSeconds', async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    let calls = 0;
+    let fail = false;
+    const load = async () => {
+      calls++;
+      if (fail) throw new Error('down');
+      return calls;
+    };
+    const tasks: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => void tasks.push(p) };
+    const opts = { ctx, staleSeconds: 600, failSeconds: 60 };
+    expect(await cached('neg-swr', 10, load, opts)).toBe(1);
+    fail = true;
+    clock.mockReturnValue(now + 20_000);
+    expect(await cached('neg-swr', 10, load, opts)).toBe(1); // stale; a refresh starts and fails
+    await Promise.all(tasks);
+    expect(await cached('neg-swr', 10, load, opts)).toBe(1);
+    await Promise.all(tasks);
+    expect(calls).toBe(2); // the failed refresh isn't retried within the minute
+    clock.mockRestore();
   });
 });
 

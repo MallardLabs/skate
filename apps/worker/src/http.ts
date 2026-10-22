@@ -1,3 +1,5 @@
+import { fallback, http, shouldThrow, type Transport } from 'viem';
+
 export const UPSTREAM_TIMEOUT_MS = 6_000;
 
 export class UpstreamError extends Error {
@@ -88,3 +90,42 @@ export function publicError(err: unknown): string {
 
 /** The message to put in a response or a run summary; the same as publicError. */
 export const errorMessage = publicError;
+
+/** RPC entries that failed lately (per isolate), and when. They are tried last until FAILED_RPC_MS has passed. */
+const failedRpc = new Map<string, number>();
+const FAILED_RPC_MS = 30_000;
+
+export function forgetRpcFailures(): void {
+  failedRpc.clear();
+}
+
+/**
+ * Transport for chain reads behind public routes: each comma-separated URL once per request, in order but with entries
+ * that failed in the last FAILED_RPC_MS moved to the back, and no retries inside an entry or across the list. A page
+ * view during an RPC outage then costs at most one attempt per entry, where the keeper's transport (retries at both
+ * levels) would cost eight. `batch` sends each tick's calls as one JSON-RPC batch.
+ */
+export function publicTransport(urls: string, opts: { batch?: boolean } = {}): Transport {
+  const now = Date.now();
+  const failedLately = (url: string) => (failedRpc.get(url) ?? 0) > now - FAILED_RPC_MS;
+  const list = urls.split(',').map((u) => u.trim()).filter(Boolean);
+  const ordered = [...list.filter((u) => !failedLately(u)), ...list.filter(failedLately)];
+  const transports = ordered.map((url) => remembered(url, http(url, { timeout: UPSTREAM_TIMEOUT_MS, retryCount: 0, batch: !!opts.batch })));
+  return transports.length === 1 ? transports[0]! : fallback(transports, { retryCount: 0 });
+}
+
+/** `transport`, noting when a request to `url` fails for a reason the next entry could help with (not a revert). */
+function remembered(url: string, transport: Transport): Transport {
+  return (params) => {
+    const t = transport(params);
+    const request = (async (args: Parameters<typeof t.request>[0], options?: Parameters<typeof t.request>[1]) => {
+      try {
+        return await t.request(args, options);
+      } catch (err) {
+        if (!shouldThrow(err as Error)) failedRpc.set(url, Date.now());
+        throw err;
+      }
+    }) as typeof t.request;
+    return { ...t, request };
+  };
+}

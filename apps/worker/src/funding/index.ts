@@ -19,6 +19,12 @@ export const HISTORY_TTL_S = 1800;
 /** How long past their TTL cached rates may still be served while they refresh. */
 export const CURRENT_STALE_S = 900;
 export const HISTORY_STALE_S = 6 * 3600;
+/**
+ * How long a failed call is answered from its error instead of asking the venue again. Binance and Bitget refuse
+ * Worker egress outright (the web then asks them from the browser), and the others rate-limit per IP.
+ */
+export const CURRENT_FAIL_S = 60;
+export const HISTORY_FAIL_S = 600;
 
 export interface HistoryAprs {
   apr7d: number | null;
@@ -42,8 +48,17 @@ export async function venueFunding(adapter: VenueAdapter, asset: string, market:
   const key = `${adapter.venue}:${asset}`;
   const [current, history] = await Promise.allSettled([
     // Stale-while-revalidate: once a venue has answered, callers never wait on it again; a background load refreshes.
-    cached(`current:v1:${key}`, CURRENT_TTL_S, () => adapter.fetchCurrent(market, ctx), { ctx, staleSeconds: CURRENT_STALE_S }),
-    cached(`history:v1:${key}`, HISTORY_TTL_S, () => historyAprs(adapter, market, Date.now(), ctx), { ctx, staleSeconds: HISTORY_STALE_S }),
+    // A failure is remembered (with its error) for CURRENT_FAIL_S / HISTORY_FAIL_S.
+    cached(`current:v1:${key}`, CURRENT_TTL_S, () => adapter.fetchCurrent(market, ctx), {
+      ctx,
+      staleSeconds: CURRENT_STALE_S,
+      failSeconds: CURRENT_FAIL_S,
+    }),
+    cached(`history:v1:${key}`, HISTORY_TTL_S, () => historyAprs(adapter, market, Date.now(), ctx), {
+      ctx,
+      staleSeconds: HISTORY_STALE_S,
+      failSeconds: HISTORY_FAIL_S,
+    }),
   ]);
 
   const base = {
