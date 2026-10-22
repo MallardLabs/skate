@@ -335,6 +335,28 @@ describe('trims kept in step with the listing (B:L-4)', () => {
     await run(s);
     expect(sends(s).map((t) => `${t.fn} ${t.to}`)).toEqual([`syncTrims ${lc(A)}`]);
   });
+
+  it('syncs a borrower outside the band still authorizing the contract its factory listed before a retune', async () => {
+    const s = fakeState(testDeployment());
+    const OLD = acct(0x01d);
+    const nvda = marketOf(s, 'NVDA').id;
+    addAccount(s, A);
+    setPosition(s, 'NVDA', A, 100n * 10n ** 18n, 5_000n);
+    s.authorized.add(`${lc(A)}:${lc(OLD)}`);
+    s.trimmer.set(`${lc(A)}:${lc(nvda)}`, OLD);
+    // Another borrower never authorized any: nothing to take back, and trims reach it once it is in the band.
+    const B = acct(0xb2);
+    addAccount(s, B);
+    setPosition(s, 'NVDA', B, 100n * 10n ** 18n, 5_000n);
+    const kv = fakeKv();
+    await run(s, { KEEPER: kv });
+    expect(sends(s).map((t) => `${t.fn} ${t.to}`)).toEqual([`syncTrims ${lc(A)}`]);
+    expect(s.trimmer.get(`${lc(A)}:${lc(nvda)}`)).toBe(marketOf(s, 'NVDA').preLiquidation);
+    expect(s.authorized.has(`${lc(A)}:${lc(OLD)}`)).toBe(false);
+    s.sent.length = 0;
+    await run(s, { KEEPER: kv });
+    expect(sends(s)).toEqual([]);
+  });
 });
 
 describe("a vault short of idle USDG (A:H625, 10-19:DOS-3)", () => {

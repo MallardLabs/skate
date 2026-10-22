@@ -332,13 +332,13 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   );
 
   // Accounts that should follow the listing: in the band without the listed contract (when their own factory lists it,
-  // else a sync changes nothing), or still authorizing one their factory stopped listing (a delist, or a retune that
-  // left none).
+  // else a sync changes nothing), or still authorizing one their factory stopped listing (a delist, or a retune to
+  // another or to none), which anyone could trim them through on its old terms.
   try {
     const wanted = syncable.length || debtorsOn.some((l) => l.length) ? await trimListings(client, d, factories) : null;
     if (wanted) {
       const inBand = syncable.filter((p) => wanted.lists(p.version!, p.snap.market) === p.snap.trims.address.toLowerCase());
-      const stale = await staleTrimmers(client, d, wanted, debtorsOn);
+      const stale = await staleTrimmers(client, d, wanted, debtorsOn, end);
       await syncTrims(send, store, [...inBand.map((p) => ({ account: p.account, market: p.snap.market })), ...stale], end, (account, symbol) =>
         act(account, symbol, 'synced'),
       );
@@ -562,25 +562,28 @@ async function trimListings(client: Pick<PublicClient, 'multicall'>, d: SkateDep
 }
 
 /**
- * Borrowers (from SYNC_FROM_VERSION on) on a market their factory no longer lists a trim contract for that still
- * authorize one: an account's own trimmer is read only where its factory's trimmerFor is zero.
+ * Borrowers (from SYNC_FROM_VERSION on) that still authorize a trim contract their factory no longer lists for the
+ * market: none (a delist) or another (a retune). Read wherever the factory's listing was read; not once `end` is past.
  */
 async function staleTrimmers(
   client: Pick<PublicClient, 'multicall'>,
   d: SkateDeployment,
   listings: Awaited<ReturnType<typeof trimListings>>,
   debtorsOn: readonly { account: Address; version: AccountVersion }[][],
+  end: number,
 ): Promise<{ account: Address; market: SkateMarket }[]> {
-  const listsNone = (version: AccountVersion, k: number) => listings.lists(version, d.markets[k]!) === zeroAddress;
-  const check = debtorsOn.flatMap((list, k) => list.filter((x) => x.version >= SYNC_FROM_VERSION && listsNone(x.version, k)).map((x) => ({ ...x, k })));
-  if (check.length === 0) return [];
+  const listed = (version: AccountVersion, k: number) => listings.lists(version, d.markets[k]!);
+  const check = debtorsOn.flatMap((list, k) => list.filter((x) => x.version >= SYNC_FROM_VERSION && listed(x.version, k) !== null).map((x) => ({ ...x, k })));
+  if (check.length === 0 || Date.now() > end) return [];
   const trimmers = await client.multicall({
     contracts: check.map((x) => ({ address: x.account, abi: accountAbi, functionName: 'trimmer', args: [d.markets[x.k]!.id] }) as const),
     allowFailure: true,
+    batchSize: MULTICALL_BYTES,
   });
   return check.flatMap((x, i) => {
     const r = trimmers[i]!;
-    return r.status === 'success' && r.result !== zeroAddress ? [{ account: x.account, market: d.markets[x.k]! }] : [];
+    if (r.status !== 'success' || r.result === zeroAddress || r.result.toLowerCase() === listed(x.version, x.k)) return [];
+    return [{ account: x.account, market: d.markets[x.k]! }];
   });
 }
 
@@ -598,9 +601,11 @@ async function syncTrims(
   const before = JSON.stringify(synced);
   for (const [k, at] of Object.entries(synced)) if (now - at > SYNC_EVERY_MS) delete synced[k];
   let count = 0;
+  const tried = new Set<string>();
   for (const { account, market } of wanted) {
     const key = `${account.toLowerCase()}:${market.id.toLowerCase()}`;
-    if (key in synced || count === MAX_SYNCS || Date.now() > end) continue;
+    if (key in synced || tried.has(key) || count === MAX_SYNCS || Date.now() > end) continue;
+    tried.add(key);
     try {
       const hash = await send(account, encodeFunctionData({ abi: accountAbi, functionName: 'syncTrims', args: [market.params] }), 'sync');
       synced[key] = now;
