@@ -1,6 +1,8 @@
-import { readActivity, type ActivityItem } from "@skate/sdk";
-import { useQuery } from "@tanstack/react-query";
+import { readActivity, type ActivityItem, type SkateMarket } from "@skate/sdk";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo } from "react";
 import type { Address } from "viem";
+import { pricesAt } from "./pnl";
 import { skateKeys, useHolder, useNetwork, useSkateClient } from "./skate";
 
 /**
@@ -19,5 +21,50 @@ export function useActivity() {
     enabled: !!deployment && !!client && !!address && !!holder.data,
     refetchInterval: 30_000,
     queryFn: () => readActivity(client!, deployment!, address as Address, { account, earlierAccounts: true }),
+  });
+}
+
+/** Where an item's oracle price sits in useActivityPrices' answer. */
+export const priceKey = (i: Pick<ActivityItem, "market" | "blockNumber">) => `${i.market?.id.toLowerCase()}:${i.blockNumber}`;
+
+/**
+ * The oracle price at the block of every item that changed collateral, by priceKey, so Activity can say what each
+ * change was worth then. One query per market; prices P&L already read are reused. Missing until read, or when a
+ * block can't be priced.
+ */
+export function useActivityPrices(items: readonly ActivityItem[] | undefined): Map<string, bigint> {
+  const { chainId, deployment } = useNetwork();
+  const client = useSkateClient(chainId);
+  const qc = useQueryClient();
+  const byMarket = useMemo(() => {
+    const m = new Map<string, { market: SkateMarket; blocks: Set<bigint> }>();
+    for (const i of items ?? []) {
+      if (!i.market || (i.collateralDelta === 0n && !i.liquidation)) continue;
+      const e = m.get(i.market.id) ?? { market: i.market, blocks: new Set<bigint>() };
+      e.blocks.add(i.blockNumber);
+      m.set(i.market.id, e);
+    }
+    return [...m.values()].map((e) => ({ market: e.market, blocks: [...e.blocks].sort((a, b) => (a < b ? -1 : 1)) }));
+  }, [items]);
+  const combine = useCallback(
+    (results: { data?: (readonly [bigint, bigint])[] }[]) => {
+      const out = new Map<string, bigint>();
+      results.forEach((r, k) => {
+        for (const [b, p] of r.data ?? []) out.set(priceKey({ market: byMarket[k]!.market, blockNumber: b }), p);
+      });
+      return out;
+    },
+    [byMarket],
+  );
+  return useQueries({
+    combine,
+    queries: byMarket.map(({ market, blocks }) => ({
+      queryKey: ["activity-prices", chainId, market.id, blocks.map(String)],
+      enabled: !!client && !!deployment && blocks.length > 0,
+      staleTime: Number.POSITIVE_INFINITY,
+      retry: 1,
+      // A block nothing can price leaves only that one out.
+      queryFn: async () => [...(await pricesAt(qc, client!, deployment!, chainId, market, blocks))],
+    })),
   });
 }

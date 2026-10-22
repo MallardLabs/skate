@@ -1,7 +1,7 @@
-import { collateralValue, positionLeg, readOraclePrices, toHuman, type ActivityItem, type SkateMarket } from "@skate/sdk";
-import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { collateralValue, positionLeg, readOraclePrices, toHuman, type ActivityItem, type SkateDeployment, type SkateMarket } from "@skate/sdk";
+import { useQueries, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
-import type { Address } from "viem";
+import type { Address, PublicClient } from "viem";
 import { useActivity } from "./activity";
 import { useNetwork, useSkateClient } from "./skate";
 
@@ -82,6 +82,41 @@ export interface PositionBasis {
 /** Every block a leg's cost basis needs a price at: each priced entry's, and each chunk fill's. */
 export const basisBlocks = (leg: readonly ActivityItem[]) => [...new Set(leg.filter(priced).flatMap((i) => partsOf(i).map((p) => p.blockNumber)))];
 
+/**
+ * The oracle's price at each of `blocks` on `market`, each cached forever under its own chain/market/block key (shared
+ * by P&L and Activity), so only blocks not seen before are read: with readOraclePrices, from the oracle's feed logs,
+ * since the public RPC keeps only minutes of archive state. A block nothing can price is left out.
+ */
+export async function pricesAt(
+  qc: QueryClient,
+  client: PublicClient,
+  d: SkateDeployment,
+  chainId: number,
+  market: SkateMarket,
+  blocks: readonly bigint[],
+): Promise<Map<bigint, bigint>> {
+  const key = (b: bigint) => ["oracle-price", chainId, market.id, b.toString()];
+  const missing = blocks.filter((b) => qc.getQueryData(key(b)) === undefined);
+  const fresh = missing.length ? await readOraclePrices(client, market.params.oracle, missing, { fromBlock: BigInt(d.deployedAtBlock) }) : new Map<bigint, bigint>();
+  const ps = await Promise.all(
+    blocks.map((b) =>
+      qc
+        .fetchQuery({
+          queryKey: key(b),
+          staleTime: Number.POSITIVE_INFINITY,
+          gcTime: Number.POSITIVE_INFINITY,
+          queryFn: () => {
+            const p = fresh.get(b);
+            if (p === undefined) throw new Error(`No ${market.symbol} oracle price at block ${b}`);
+            return p;
+          },
+        })
+        .catch(() => undefined),
+    ),
+  );
+  return new Map(blocks.flatMap((b, i) => (ps[i] === undefined ? [] : [[b, ps[i]] as const])));
+}
+
 /** One open position to price: `key` names it in the result, `holder` is whose position it is. */
 export interface BasisInput {
   key: string;
@@ -124,28 +159,7 @@ export function useCostBasis(open: readonly BasisInput[]): Record<string, Positi
       staleTime: Number.POSITIVE_INFINITY,
       gcTime: Number.POSITIVE_INFINITY,
       retry: 1,
-      queryFn: async () => {
-        const key = (b: bigint) => ["oracle-price", chainId, market.id, b.toString()];
-        const missing = blocks.filter((b) => qc.getQueryData(key(b)) === undefined);
-        const fresh = missing.length
-          ? await readOraclePrices(client!, market.params.oracle, missing, { fromBlock: BigInt(deployment!.deployedAtBlock) })
-          : new Map<bigint, bigint>();
-        const ps = await Promise.all(
-          blocks.map((b) =>
-            qc.fetchQuery({
-              queryKey: key(b),
-              staleTime: Number.POSITIVE_INFINITY,
-              gcTime: Number.POSITIVE_INFINITY,
-              queryFn: () => {
-                const p = fresh.get(b);
-                if (p === undefined) throw new Error(`No ${market.symbol} oracle price at block ${b}`);
-                return p;
-              },
-            }),
-          ),
-        );
-        return new Map(blocks.map((b, i) => [b, ps[i]!]));
-      },
+      queryFn: () => pricesAt(qc, client!, deployment!, chainId, market, blocks),
     })),
   });
 
