@@ -2,6 +2,7 @@ import { concat, encodeFunctionData, getContractAddress, keccak256, maxUint256, 
 import { accountAbi, accountAbiV71, accountAbiV8, accountFactoryAbi, vaultRouterAbi, type AccountVersion } from "./abis";
 import type { DeleverageArgs, OpenArgs, RepayArgs, SignedAuthorization } from "./bundles";
 import type { AccountsDeployment, SkateDeployment, SkateMarket } from "./deployments";
+import { ORACLE_PRICE_SCALE } from "./math";
 import { assertSkatePool, encodeRouterSwap, MAX_BUY_TOLERANCE_BPS, MAX_SELL_TOLERANCE_BPS, type SwapBounds } from "./swap";
 
 /**
@@ -284,19 +285,26 @@ export function accountOpenTx(ctx: AccountContext, a: AccountOpenArgs, maxLossBp
 export function accountReduceTx(ctx: AccountContext, a: DeleverageArgs, maxLossBps: number, leg?: SwapLeg): TxRequest {
   const { deployment: d, market: m, account } = ctx;
   const closes = a.withdrawRest || a.collateralToSell === maxUint256;
-  // Selling everything: the vault router takes the whole balance the account sends (maxUint256), so a trim that lands
-  // between signing and inclusion can't make the close revert (DOS-4). Pools take what they're sent anyway. A vault
-  // sells at its own rate, which is what its oracle reads, so the account's floor at the oracle price on what it
-  // actually sells protects the sale; the absolute minimum, sized on the balance at planning, would refuse a close a
-  // trim had shrunk, so it drops to 1 (the router refuses 0). The account still needs the proceeds to cover the debt.
-  const wholeVault = m.vault && a.collateralToSell === maxUint256;
-  const routeIn = a.collateralToSell === maxUint256 ? maxUint256 : a.routeIn;
-  const minLoanOut = wholeVault ? 1n : a.minLoanOut;
+  // Selling everything: the account sells whatever balance it holds when the close lands, which a trim in between
+  // can shrink (DOS-4, A:F-08). The absolute minimum, sized on the balance at planning, would then refuse the close,
+  // so it drops to 1 (routers refuse 0) and the bound goes per unit instead: on a pool, the planned minimum over the
+  // planned amount, as the router's per-hop price floor (never under the plan's oracle floor); on a vault, which sells
+  // at the rate its oracle reads, the account's own floor at the oracle price on what it actually sells. The vault
+  // router takes the whole balance (maxUint256). The account still needs the proceeds to cover the debt.
+  const whole = a.collateralToSell === maxUint256;
+  const routeIn = whole ? maxUint256 : a.routeIn;
+  const minLoanOut = whole ? 1n : a.minLoanOut;
+  let minPriceX36 = a.minPriceX36;
+  if (whole && !m.vault) {
+    if (!a.routeIn || a.routeIn === maxUint256) throw new Error("A whole-position sale needs the amount it was planned on");
+    const perUnit = (a.minLoanOut * ORACLE_PRICE_SCALE) / a.routeIn;
+    if (perUnit > minPriceX36) minPriceX36 = perUnit;
+  }
   const swap =
     leg ??
     marketLeg(d, m, m.collateral.address, account.address, {
       minAmountOut: minLoanOut,
-      minPriceX36: a.minPriceX36,
+      minPriceX36,
       deadline: a.deadline,
     }, routeIn);
   const data = encodeFunctionData({
