@@ -103,20 +103,25 @@ export type SendResult =
   /** `gone`: the chat no longer exists or blocked the bot, so the subscription should be dropped. */
   | { ok: false; error: string; gone: boolean };
 
-/** Sends an alert. Never throws, and never reports the request URL (it contains the bot token). */
+/**
+ * Sends an alert. Never throws, and never reports the bot token: redirects aren't followed (the request's path holds
+ * it), and any error text has the token, and any "bot<token>" path, replaced.
+ */
 export async function sendMessage(botToken: string, chatId: number, text: string): Promise<SendResult> {
+  const redact = (msg: string) => msg.split(botToken).join('<token>').replace(/bot\d+:[A-Za-z0-9_-]+/g, 'bot<token>');
   try {
     const res = await fetch(`${API}/bot${botToken}/sendMessage`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ chat_id: chatId, text, link_preview_options: { is_disabled: true } }),
+      redirect: 'manual',
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
     if (res.ok) return { ok: true };
     const body = (await res.json().catch(() => null)) as { description?: string } | null;
-    const error = body?.description ?? `HTTP ${res.status}`;
+    const error = redact(body?.description ?? `HTTP ${res.status}`);
     return { ok: false, error, gone: res.status === 403 || (res.status === 400 && /chat not found/i.test(error)) };
   } catch (err) {
-    return { ok: false, error: (err as Error)?.name === 'TimeoutError' ? 'timed out' : errorMessage(err), gone: false };
+    return { ok: false, error: (err as Error)?.name === 'TimeoutError' ? 'timed out' : redact(errorMessage(err)), gone: false };
   }
 }
