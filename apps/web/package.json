@@ -9,6 +9,7 @@
     "dev:lab": "vite --mode lab",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
     "preview": "vite preview",
     "e2e": "node e2e/flow.mjs",
     "screens": "node e2e/screens.mjs",
@@ -43,6 +44,7 @@
     "tailwindcss": "^4.3.3",
     "typescript": "~5.9.3",
     "vite": "^8.3.2",
+    "vitest": "^3.2.0",
     "wrangler": "^4.40.0"
   }
 }
