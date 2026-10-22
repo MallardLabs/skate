@@ -469,6 +469,52 @@ export function usePermissions() {
   });
 }
 
+/**
+ * The loan token Morpho holds idle across every market: what a move's flash loan can borrow for a moment. Refreshed
+ * with the other Skate reads.
+ */
+export function useMorphoIdle() {
+  const { chainId, deployment } = useNetwork();
+  const client = useSkateClient(chainId);
+  return useQuery({
+    queryKey: [...skateKeys.all(chainId), "morphoIdle"],
+    enabled: !!deployment && !!client,
+    staleTime: 15_000,
+    queryFn: () => client!.readContract({ address: deployment!.usdg, abi: tokenAbi, functionName: "balanceOf", args: [deployment!.morpho] }),
+  });
+}
+
+/** An account's trims on one market: the contract it authorized (trimmer), and whether its owner switched them off. */
+export interface TrimState {
+  trimmer: Address | null;
+  off: boolean;
+}
+
+/**
+ * Whether trims act on an account's position now: it authorized the market's pinned trim contract and its owner
+ * hasn't switched them off. A trim contract the factory replaced (or one never synced) doesn't count.
+ */
+export const trimsOn = (s: TrimState | undefined, snap: Pick<MarketSnapshot, "trims">): boolean =>
+  !!s && !s.off && !!snap.trims && !!s.trimmer && s.trimmer.toLowerCase() === snap.trims.address.toLowerCase();
+
+/** `account`'s TrimState on `market` (trimmer and trimsOff share a selector on every version from v7). */
+export function useTrimState(account: Address | undefined, market: SkateMarket, enabled = true) {
+  const { chainId } = useNetwork();
+  const client = useSkateClient(chainId);
+  return useQuery({
+    queryKey: [...skateKeys.all(chainId), "trims", account, market.id],
+    enabled: enabled && !!client && !!account,
+    staleTime: 30_000,
+    queryFn: async (): Promise<TrimState> => {
+      const [trimmer, off] = await Promise.all([
+        client!.readContract({ address: account!, abi: accountAbi, functionName: "trimmer", args: [market.id] }),
+        client!.readContract({ address: account!, abi: accountAbi, functionName: "trimsOff", args: [market.id] }),
+      ]);
+      return { trimmer: trimmer.toLowerCase() === ZERO_ADDRESS ? null : trimmer, off };
+    },
+  });
+}
+
 /** Every non-empty position, one per holder: Portfolio's rows. */
 export const usePositionRows = () => useHoldings(openViews);
 
