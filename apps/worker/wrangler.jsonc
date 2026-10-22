@@ -14,9 +14,10 @@
   // Rate keeper: right after the price keeper, on the same trigger and key, it borrows or repays USDG from its own
   // position so each market's borrow APY sits at RATE_TARGETS. It only trades when users or time have moved a rate
   // more than 0.05 points from target, so usually a few transactions a day.
-  // Telegram liquidation alerts run on their own "*/5" trigger (ALERTS_CRON in src/alerts/config.ts): a separate
-  // invocation with its own limits, so they can't slow or break the keeper.
-  "triggers": { "crons": ["* * * * *", "*/5 * * * *"] },
+  // Telegram liquidation alerts run as the minute chain's last step every fifth minute (alertsDue in
+  // src/alerts/config.ts), so they never share the RPC with the keeper's sends. One chain at a time: a KV lease
+  // (src/keeper/schedule.ts) skips a minute while the last one still runs.
+  "triggers": { "crons": ["* * * * *"] },
   // Telegram alerts store link tokens and subscriptions in KV. Off until bound: create the namespace with
   // `wrangler kv namespace create skate-alerts`, then uncomment the next line with the id it prints.
   // "kv_namespaces": [{ "binding": "ALERTS", "id": "<namespace id>" }],

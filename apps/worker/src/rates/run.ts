@@ -5,6 +5,7 @@ import type { Env } from '../env';
 import { errorMessage } from '../http';
 import { shortError } from '../keeper/chain';
 import { keeperAccount, normalizePrivateKey, signingSender } from '../keeper/run';
+import { receiptWait } from '../keeper/send';
 import type { RateMove, RatesRunSummary } from '../types';
 import { readRates, ratesDeployment } from './chain';
 import { ERC20_ABI, MORPHO_RATES_ABI, rampUtilization, rateTargets, targetFor, type RateTargets } from './config';
@@ -29,8 +30,9 @@ const usdg = (raw: bigint) => Number(raw) / 1e6;
  * sent in sequence. Runs after the price keeper with the same key; everything it reads is re-read each run, so a run
  * that fails part-way is simply finished by the next one.
  * @param opts.deployment Overrides the SDK's testnet deployment (tests, forks).
+ * @param opts.deadline Unix ms the minute's chain must be done by: no move starts after it, and receipt waits end by it.
  */
-export async function runRates(env: Env, opts: { deployment?: SkateDeployment | null } = {}): Promise<RatesRunSummary> {
+export async function runRates(env: Env, opts: { deployment?: SkateDeployment | null; deadline?: number } = {}): Promise<RatesRunSummary> {
   const startedAt = Date.now();
   const finish = async (keeper: string | null, moves: RateMove[], error?: string): Promise<RatesRunSummary> => {
     const summary: RatesRunSummary = { startedAt, durationMs: Date.now() - startedAt, keeper, moves, ...(error && { error }) };
@@ -77,13 +79,17 @@ export async function runRates(env: Env, opts: { deployment?: SkateDeployment | 
     .map((market) => ({ market, action: 'failed', error: 'market unreadable' }));
 
   const confirmed = async (hash: Hex) => {
-    const receipt = await client.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
+    const receipt = await client.waitForTransactionReceipt({ hash, timeout: receiptWait(RECEIPT_TIMEOUT_MS, opts.deadline) });
     if (receipt.status !== 'success') throw new Error(`tx ${hash} reverted`);
   };
 
   for (const s of snap.markets) {
     if (s.targetApy === null) continue;
     const market = s.market.symbol;
+    if (Date.now() > (opts.deadline ?? Infinity)) {
+      moves.push({ market, action: 'hold', reason: 'out of time', borrowApy: s.borrowApy });
+      continue;
+    }
     // Re-decide with the USDG left after earlier repays and borrows in this run.
     const decision = decideRateMove({
       targetApy: s.targetApy,

@@ -51,6 +51,9 @@ export interface KeeperTx {
 
 export type Sender = (to: Address, data: Hex, kind: SendKind) => Promise<Hex>;
 
+/** How long to wait for a receipt: `capMs`, but never past the minute's `deadline` (and at least a second). */
+export const receiptWait = (capMs: number, deadline?: number): number => Math.max(1_000, Math.min(capMs, (deadline ?? Infinity) - Date.now()));
+
 /**
  * Sends from the keeper back to back, counting its nonce here. Each send's gas estimate runs first, so one that would
  * revert never takes a nonce. The limit is the estimate plus 30% (interest accrued between the estimate and the block

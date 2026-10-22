@@ -5,7 +5,7 @@ import type { Env } from '../env';
 import { mainnetClient, shortError } from '../keeper/chain';
 import { MAINNET_VAULTS } from '../keeper/config';
 import { keeperAccount, normalizePrivateKey, signingSender } from '../keeper/run';
-import type { Sender } from '../keeper/send';
+import { receiptWait, type Sender } from '../keeper/send';
 
 /**
  * Testnet vault markets (spUSDG) use a mock Spark vault whose savings rate (`vsr`) the keeper sets. This step keeps it
@@ -47,7 +47,7 @@ export function followedVaults(d: Pick<SkateDeployment, 'markets'>): { symbol: s
   });
 }
 
-export async function runVaultRates(env: Env, opts: { deployment?: SkateDeployment } = {}): Promise<VaultRateAction[]> {
+export async function runVaultRates(env: Env, opts: { deployment?: SkateDeployment; deadline?: number } = {}): Promise<VaultRateAction[]> {
   const d = opts.deployment ?? deployments[robinhoodTestnet.id];
   const pk = normalizePrivateKey(env.KEEPER_PK);
   const vaults = d ? followedVaults(d) : [];
@@ -68,7 +68,7 @@ export async function runVaultRates(env: Env, opts: { deployment?: SkateDeployme
         continue;
       }
       const hash = await send(v.testnet, encodeFunctionData({ abi: SPARK_VAULT_ABI, functionName: 'setVsr', args: [mainnetVsr] }), 'vsr');
-      const receipt = await client.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
+      const receipt = await client.waitForTransactionReceipt({ hash, timeout: receiptWait(RECEIPT_TIMEOUT_MS, opts.deadline) });
       actions.push(
         receipt.status === 'success'
           ? { symbol: v.symbol, action: 'updated', vsr: mainnetVsr.toString(), txHash: hash }

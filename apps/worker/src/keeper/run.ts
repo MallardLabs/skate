@@ -9,7 +9,7 @@ import { readFeeds, shortError, signingClient, signingTransport } from './chain'
 import { FEED_ABI, FEED_KEYS, feedMarketOpen, MARKET_MAKER_ABI, marketMaker, refreshSeconds, syrupApy, testnetFeeds } from './config';
 import { accruedRound, ANCHOR_WINDOW_S, decideUpdate } from './decide';
 import { alertOperator, type OpsAlert } from './ops';
-import { keeperSender, type Sender } from './send';
+import { keeperSender, receiptWait, type Sender } from './send';
 
 const LAST_RUN_KEY = 'keeper:lastRun:v1';
 const RECEIPT_TIMEOUT_MS = 20_000;
@@ -63,7 +63,8 @@ export function signingSender(env: Env, account: PrivateKeyAccount) {
   return { client, send };
 }
 
-export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
+/** @param opts.deadline Unix ms the minute's chain must be done by: receipt waits end by then, and no alignment starts after. */
+export async function runKeeper(env: Env, opts: { deadline?: number } = {}): Promise<KeeperRunSummary> {
   const startedAt = Date.now();
   const finish = async (
     keeper: string | null,
@@ -180,7 +181,7 @@ export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
     sent.map(async ({ index, hash }) => {
       const feed = results[index]!.feed;
       try {
-        const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
+        const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: receiptWait(RECEIPT_TIMEOUT_MS, opts.deadline) });
         if (receipt.status !== 'success') results[index] = { feed, action: 'failed', error: `tx ${hash} reverted` };
       } catch (err) {
         results[index] = { feed, action: 'failed', error: `tx ${hash}: ${shortError(err)}` };
@@ -191,14 +192,16 @@ export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
   // After the oracle moves (and after users' own trades), pull the pools back to it, as mainnet arbitrageurs would.
   const mm = marketMaker(env);
   let align: KeeperAlign | undefined;
-  if (mm) {
+  if (mm && Date.now() > (opts.deadline ?? Infinity)) {
+    align = { action: 'skipped', reason: 'out of time' };
+  } else if (mm) {
     try {
       const pools = await publicClient.readContract({ address: mm, abi: MARKET_MAKER_ABI, functionName: 'misaligned' });
       if (pools.length === 0) {
         align = { action: 'skipped', reason: 'pools at the oracle price' };
       } else {
         const hash = await send(mm, encodeFunctionData({ abi: MARKET_MAKER_ABI, functionName: 'alignAll' }), 'align');
-        const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
+        const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: receiptWait(RECEIPT_TIMEOUT_MS, opts.deadline) });
         align =
           receipt.status === 'success'
             ? { action: 'aligned', pools: pools.map(Number), txHash: hash }

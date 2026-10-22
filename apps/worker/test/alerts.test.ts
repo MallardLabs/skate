@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ALERTS_CRON, LINK_RATE_LIMIT, REMIND_AFTER_MS, thresholdFor, THRESHOLDS, YIELD_THRESHOLDS, yieldThreshold } from '../src/alerts/config';
+import { LINK_RATE_LIMIT, REMIND_AFTER_MS, thresholdFor, THRESHOLDS, YIELD_THRESHOLDS, yieldThreshold } from '../src/alerts/config';
 import {
   alertMessage,
   checkSubscription,
@@ -310,7 +310,8 @@ describe('routes', () => {
   it('allows POST in CORS preflights and only on the POST routes', async () => {
     const pre = await call({}, '/v1/alerts/telegram/link', { method: 'OPTIONS' });
     expect(pre.headers.get('access-control-allow-methods')).toContain('POST');
-    expect((await call({}, '/v1/alerts/telegram/link')).status).toBe(405);
+    // GET is the link's status (alerts/routes.ts); a method no alert route takes is refused.
+    expect((await call({}, '/v1/alerts/telegram/link', { method: 'PUT' })).status).toBe(405);
     expect((await call({}, '/v1/funding', { method: 'POST', body: '{}' })).status).toBe(405);
   });
 
@@ -348,23 +349,29 @@ describe('routes', () => {
 });
 
 describe('scheduled', () => {
-  const run = async (cron: string) => {
+  const run = async (scheduledTime: number) => {
     const pending: Promise<unknown>[] = [];
     const ctx = { waitUntil: (p: Promise<unknown>) => pending.push(p) } as unknown as ExecutionContext;
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    await worker.scheduled!({ cron, scheduledTime: T0, type: 'scheduled', noRetry: () => {} } as never, {}, ctx);
+    await worker.scheduled!({ cron: '* * * * *', scheduledTime, type: 'scheduled', noRetry: () => {} } as never, {}, ctx);
     await Promise.all(pending);
-    return log.mock.calls.map((c) => String(c[0]));
+    const lines = log.mock.calls.map((c) => String(c[0]));
+    log.mockRestore();
+    return lines;
   };
 
-  it('runs the alerts on their own trigger, and the price keeper then the rate keeper on the other', async () => {
-    const alertsLogs = await run(ALERTS_CRON);
-    expect(alertsLogs).toEqual([expect.stringContaining('[alerts]')]);
-    expect(alertsLogs[0]).toContain('skipped (alerts not configured)');
-    expect(await run('* * * * *')).toEqual([expect.stringContaining('[keeper]'), expect.stringContaining('[rates]')]);
+  it('ends the minute cron with the alerts on every fifth minute', async () => {
+    // T0 is :40.
+    const lines = await run(T0);
+    expect(lines).toEqual([expect.stringContaining('[keeper]'), expect.stringContaining('[rates]'), expect.stringContaining('[alerts]')]);
+    expect(lines[2]).toContain('skipped (alerts not configured)');
   });
 
-  it('matches a cron trigger in wrangler.jsonc', () => {
-    expect(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8')).toContain(`"${ALERTS_CRON}"`);
+  it('runs no alerts on the other minutes', async () => {
+    expect(await run(T0 + 60_000)).toEqual([expect.stringContaining('[keeper]'), expect.stringContaining('[rates]')]);
+  });
+
+  it('has one cron trigger, every minute, so the alerts never run beside the keeper', () => {
+    expect(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8')).toContain('"crons": ["* * * * *"]');
   });
 });
