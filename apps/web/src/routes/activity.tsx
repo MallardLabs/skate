@@ -7,7 +7,7 @@ import { ActivityRow, matchesFilter, type ActivityFilter } from "../components/a
 import { MainnetOnlyTestnet } from "../components/mainnet/MainnetViews";
 import { NetworkStateCard, stateAction, StateCard } from "../components/StateCard";
 import { Skeleton } from "../components/ui";
-import { priceKey, useActivity, useActivityPrices } from "../lib/activity";
+import { priceAtFor, useActivity, useActivityPrices } from "../lib/activity";
 import { cn } from "../lib/cn";
 import { openConnect } from "../lib/connect";
 import { useViewNetwork } from "../lib/network";
@@ -136,7 +136,13 @@ function Activity() {
                 </h2>
                 <ul className="mt-1.5 rounded-[22px] border border-line bg-panel p-1.5">
                   {day.items.map((i, k) => (
-                    <ActivityRow key={`${i.txHash}:${i.market?.id ?? "auth"}`} item={i} chainId={status.chainId} index={k} price={prices.get(priceKey(i))} />
+                    <ActivityRow
+                      key={`${i.txHash}:${i.market?.id ?? "auth"}`}
+                      item={i}
+                      chainId={status.chainId}
+                      index={k}
+                      priceAt={priceAtFor(prices, i)}
+                    />
                   ))}
                 </ul>
               </section>

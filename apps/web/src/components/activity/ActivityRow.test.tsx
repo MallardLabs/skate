@@ -1,6 +1,6 @@
 /**
- * Activity rows show what each collateral change was worth in USD at its own block (B:QA-should-fix), and name the
- * Morpho adapter authorization for what it is (B:L-20).
+ * Activity rows show what each collateral change was worth in USD at its own block (B:QA-should-fix), a chunk order's
+ * every fill at its own block's price (A:F-09), and name the Morpho adapter authorization for what it is (B:L-20).
  */
 import { usdToOraclePrice, type ActivityItem } from "@skate/sdk";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -21,17 +21,37 @@ const item = (over: Partial<ActivityItem>): ActivityItem => ({
 
 describe("USD values on Activity (B:QA-should-fix)", () => {
   it("values a collateral change at its block's oracle price", () => {
-    const texts = amountParts(item({}), usdToOraclePrice(nvda, 180)).map((p) => p.text);
+    const texts = amountParts(item({}), () => usdToOraclePrice(nvda, 180)).map((p) => p.text);
     expect(texts[0]).toBe("+2 NVDA ($360.00)");
   });
 
   it("values what a liquidation seized", () => {
     const liq = item({ kind: "liquidation", liquidation: { liquidator: nvda.collateral.address, repaid: 100n * 10n ** 6n, seized: E18, badDebt: 0n } });
-    expect(amountParts(liq, usdToOraclePrice(nvda, 180))[0]!.text).toBe("−1 NVDA seized ($180.00)");
+    expect(amountParts(liq, () => usdToOraclePrice(nvda, 180))[0]!.text).toBe("−1 NVDA seized ($180.00)");
   });
 
   it("shows token amounts alone until the price is known", () => {
     expect(amountParts(item({}))[0]!.text).toBe("+2 NVDA");
+  });
+});
+
+describe("a chunk order's worth, each fill at its own price (A:F-09)", () => {
+  const fill = (blockNumber: bigint) => ({ blockNumber, collateralDelta: E18, debtDelta: 0n, fee: 0n, feeCollateral: 0n });
+  // Placed at block 100 with its first chunk, then filled at 101 and 102: one entry whose totals hold all three.
+  const order = item({ collateralDelta: 3n * E18, debtDelta: 0n, chunks: { total: 3, parts: [], ended: true, fills: [fill(101n), fill(102n)] } });
+  const usd = new Map([
+    [100n, 100],
+    [101n, 110],
+    [102n, 120],
+  ]);
+  const priceAt = (b: bigint) => (usd.has(b) ? usdToOraclePrice(nvda, usd.get(b)!) : undefined);
+
+  it("adds up each chunk at its own block's price", () => {
+    expect(amountParts(order, priceAt)[0]!.text).toBe("+3 NVDA ($330.00)");
+  });
+
+  it("shows no value when a fill can't be priced, rather than a wrong one", () => {
+    expect(amountParts(order, (b) => (b === 102n ? undefined : priceAt(b)))[0]!.text).toBe("+3 NVDA");
   });
 });
 

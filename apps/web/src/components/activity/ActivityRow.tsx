@@ -14,6 +14,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { m } from "motion/react";
+import { collateralWorth } from "../../lib/activity";
 import { cn } from "../../lib/cn";
 import { fmtToken, fmtUsd, shortAddr } from "../../lib/format";
 import { isYieldMarket } from "../../lib/skate";
@@ -94,19 +95,21 @@ interface Part {
 }
 
 /**
- * The amounts line: collateral and debt deltas, liquidation details, and the position afterwards. With `price` (the
- * oracle's at the item's block), a collateral change shows what it was worth then.
+ * The amounts line: collateral and debt deltas, liquidation details, and the position afterwards. With `priceAt` (the
+ * oracle's price at a block), a collateral change shows what it was worth then: a chunk order's every fill at its own
+ * block's price.
  */
-export function amountParts(i: ActivityItem, price?: bigint): Part[] {
+export function amountParts(i: ActivityItem, priceAt?: (block: bigint) => bigint | undefined): Part[] {
   const mk = i.market;
   if (!mk) return [{ text: i.authorized === false ? "It can't manage your Morpho positions now" : "It can manage your Morpho positions" }];
   const sym = mk.symbol;
   const dec = mk.collateral.decimals;
-  const worth = (raw: bigint) => (price === undefined ? "" : ` (${fmtUsd(Number(collateralValue(abs(raw), price)) / 1e6, { cents: true })})`);
+  const usd = (raw: bigint | undefined) => (raw === undefined ? "" : ` (${fmtUsd(Number(raw) / 1e6, { cents: true })})`);
   const parts: Part[] = [];
   if (i.kind === "liquidation" && i.liquidation) {
     const l = i.liquidation;
-    parts.push({ text: `−${fmtToken(l.seized, dec, 4)} ${sym} seized${worth(l.seized)}`, tone: "down" });
+    const price = priceAt?.(i.blockNumber);
+    parts.push({ text: `−${fmtToken(l.seized, dec, 4)} ${sym} seized${usd(price === undefined ? undefined : collateralValue(l.seized, price))}`, tone: "down" });
     parts.push({ text: `${fmtToken(l.repaid, 6, 2)} USDG repaid` });
     if (l.badDebt > 0n) parts.push({ text: `${fmtToken(l.badDebt, 6, 2)} USDG bad debt`, tone: "down" });
     parts.push({ text: `by ${shortAddr(l.liquidator)}`, wide: true });
@@ -120,7 +123,7 @@ export function amountParts(i: ActivityItem, price?: bigint): Part[] {
     parts.push({ text: "no swap", wide: true });
     return parts;
   }
-  if (i.collateralDelta !== 0n) parts.push({ text: `${signed(i.collateralDelta, dec, 4)} ${sym}${worth(i.collateralDelta)}` });
+  if (i.collateralDelta !== 0n) parts.push({ text: `${signed(i.collateralDelta, dec, 4)} ${sym}${usd(priceAt && collateralWorth(i, priceAt))}` });
   if (i.debtDelta !== 0n)
     parts.push({ text: `${fmtToken(abs(i.debtDelta), 6, 2)} USDG ${i.debtDelta > 0n ? "borrowed" : "repaid"}` });
   // skate9's fee on the trade (a "fee" entry from an older account is all fee already).
@@ -134,7 +137,17 @@ export function amountParts(i: ActivityItem, price?: bigint): Part[] {
   return parts;
 }
 
-export function ActivityRow({ item: i, chainId, index, price }: { item: ActivityItem; chainId: number; index: number; price?: bigint }) {
+export function ActivityRow({
+  item: i,
+  chainId,
+  index,
+  priceAt,
+}: {
+  item: ActivityItem;
+  chainId: number;
+  index: number;
+  priceAt?: (block: bigint) => bigint | undefined;
+}) {
   const sym = i.market?.symbol;
   const liquidated = i.kind === "liquidation";
   const Badge = BADGE[i.kind];
@@ -145,7 +158,7 @@ export function ActivityRow({ item: i, chainId, index, price }: { item: Activity
   const title = c
     ? `${base} in ${c.total} chunks${!c.ended ? `, ${c.parts.length} so far` : c.parts.length < c.total ? `, stopped at ${c.parts.length}` : ""}`
     : base;
-  const parts = amountParts(i, price);
+  const parts = amountParts(i, priceAt);
   const href = explorerTxUrl(chainId, i.txHash);
   const time = i.timestamp ? timeFmt.format(new Date(i.timestamp * 1000)) : null;
 

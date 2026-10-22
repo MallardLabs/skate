@@ -41,7 +41,7 @@ interface Part {
 }
 
 /** An entry's parts: a chunk order's placing transaction (its totals less the fills) and each later fill. */
-function partsOf(i: ActivityItem): Part[] {
+export function partsOf(i: ActivityItem): Part[] {
   const fills = i.chunks?.fills ?? [];
   const own: Part = { blockNumber: i.blockNumber, collateralDelta: i.collateralDelta, debtDelta: i.debtDelta, fee: i.fee ?? 0n, feeCollateral: i.feeCollateral ?? 0n };
   for (const f of fills) {
