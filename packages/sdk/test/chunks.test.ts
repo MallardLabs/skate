@@ -4,7 +4,7 @@
  */
 import { decodeFunctionData, getAddress } from "viem";
 import { describe, expect, it } from "vitest";
-import { accountAbi } from "../src/abis";
+import { accountAbiV8 } from "../src/abis";
 import type { AccountHolder } from "../src/account";
 import { accountOpenChunkedTx, MAX_CHUNKS, nextChunk, planChunks } from "../src/chunks";
 import { poolKeyFor, type SkateDeployment, type SkateMarket } from "../src/deployments";
@@ -37,8 +37,9 @@ const deployment: SkateDeployment = {
   uniswap: { poolManager: ZERO, v4Quoter: ZERO, universalRouter: ROUTER },
   marketMaker: null,
   usdg: USDG,
-  accounts: { factory: ZERO, implementation: ZERO },
+  accounts: { factory: ZERO, implementation: ZERO, version: 8 },
   previousAccounts: null,
+  olderAccounts: [],
   vaultRouter: null,
   markets: [market],
 };
@@ -110,7 +111,7 @@ describe("planChunks", () => {
     const account: AccountHolder = { kind: "account", address: ACCOUNT, deployed: true };
     const tx = accountOpenChunkedTx({ deployment, market, account }, plan);
     expect(tx.to).toBe(ACCOUNT);
-    expect(decodeFunctionData({ abi: accountAbi, data: tx.data }).functionName).toBe("openChunked");
+    expect(decodeFunctionData({ abi: accountAbiV8, data: tx.data }).functionName).toBe("openChunked");
 
     expect(nextChunk({ loanLeft: 9n, borrowLeft: 18n, chunksLeft: 3 })).toEqual({ loanIn: 3n, borrow: 6n });
     expect(nextChunk({ loanLeft: 7n, borrowLeft: 5n, chunksLeft: 1 })).toEqual({ loanIn: 7n, borrow: 5n });

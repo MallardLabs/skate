@@ -1,7 +1,7 @@
 import { concat, encodeFunctionData, getContractAddress, keccak256, maxUint256, pad, type Address, type Hex, type PublicClient } from "viem";
-import { accountAbi, accountFactoryAbi, vaultRouterAbi } from "./abis";
+import { accountAbi, accountAbiV71, accountAbiV8, accountFactoryAbi, vaultRouterAbi, type AccountVersion } from "./abis";
 import type { DeleverageArgs, OpenArgs, RepayArgs, SignedAuthorization } from "./bundles";
-import type { SkateDeployment, SkateMarket } from "./deployments";
+import type { AccountsDeployment, SkateDeployment, SkateMarket } from "./deployments";
 import { assertSkatePool, encodeRouterSwap, MAX_BUY_TOLERANCE_BPS, MAX_SELL_TOLERANCE_BPS, type SwapBounds } from "./swap";
 
 /**
@@ -23,6 +23,20 @@ export interface AccountHolder {
   deployed: boolean;
   /** The wallet's account on the previous skate9 version: its positions are there to be moved to the current one. */
   previous?: boolean;
+  /**
+   * The account's version, which picks the ABI its calls are encoded with. Absent: the deployment's previous version
+   * when `previous`, else its current one.
+   */
+  version?: AccountVersion;
+}
+
+/** The version of `holder`'s account (null for the wallet): its own, or the one the deployment gives it. */
+export function holderVersion(d: SkateDeployment, holder: Holder): AccountVersion | null {
+  if (holder.kind === "wallet") return null;
+  if (holder.version !== undefined) return holder.version;
+  const v = holder.previous ? d.previousAccounts?.version : d.accounts?.version;
+  if (v === undefined) throw new Error("This deployment has no skate9 accounts");
+  return v;
 }
 
 /** ERC-1167 minimal proxy creation code around `implementation` (OpenZeppelin Clones). */
@@ -30,7 +44,7 @@ const cloneInitCode = (implementation: Address): Hex =>
   concat(["0x3d602d80600a3d3981f3363d3d373d3d3d363d73", implementation, "0x5af43d82803e903d91602b57fd5bf3"]);
 
 /** The account address for `owner`, deployed or not (the factory's accountOf, computed offline). */
-export function predictAccount(accounts: NonNullable<SkateDeployment["accounts"]>, owner: Address): Address {
+export function predictAccount(accounts: Pick<AccountsDeployment, "factory" | "implementation">, owner: Address): Address {
   return getContractAddress({
     opcode: "CREATE2",
     from: accounts.factory,
@@ -52,7 +66,7 @@ export async function readHolder(client: PublicClient, d: SkateDeployment, owner
   if (!d.accounts) return { kind: "wallet", address: owner };
   const address = predictAccount(d.accounts, owner);
   const code = await client.getCode({ address });
-  return { kind: "account", address, deployed: !!code && code !== "0x" };
+  return { kind: "account", address, deployed: !!code && code !== "0x", version: d.accounts.version };
 }
 
 /** One route step for SkateAccount: an allowlisted router, how it's paid, and the call. */
@@ -168,12 +182,89 @@ export function routeTolerance(m: SkateMarket, maxLossBps: number, side: "buy" |
 }
 
 /**
- * Open or increase through the account. `a` and `maxLossBps` come from planIncrease (its args and preview); `leg`
- * defaults to the market's own route (marketLeg: its Uniswap pool, or its vault).
+ * An open's arguments for a skate9 account: the planner's, plus the highest LTV (WAD) the buy may leave the position
+ * at. A v9 account reverts a buy that lands above it, so an open sized on a wrong read of the position can't land
+ * deeper than the owner chose. Older versions have no such check.
  */
-export function accountOpenTx(ctx: AccountContext, a: OpenArgs, maxLossBps: number, leg?: SwapLeg): TxRequest {
+export type AccountOpenArgs = OpenArgs & { maxLtv?: bigint };
+
+/** SkateAccount ChunkParams, as encoded. */
+export interface ChunkRest {
+  depositLoan: bigint;
+  borrowAssets: bigint;
+  chunks: number;
+  maxOracleDeviationBps: number;
+  minInterval: number;
+  deadline: number;
+  maxLtv: bigint;
+}
+
+/**
+ * open (or openChunked, with `rest`) calldata for a `version` account: v7.1 has no fee cap, v9 adds the LTV ceiling,
+ * which a v9 buy must carry (under the market's LLTV).
+ */
+export function encodeOpen(
+  version: AccountVersion,
+  m: SkateMarket,
+  a: AccountOpenArgs,
+  maxOracleDeviationBps: number,
+  swap: SwapLeg,
+  rest?: ChunkRest,
+): Hex {
+  const base = {
+    market: m.params,
+    depositCollateral: a.equityCollateral,
+    depositLoan: a.equityLoan,
+    borrowAssets: a.borrowAssets,
+    minCollateralOut: a.minCollateralOut,
+    maxOracleDeviationBps,
+    deadline: a.deadline,
+    swap,
+  };
+  if (version >= 9) {
+    // Ignored on chain when adding collateral alone.
+    const buys = a.borrowAssets + a.equityLoan > 0n;
+    const maxLtv = a.maxLtv ?? 0n;
+    if (buys && (maxLtv <= 0n || maxLtv > m.params.lltv)) throw new Error("A v9 open needs its LTV ceiling (maxLtv), at most the LLTV");
+    const p = { ...base, maxFeeBps: a.maxFeeBps ?? 0, maxLtv: buys ? maxLtv : 0n };
+    return rest
+      ? encodeFunctionData({ abi: accountAbi, functionName: "openChunked", args: [p, rest] })
+      : encodeFunctionData({ abi: accountAbi, functionName: "open", args: [p] });
+  }
+  if (version >= 8) {
+    const p = { ...base, maxFeeBps: a.maxFeeBps ?? 0 };
+    return rest
+      ? encodeFunctionData({ abi: accountAbiV8, functionName: "openChunked", args: [p, rest] })
+      : encodeFunctionData({ abi: accountAbiV8, functionName: "open", args: [p] });
+  }
+  if (version >= 7.1) {
+    return rest
+      ? encodeFunctionData({ abi: accountAbiV71, functionName: "openChunked", args: [base, rest] })
+      : encodeFunctionData({ abi: accountAbiV71, functionName: "open", args: [base] });
+  }
+  throw new Error(`Can't open on a version ${version} account`);
+}
+
+/**
+ * The version an open on `account` is encoded for. Only the current version's account takes new money: a buy on an
+ * older one is refused (move the position first). Collateral alone may still go in, which only lowers its risk.
+ */
+export function openVersion(d: SkateDeployment, account: AccountHolder, buys: boolean): AccountVersion {
+  const version = holderVersion(d, account)!;
+  const current = !account.previous && version === d.accounts?.version;
+  if (buys && !current) throw new Error("Open on the current account. Move this position first.");
+  return version;
+}
+
+/**
+ * Open or increase through the account. `a` and `maxLossBps` come from planIncrease (its args and preview); `leg`
+ * defaults to the market's own route (marketLeg: its Uniswap pool, or its vault). Encoded for the account's version;
+ * a v9 buy carries `a.maxLtv`.
+ */
+export function accountOpenTx(ctx: AccountContext, a: AccountOpenArgs, maxLossBps: number, leg?: SwapLeg): TxRequest {
   const { deployment: d, market: m, account } = ctx;
   const amountIn = a.borrowAssets + a.equityLoan;
+  const version = openVersion(d, account, amountIn > 0n);
   const swap =
     amountIn === 0n
       ? NO_SWAP
@@ -183,24 +274,7 @@ export function accountOpenTx(ctx: AccountContext, a: OpenArgs, maxLossBps: numb
           minPriceX36: a.minPriceX36,
           deadline: a.deadline,
         }, a.routeIn));
-  const data = encodeFunctionData({
-    abi: accountAbi,
-    functionName: "open",
-    args: [
-      {
-        market: m.params,
-        depositCollateral: a.equityCollateral,
-        depositLoan: a.equityLoan,
-        borrowAssets: a.borrowAssets,
-        minCollateralOut: a.minCollateralOut,
-        maxOracleDeviationBps: routeTolerance(m, maxLossBps, "buy"),
-        deadline: a.deadline,
-        maxFeeBps: a.maxFeeBps ?? 0,
-        swap,
-      },
-    ],
-  });
-  return viaAccount(d, account, data);
+  return viaAccount(d, account, encodeOpen(version, m, a, routeTolerance(m, maxLossBps, "buy"), swap));
 }
 
 /**
@@ -287,11 +361,11 @@ export function accountMigrateTx(
   revoke?: SignedAuthorization,
   maxFeeBps = 0,
 ): TxRequest {
-  const data = encodeFunctionData({
-    abi: accountAbi,
-    functionName: "migrate",
-    args: [ctx.market.params, source, allow ?? NO_AUTH, revoke ?? NO_AUTH, maxFeeBps],
-  });
+  const args = [ctx.market.params, source, allow ?? NO_AUTH, revoke ?? NO_AUTH] as const;
+  const data =
+    holderVersion(ctx.deployment, ctx.account)! >= 8
+      ? encodeFunctionData({ abi: accountAbi, functionName: "migrate", args: [...args, maxFeeBps] })
+      : encodeFunctionData({ abi: accountAbiV71, functionName: "migrate", args });
 
   return viaAccount(ctx.deployment, ctx.account, data);
 }

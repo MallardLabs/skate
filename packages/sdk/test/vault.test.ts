@@ -4,7 +4,7 @@
  */
 import { decodeFunctionData, getAddress, maxUint256, type Hex, type PublicClient } from "viem";
 import { describe, expect, it } from "vitest";
-import { accountAbi, vaultAbi, vaultRouterAbi } from "../src/abis";
+import { accountAbiV8, vaultAbi, vaultRouterAbi } from "../src/abis";
 import { accountOpenTx, accountReduceTx, marketLeg, routeTolerance, vaultLeg, type AccountHolder } from "../src/account";
 import { planChunks } from "../src/chunks";
 import { poolKeyFor, type SkateDeployment, type SkateMarket } from "../src/deployments";
@@ -61,8 +61,9 @@ const deployment: SkateDeployment = {
   uniswap: { poolManager: ZERO, v4Quoter: ZERO, universalRouter: UNIVERSAL_ROUTER },
   marketMaker: null,
   usdg: USDG,
-  accounts: { factory: ZERO, implementation: ZERO },
+  accounts: { factory: ZERO, implementation: ZERO, version: 8 },
   previousAccounts: null,
+  olderAccounts: [],
   vaultRouter: VAULT_ROUTER,
   markets: [spUSDG, nvda],
 };
@@ -252,7 +253,7 @@ describe("planning a vault loop", () => {
     expect(plan.preview.swapCost).toBeLessThan(10n ** 6n);
 
     const tx = accountOpenTx({ deployment, market: spUSDG, account }, plan.args, plan.preview.maxLossBps);
-    const { args } = decodeFunctionData({ abi: accountAbi, data: tx.data });
+    const { args } = decodeFunctionData({ abi: accountAbiV8, data: tx.data });
     const p = args![0] as { swap: { target: string; prefund: boolean; data: Hex }; minCollateralOut: bigint };
     expect(p.swap.target).toBe(VAULT_ROUTER);
     expect(p.swap.prefund).toBe(true);
@@ -273,7 +274,7 @@ describe("planning a vault loop", () => {
     };
     const plan = await planClose({ snap, position, receive: "loan", quoter: vault, tradeFeeBps: 1 });
     const tx = accountReduceTx({ deployment, market: spUSDG, account }, plan.args, plan.preview.maxLossBps);
-    const { args } = decodeFunctionData({ abi: accountAbi, data: tx.data });
+    const { args } = decodeFunctionData({ abi: accountAbiV8, data: tx.data });
     const p = args![0] as { collateralToSell: bigint; minLoanOut: bigint; swap: { target: string; data: Hex } };
     expect(p.collateralToSell).toBe(maxUint256);
     expect(p.swap.target).toBe(VAULT_ROUTER);

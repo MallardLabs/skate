@@ -20,6 +20,9 @@ export const rawDeployments: RawDeployment[] = [
     "accountImplementation": null,
     "previousAccountFactory": null,
     "previousAccountImplementation": null,
+    "accountVersion": null,
+    "previousAccountVersion": null,
+    "olderAccountFactories": [],
     "vaultRouter": null,
     "markets": [
       {
@@ -33,7 +36,8 @@ export const rawDeployments: RawDeployment[] = [
         "poolFee": 500,
         "poolTickSpacing": 10,
         "poolHooks": "0x0000000000000000000000000000000000000000",
-        "vault": false
+        "vault": false,
+        "preLiquidation": null
       },
       {
         "symbol": "syrupUSDG",
@@ -46,7 +50,8 @@ export const rawDeployments: RawDeployment[] = [
         "poolFee": 800,
         "poolTickSpacing": 5,
         "poolHooks": "0x0000000000000000000000000000000000000000",
-        "vault": false
+        "vault": false,
+        "preLiquidation": null
       },
       {
         "symbol": "MSTR",
@@ -59,7 +64,8 @@ export const rawDeployments: RawDeployment[] = [
         "poolFee": 3000,
         "poolTickSpacing": 60,
         "poolHooks": "0x0000000000000000000000000000000000000000",
-        "vault": false
+        "vault": false,
+        "preLiquidation": null
       },
       {
         "symbol": "NVDA",
@@ -72,7 +78,8 @@ export const rawDeployments: RawDeployment[] = [
         "poolFee": 500,
         "poolTickSpacing": 10,
         "poolHooks": "0x0000000000000000000000000000000000000000",
-        "vault": false
+        "vault": false,
+        "preLiquidation": null
       }
     ]
   },
@@ -94,6 +101,35 @@ export const rawDeployments: RawDeployment[] = [
     "accountImplementation": "0x35b79450E94573BE415A6203dC98A7619B170667",
     "previousAccountFactory": "0x6b61B3f1289814D72e49847051aEEb6eA955Ea0D",
     "previousAccountImplementation": "0x5C90B01Be58AFd592292B8cf21cF1844B0677FfF",
+    "accountVersion": 8,
+    "previousAccountVersion": 7.1,
+    "olderAccountFactories": [
+      {
+        "factory": "0x34d35a52b73F6f8eC547722fe4358fA6EF1767Ac",
+        "implementation": "0xECcCD668d307a27DBac537f76405f5B89a4A7C49",
+        "version": 7
+      },
+      {
+        "factory": "0xEBae54421f6a9c9B5f5a3635D4c77DacDC2F0931",
+        "implementation": "0xdEDB6B95B079Fd7d6309cD3224556292C8273726",
+        "version": 6
+      },
+      {
+        "factory": "0x7f3A996Cf568ceC87bF3ACe5651066Ab8F70612C",
+        "implementation": "0x2Fb9a09D9C783c45f03575F8eD1522a367273e4D",
+        "version": 5
+      },
+      {
+        "factory": "0x6359d8869Fa849D85DF7E22C14016A17752022cD",
+        "implementation": "0x27cEA2031c1B39F6c865197EF743cdbEAF586669",
+        "version": 4
+      },
+      {
+        "factory": "0x35B185994F5Eb7892E8dd8f30C863bA21691f2f5",
+        "implementation": "0xfCd293B135D41DC1aEC3144b580F4d597f2Fd8f3",
+        "version": 3
+      }
+    ],
     "vaultRouter": "0x8f339Bb0972A450e9F671318A063aaC451052180",
     "markets": [
       {
@@ -107,7 +143,8 @@ export const rawDeployments: RawDeployment[] = [
         "poolFee": 500,
         "poolTickSpacing": 10,
         "poolHooks": "0x0000000000000000000000000000000000000000",
-        "vault": false
+        "vault": false,
+        "preLiquidation": "0x2c728b7D0E54d6fC47176Af1A57f09Fd3f199DDB"
       },
       {
         "symbol": "spUSDG",
@@ -120,7 +157,8 @@ export const rawDeployments: RawDeployment[] = [
         "poolFee": 0,
         "poolTickSpacing": 0,
         "poolHooks": "0x0000000000000000000000000000000000000000",
-        "vault": true
+        "vault": true,
+        "preLiquidation": "0x0dA87aAcA0Fe265813fb11937a5651BA76bE32fc"
       },
       {
         "symbol": "syrupUSDG",
@@ -133,7 +171,8 @@ export const rawDeployments: RawDeployment[] = [
         "poolFee": 800,
         "poolTickSpacing": 5,
         "poolHooks": "0x0000000000000000000000000000000000000000",
-        "vault": false
+        "vault": false,
+        "preLiquidation": "0x3A9F8773F7913A7c49653a40C5d90761234355bE"
       },
       {
         "symbol": "MSTR",
@@ -146,7 +185,8 @@ export const rawDeployments: RawDeployment[] = [
         "poolFee": 3000,
         "poolTickSpacing": 60,
         "poolHooks": "0x0000000000000000000000000000000000000000",
-        "vault": false
+        "vault": false,
+        "preLiquidation": "0xD55F99BA4651B75196bd0B869dCb47e3fdffE94C"
       },
       {
         "symbol": "NVDA",
@@ -159,7 +199,8 @@ export const rawDeployments: RawDeployment[] = [
         "poolFee": 500,
         "poolTickSpacing": 10,
         "poolHooks": "0x0000000000000000000000000000000000000000",
-        "vault": false
+        "vault": false,
+        "preLiquidation": "0x3cAB79026623bf1d225c1826177ED1F7C15c62b7"
       }
     ]
   }

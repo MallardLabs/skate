@@ -44,6 +44,7 @@ for (const file of readdirSync(srcDir).filter((f) => /^\d+\.json$/.test(f))) {
       poolTickSpacing: Number(m.poolTickSpacing),
       poolHooks: m.poolHooks,
       vault: m.vault === true,
+      preLiquidation: m.preLiquidation ?? null,
     }))
     .sort((a, b) => rank(a.symbol) - rank(b.symbol) || a.symbol.localeCompare(b.symbol));
   entries.push({
@@ -64,6 +65,15 @@ for (const file of readdirSync(srcDir).filter((f) => /^\d+\.json$/.test(f))) {
     accountImplementation: d.accountImplementation ?? null,
     previousAccountFactory: d.previousAccountFactory ?? null,
     previousAccountImplementation: d.previousAccountImplementation ?? null,
+    accountVersion: d.accountVersion ?? null,
+    previousAccountVersion: d.previousAccountVersion ?? null,
+    olderAccountFactories: (d.olderAccountFactories ?? []).map((f) => {
+      // Each older factory's accounts are found by address prediction, which needs the implementation they clone.
+      if (!f.factory || !f.implementation || typeof f.version !== "number") {
+        throw new Error(`${file}: olderAccountFactories entries need factory, implementation and version`);
+      }
+      return { factory: f.factory, implementation: f.implementation, version: f.version };
+    }),
     vaultRouter: d.vaultRouter ?? null,
     markets,
   });

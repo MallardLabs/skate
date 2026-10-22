@@ -1,6 +1,6 @@
-import { encodeFunctionData, type Address, type Hex, type PublicClient } from "viem";
-import { accountAbi, accountFactoryAbi } from "./abis";
-import { marketLeg, routeTolerance, type AccountContext, type SwapLeg, type TxRequest } from "./account";
+import { decodeFunctionResult, encodeFunctionData, type Address, type Hex, type PublicClient } from "viem";
+import { accountAbi, accountAbiFor, accountFactoryAbi, type AccountVersion } from "./abis";
+import { encodeOpen, marketLeg, openVersion, routeTolerance, type AccountContext, type SwapLeg, type TxRequest } from "./account";
 import type { OpenArgs } from "./bundles";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { BPS, collateralValue, leverageToBps, mulDivDown, ORACLE_PRICE_SCALE, WAD } from "./math";
@@ -267,40 +267,28 @@ export async function planChunks(p: {
   };
 }
 
-/** The owner's transaction: fill the first chunk and place the order (deploying the account if needed). */
+/**
+ * The owner's transaction: fill the first chunk and place the order (deploying the account if needed). On v9 the
+ * first chunk's LTV ceiling is the order's: the order can't be placed with the first chunk above it anyway.
+ */
 export function accountOpenChunkedTx(ctx: AccountContext, plan: ChunkPlan, leg?: SwapLeg): TxRequest {
   const { deployment: d, market: m, account } = ctx;
   const a = plan.first;
+  const version = openVersion(d, account, true);
   const swap =
     leg ??
     marketLeg(d, m, m.loan.address, account.address, { minAmountOut: a.minCollateralOut, minPriceX36: a.minPriceX36, deadline: a.deadline }, a.routeIn);
-  const data = encodeFunctionData({
-    abi: accountAbi,
-    functionName: "openChunked",
-    args: [
-      {
-        market: m.params,
-        depositCollateral: a.equityCollateral,
-        depositLoan: a.equityLoan,
-        borrowAssets: a.borrowAssets,
-        minCollateralOut: a.minCollateralOut,
-        maxOracleDeviationBps: routeTolerance(m, plan.firstMaxLossBps, "buy"),
-        deadline: a.deadline,
-        maxFeeBps: a.maxFeeBps ?? 0,
-        swap,
-
-      },
-      {
-        depositLoan: plan.rest.depositLoan,
-        borrowAssets: plan.rest.borrowAssets,
-        chunks: plan.rest.chunks,
-        maxOracleDeviationBps: routeTolerance(m, plan.rest.maxOracleDeviationBps, "buy"),
-        minInterval: plan.rest.minInterval,
-        deadline: Number(plan.rest.deadline),
-        maxLtv: plan.rest.maxLtv,
-      },
-    ],
-  });
+  const rest = {
+    depositLoan: plan.rest.depositLoan,
+    borrowAssets: plan.rest.borrowAssets,
+    chunks: plan.rest.chunks,
+    maxOracleDeviationBps: routeTolerance(m, plan.rest.maxOracleDeviationBps, "buy"),
+    minInterval: plan.rest.minInterval,
+    deadline: Number(plan.rest.deadline),
+    maxLtv: plan.rest.maxLtv,
+  };
+  const first = { ...a, maxLtv: plan.rest.maxLtv };
+  const data = encodeOpen(version, m, first, routeTolerance(m, plan.firstMaxLossBps, "buy"), swap, rest);
   if (account.deployed) return { to: account.address, data };
   if (!d.accounts) throw new Error("This deployment has no skate9 accounts");
   return { to: d.accounts.factory, data: encodeFunctionData({ abi: accountFactoryAbi, functionName: "createAndCall", args: [data] }) };
@@ -325,20 +313,42 @@ export interface ChunkOrder {
   deadline: number;
   /** Highest LTV (WAD) a fill may leave the position at; 0 on an older account version without the ceiling. */
   maxLtv: bigint;
-  /** skate9's fee when the order was placed: no fill pays more (v8). */
+  /**
+   * skate9's fee when the order was placed: no fill pays more (v8 on). v7.1 orders have no cap of their own, so they
+   * read MAX_FEE_BPS, which leaves the fee in force to apply.
+   */
   feeBps: number;
+  /** v9: the position's collateral after the last fill. Less at the next fill (a trim or a liquidation) ends the order. */
+  collateralAfter?: bigint;
+  /** v9: the factory's price guard the order was placed under (its guardAt index + 1); fills must pass it too. */
+  guard?: number;
 }
 
-/** The account's live orders, for markets this deployment knows. Empty for an undeployed account. */
-export async function readOrders(client: PublicClient, d: SkateDeployment, account: Address): Promise<ChunkOrder[]> {
-  const code = await client.getCode({ address: account });
-  if (!code || code === "0x") return [];
-  const [ids, orders] = await client.readContract({ address: account, abi: accountAbi, functionName: "liveOrders" });
+/** The most skate9 fee any account factory charges (SkateAccountFactory.MAX_FEE_BPS). */
+export const MAX_FEE_BPS = 100;
+
+type RawOrder = {
+  loanLeft: bigint;
+  borrowLeft: bigint;
+  chunksLeft: number;
+  chunksTotal: number;
+  maxOracleDeviationBps: number;
+  minInterval: number;
+  lastFill: number;
+  deadline: number;
+  maxLtv: bigint;
+  feeBps?: number;
+  collateralAfter?: bigint;
+  guard?: number;
+};
+
+/** liveOrders' (ids, orders), any version, as ChunkOrders for markets this deployment lists (others are skipped). */
+function toChunkOrders(d: Pick<SkateDeployment, "markets">, ids: readonly Hex[], orders: readonly RawOrder[]): ChunkOrder[] {
   const out: ChunkOrder[] = [];
-  ids.forEach((id: Hex, i: number) => {
+  ids.forEach((id, i) => {
     const market = d.markets.find((m) => m.id.toLowerCase() === id.toLowerCase());
-    const o = orders[i]!;
-    if (!market) return;
+    const o = orders[i];
+    if (!market || !o) return;
     out.push({
       market,
       loanLeft: o.loanLeft,
@@ -350,10 +360,41 @@ export async function readOrders(client: PublicClient, d: SkateDeployment, accou
       lastFill: Number(o.lastFill),
       deadline: Number(o.deadline),
       maxLtv: o.maxLtv,
-      feeBps: Number(o.feeBps),
+      feeBps: o.feeBps === undefined ? MAX_FEE_BPS : Number(o.feeBps),
+      ...(o.collateralAfter !== undefined && { collateralAfter: o.collateralAfter, guard: Number(o.guard) }),
     });
   });
   return out;
+}
+
+/**
+ * A `version` account's liveOrders() return data (from eth_call, or a multicall with liveOrdersAbiFor) as ChunkOrders,
+ * for markets this deployment lists. Throws when the data isn't that version's shape.
+ */
+export function decodeLiveOrders(version: AccountVersion, raw: Hex, d: Pick<SkateDeployment, "markets">): ChunkOrder[] {
+  const [ids, orders] = decodeFunctionResult({ abi: accountAbiFor(version) as typeof accountAbi, functionName: "liveOrders", data: raw });
+  return toChunkOrders(d, ids, orders as readonly RawOrder[]);
+}
+
+/**
+ * The account's live orders, for markets this deployment knows, read with its version's ABI (default: the
+ * deployment's current version). Empty for an undeployed account.
+ */
+export async function readOrders(
+  client: PublicClient,
+  d: SkateDeployment,
+  account: Address,
+  version: AccountVersion | undefined = d.accounts?.version,
+): Promise<ChunkOrder[]> {
+  if (version === undefined) return [];
+  const code = await client.getCode({ address: account });
+  if (!code || code === "0x") return [];
+  const [ids, orders] = await client.readContract({
+    address: account,
+    abi: accountAbiFor(version) as typeof accountAbi,
+    functionName: "liveOrders",
+  });
+  return toChunkOrders(d, ids, orders as readonly RawOrder[]);
 }
 
 /** The next chunk's amounts, exactly as SkateAccount.fillChunk splits what's left. */

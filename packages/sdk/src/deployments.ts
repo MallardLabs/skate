@@ -1,4 +1,5 @@
 import { defineChain, type Address, type Hex } from "viem";
+import type { AccountVersion } from "./abis";
 import { rawDeployments } from "./deployments.generated";
 
 export const robinhoodTestnet = defineChain({
@@ -48,6 +49,15 @@ export interface RawMarket {
   poolHooks: string;
   /** True when the collateral is an ERC-4626 vault on the loan token (spUSDG): it has no feed and no pool. */
   vault?: boolean;
+  /** The market's Morpho PreLiquidation (trim) contract the deployment vetted; null without one. */
+  preLiquidation?: string | null;
+}
+
+/** An account factory older than the previous one, whose accounts may still hold positions. */
+export interface RawAccountFactory {
+  factory: string;
+  implementation: string;
+  version: AccountVersion;
 }
 
 /** Shape written by scripts/sync-deployments.mjs. */
@@ -72,6 +82,11 @@ export interface RawDeployment {
   /** The account version `accountFactory` replaced, whose accounts' positions can move in (null if none). */
   previousAccountFactory?: string | null;
   previousAccountImplementation?: string | null;
+  /** The account versions of accountFactory (absent: 8) and previousAccountFactory (absent: 7.1). */
+  accountVersion?: AccountVersion | null;
+  previousAccountVersion?: AccountVersion | null;
+  /** Factories older than the previous one that may still hold positions, newest first. */
+  olderAccountFactories?: RawAccountFactory[];
   /** SkateVaultRouter, which skate9 accounts buy and sell vault collateral through; null before the first vault market. */
   vaultRouter?: string | null;
   markets: RawMarket[];
@@ -114,6 +129,18 @@ export interface SkateMarket {
    * vault (no feed).
    */
   vault: boolean;
+  /**
+   * The Morpho PreLiquidation contract the deployment pins for this market's trims (null or absent: none). Anything
+   * that leads to a signature trusts a factory's trimmerFor answer only when it is this address.
+   */
+  preLiquidation?: Address | null;
+}
+
+/** One skate9 account version: its factory, the implementation its accounts clone, and the version number. */
+export interface AccountsDeployment {
+  factory: Address;
+  implementation: Address;
+  version: AccountVersion;
 }
 
 /** Robinhood Chain's Uniswap v4 deployment (official on testnet and mainnet, same addresses on both). */
@@ -139,12 +166,17 @@ export interface SkateDeployment {
    * skate9 accounts: positions opened after the factory exists live in a per-wallet account contract (see
    * account.ts). Null on deployments without one, where the wallet itself is the Morpho borrower.
    */
-  accounts: { factory: Address; implementation: Address } | null;
+  accounts: AccountsDeployment | null;
   /**
    * The skate9 account version `accounts` replaced. Its owners move their positions into the new account: the old
    * account authorizes the new one (authorizeSuccessor), then the new one migrates each market in. Null if none.
    */
-  previousAccounts: { factory: Address; implementation: Address } | null;
+  previousAccounts: AccountsDeployment | null;
+  /**
+   * Account versions older than `previousAccounts` whose accounts may still hold positions, newest first. Read them so
+   * no position goes unseen (holders.ts); the app can't act through them.
+   */
+  olderAccounts: AccountsDeployment[];
   /** SkateVaultRouter, which accounts buy and sell vault markets' collateral through; null without vault markets. */
   vaultRouter: Address | null;
   markets: SkateMarket[];
@@ -179,8 +211,13 @@ export function toMarket(r: Pick<RawDeployment, "usdg" | "usdgFeed" | "adaptiveC
     loan: { address: a(r.usdg), symbol: "USDG", decimals: 6, feed: a(r.usdgFeed) },
     pool: poolKeyFor(a(m.collateralToken), a(r.usdg), m.poolFee, m.poolTickSpacing, a(m.poolHooks)),
     vault: !!m.vault,
+    preLiquidation: m.preLiquidation ? a(m.preLiquidation) : null,
   };
 }
+
+/** Versions a deployment file leaves out: it named versions from account v9 on. */
+const DEFAULT_ACCOUNT_VERSION = 8;
+const DEFAULT_PREVIOUS_ACCOUNT_VERSION = 7.1;
 
 function toDeployment(r: RawDeployment): SkateDeployment {
   const a = (x: string) => x as Address;
@@ -196,12 +233,25 @@ function toDeployment(r: RawDeployment): SkateDeployment {
     usdg: a(r.usdg),
     accounts:
       r.accountFactory && r.accountImplementation
-        ? { factory: a(r.accountFactory), implementation: a(r.accountImplementation) }
+        ? {
+            factory: a(r.accountFactory),
+            implementation: a(r.accountImplementation),
+            version: r.accountVersion ?? DEFAULT_ACCOUNT_VERSION,
+          }
         : null,
     previousAccounts:
       r.previousAccountFactory && r.previousAccountImplementation
-        ? { factory: a(r.previousAccountFactory), implementation: a(r.previousAccountImplementation) }
+        ? {
+            factory: a(r.previousAccountFactory),
+            implementation: a(r.previousAccountImplementation),
+            version: r.previousAccountVersion ?? DEFAULT_PREVIOUS_ACCOUNT_VERSION,
+          }
         : null,
+    olderAccounts: (r.olderAccountFactories ?? []).map((f) => ({
+      factory: a(f.factory),
+      implementation: a(f.implementation),
+      version: f.version,
+    })),
     vaultRouter: r.vaultRouter ? a(r.vaultRouter) : null,
     markets: r.markets.map((m) => toMarket(r, m)),
   };

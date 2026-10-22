@@ -1,5 +1,5 @@
 import { BaseError, ContractFunctionRevertedError, type Address, type Hex, type PublicClient } from "viem";
-import { accountFactoryAbi, feedAbi, irmAbi, morphoAbi, oracleAbi, preLiquidationAbi, tokenAbi } from "./abis";
+import { accountFactoryAbi, accountFactoryAbiFor, feedAbi, irmAbi, morphoAbi, oracleAbi, preLiquidationAbi, tokenAbi } from "./abis";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { accrue, rateToApy, supplyApy, toAssetsUp, utilization, type MarketState } from "./math";
 import { oraclePriceToUsd } from "./position";
@@ -30,6 +30,13 @@ export interface MarketGuard {
   minChunk: bigint;
   /** The market's Uniswap v4 pool the factory checks buys against (zero when none). */
   poolId: Hex;
+  /**
+   * v9: the collateral trades in exchange hours (NVDA, MSTR). No keeper fills while the session is closed (Saturday
+   * 00:00 to Monday 02:00 UTC), and in session its feeds may be at most a day and a bit old.
+   */
+  session?: boolean;
+  /** v9: the factory asks the collateral whether its issuer paused the price. */
+  pauseProbe?: boolean;
 }
 
 export interface MarketSnapshot {
@@ -101,12 +108,19 @@ async function readOpenCheck(client: PublicClient, d: SkateDeployment, market: S
 
 async function readGuard(client: PublicClient, d: SkateDeployment, market: SkateMarket): Promise<MarketGuard | null> {
   if (!d.accounts) return null;
-  const g = await client.readContract({ address: d.accounts.factory, abi: accountFactoryAbi, functionName: "guardOf", args: [market.id] });
+  // guardOf's shape is the factory version's (v9 adds two flags), so read it with that version's ABI.
+  const g = (await client.readContract({
+    address: d.accounts.factory,
+    abi: accountFactoryAbiFor(d.accounts.version) as typeof accountFactoryAbi,
+    functionName: "guardOf",
+    args: [market.id],
+  })) as Omit<MarketGuard, "session" | "pauseProbe"> & { session?: boolean; pauseProbe?: boolean };
   return {
     maxAge: [g.maxAge[0], g.maxAge[1], g.maxAge[2], g.maxAge[3]],
     maxPremiumBps: g.maxPremiumBps,
     minChunk: g.minChunk,
-    poolId: (g as { poolId?: Hex }).poolId ?? `0x${"0".repeat(64)}`,
+    poolId: g.poolId ?? `0x${"0".repeat(64)}`,
+    ...(g.session !== undefined && { session: g.session, pauseProbe: !!g.pauseProbe }),
   };
 }
 

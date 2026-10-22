@@ -43,6 +43,7 @@ const deployment = {
   usdg: USDG,
   accounts: null,
   previousAccounts: null,
+  olderAccounts: [],
   vaultRouter: null,
   markets: [market],
 } satisfies SkateDeployment;
