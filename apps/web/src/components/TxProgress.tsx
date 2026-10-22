@@ -91,7 +91,7 @@ export function TxSteps({ steps, chainId, className }: { steps: TxStep[]; chainI
                 {s.label}
               </p>
               <p className={cn("mt-0.5 text-[13px]", s.status === "error" ? "text-down/80 light:text-down" : "text-ink-3")} aria-live="polite">
-                {s.status === "error" ? s.error : (SUB[s.status] ?? s.hint)}
+                {s.status === "error" ? s.error : s.status === "pending" && s.slow ? "Sent, waiting for confirmation" : (SUB[s.status] ?? s.hint)}
               </p>
             </div>
             {url && (

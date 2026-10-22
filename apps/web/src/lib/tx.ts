@@ -1,6 +1,6 @@
-import { authorizationTypedData, tokenAbi, type SignedAuthorization, type SkateDeployment, type TxRequest } from "@skate/sdk";
+import { authorizationTypedData, morphoAbi, tokenAbi, type SignedAuthorization, type SkateDeployment, type TxRequest } from "@skate/sdk";
 import { useCallback, useRef, useState } from "react";
-import { maxUint256, parseSignature, type Address, type Hash, type PublicClient } from "viem";
+import { maxUint256, parseSignature, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { useConfig } from "wagmi";
 import {
   getAccount,
@@ -10,7 +10,8 @@ import {
   waitForTransactionReceipt,
   writeContract,
 } from "wagmi/actions";
-import { friendlyError, type ErrorContext } from "./errors";
+import { friendlyError, SIGN_AGAIN, type ErrorContext } from "./errors";
+import { useRefreshSkate } from "./skate";
 
 export type StepStatus = "todo" | "wallet" | "pending" | "done" | "error";
 
@@ -20,6 +21,8 @@ export interface TxStep {
   hint: string;
   status: StepStatus;
   hash?: Hash;
+  /** Sent, and its receipt is slow to come: it may still land, so nothing is sent again while it's waited for. */
+  slow?: boolean;
   error?: string;
 }
 
@@ -40,13 +43,15 @@ export interface TxJob {
   /** Set when the deposit token's allowance to the spender is short. */
   approve?: ApproveNeed;
   /**
-   * Morpho nonce, set when a wallet-held position's GeneralAdapter1 isn't authorized yet; the signature rides inside
-   * the bundle. Account-held positions never need it.
+   * Set when a wallet-held position's GeneralAdapter1 may not be authorized yet; the signature rides inside the bundle.
+   * Account-held positions never need it. The runner reads the nonce, and whether it's still needed, right before
+   * signing.
    */
   authorizeNonce?: bigint;
   /**
-   * Moving a wallet position into the skate9 account: the wallet signs a Morpho permission for `authorized` (nonce
-   * `nonce`) and its revoke (nonce + 1), and the account uses both in the same transaction.
+   * Moving a wallet position into the skate9 account: the wallet signs a Morpho permission for `authorized` and its
+   * revoke, at the nonce read right before signing (`nonce` is only what the page last saw), and the account uses both
+   * in the same transaction.
    */
   move?: { authorized: Address; nonce: bigint };
   /**
@@ -69,14 +74,33 @@ export interface TxJob {
   errorContext?: ErrorContext;
 }
 
+/** What the runner asks of the wallet and the chain (wagmi's actions in the app). */
+export interface TxIo {
+  /** The wallet's chain now. */
+  chainId: () => number | undefined;
+  switchChain: (chainId: number) => Promise<void>;
+  approve: (token: Address, spender: Address, amount: bigint) => Promise<Hash>;
+  send: (tx: TxRequest, gas: bigint) => Promise<Hash>;
+  sign: (typed: ReturnType<typeof authorizationTypedData>) => Promise<Hex>;
+  /** One wait for the receipt; it may time out or fail like any RPC read. */
+  receipt: (hash: Hash) => Promise<{ status: "success" | "reverted" }>;
+  sleep: (ms: number) => Promise<void>;
+}
+
 /**
  * Gas limit: the node's estimate plus 30%. Actions nest several calls deep (account or Bundler3, then Morpho, its
  * callback, the router and the pool), and under the 63/64 forwarding rule a bare estimate can run out of gas in the
  * innermost call once the state moves by a block. The estimate also simulates, so a revert surfaces its reason here.
  */
-async function estimateTxGas(client: PublicClient, account: Address, tx: TxRequest): Promise<bigint> {
+async function estimateTxGas(client: Pick<PublicClient, "estimateGas">, account: Address, tx: TxRequest): Promise<bigint> {
   return ((await client.estimateGas({ account, to: tx.to, data: tx.data })) * 13n) / 10n;
 }
+
+/** How long a signed Morpho authorization stays usable, from the chain's own clock. */
+export const SIGNATURE_TTL_S = 600n;
+
+/** How long a sent transaction is waited for before the page stops (it says to check the explorer first). */
+const CONFIRM_FOR_MS = 30 * 60_000;
 
 export function planSteps(job: Pick<TxJob, "approve" | "authorizeNonce" | "move" | "prepare" | "submitLabel">): TxStep[] {
   const steps: TxStep[] = [];
@@ -95,8 +119,8 @@ export function planSteps(job: Pick<TxJob, "approve" | "authorizeNonce" | "move"
   if (job.authorizeNonce !== undefined) {
     steps.push({
       id: "authorize",
-      label: "Authorize skate9",
-      hint: "Free signature, no gas",
+      label: "Allow Morpho's adapter",
+      hint: "Free signature. Covers your Morpho positions until you turn it off.",
       status: "todo",
     });
   }
@@ -105,9 +129,148 @@ export function planSteps(job: Pick<TxJob, "approve" | "authorizeNonce" | "move"
   return steps;
 }
 
+/** A move's signatures were used (or overtaken) before it could land: v9 says NotAuthorized, v8's Morpho "unauthorized". */
+const signaturesUsed = (e: unknown, ctx: ErrorContext | undefined) => friendlyError(e, { ...ctx, move: true }) === SIGN_AGAIN;
+
+/**
+ * Runs approve → [prepare] → [sign] → send for one job, reporting each step through `patch`. Once a transaction has a
+ * hash it is waited for until its receipt says how it went: a slow or failing receipt read only marks the step
+ * `slow` (and calls `onPending`, to refresh what the page shows), never failed, so nothing is sent twice. Morpho
+ * signatures take the nonce and the deadline from the chain right before signing. Resolves to the main transaction's
+ * hash, or null if a step failed (that step carries the error).
+ */
+export async function runJob(
+  job: TxJob,
+  io: TxIo,
+  patch: (id: TxStep["id"], p: Partial<TxStep>) => void,
+  hooks: { onPending?: () => void } = {},
+): Promise<Hash | null> {
+  let current: TxStep["id"] = job.approve
+    ? "approve"
+    : job.prepare
+      ? "prepare"
+      : job.authorizeNonce !== undefined
+        ? "authorize"
+        : job.move
+          ? "move"
+          : "submit";
+
+  /** Wait for `hash` on step `id`: through timeouts and RPC errors, until a receipt (or CONFIRM_FOR_MS) says. */
+  const confirm = async (id: TxStep["id"], hash: Hash) => {
+    const since = Date.now();
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const r = await io.receipt(hash);
+        if (r.status !== "success") throw new Error("Transaction reverted.");
+        return;
+      } catch (e) {
+        if (e instanceof Error && e.message === "Transaction reverted.") throw e;
+        if (Date.now() - since > CONFIRM_FOR_MS) throw new Error("Not confirmed yet. Check the explorer before trying again.");
+        patch(id, { status: "pending", hash, slow: true });
+        hooks.onPending?.();
+        await io.sleep(Math.min(2_000 * 2 ** attempt, 15_000));
+      }
+    }
+  };
+
+  const signAuthorization = async (authorized: Address, isAuthorized: boolean, nonce: bigint, deadline: bigint): Promise<SignedAuthorization> => {
+    const message = { authorizer: job.user, authorized, isAuthorized, nonce, deadline };
+    const sig = await io.sign(authorizationTypedData({ chainId: job.chainId, morpho: job.deployment.morpho, ...message }));
+    const { r, s, v, yParity } = parseSignature(sig);
+    return { authorization: message, signature: { v: Number(v ?? BigInt(yParity + 27)), r, s } };
+  };
+  /** The wallet's Morpho nonce and a deadline from the chain's clock, read right before signing. */
+  const freshNonce = async () => {
+    const [nonce, block] = await Promise.all([
+      job.client.readContract({ address: job.deployment.morpho, abi: morphoAbi, functionName: "nonce", args: [job.user] }),
+      job.client.getBlock(),
+    ]);
+    return { nonce, deadline: block.timestamp + SIGNATURE_TTL_S };
+  };
+  /** The move's permission and its revoke, at the nonce now. */
+  const signMove = async (): Promise<[SignedAuthorization, SignedAuthorization]> => {
+    current = "move";
+    patch("move", { status: "wallet" });
+    const { nonce, deadline } = await freshNonce();
+    const pair: [SignedAuthorization, SignedAuthorization] = [
+      await signAuthorization(job.move!.authorized, true, nonce, deadline),
+      await signAuthorization(job.move!.authorized, false, nonce + 1n, deadline),
+    ];
+    patch("move", { status: "done" });
+    return pair;
+  };
+
+  try {
+    if (io.chainId() !== job.chainId) await io.switchChain(job.chainId);
+
+    if (job.approve) {
+      current = "approve";
+      patch("approve", { status: "wallet" });
+      const hash = await io.approve(job.approve.token, job.approve.spender, job.approve.unlimited ? maxUint256 : job.approve.amount);
+      patch("approve", { status: "pending", hash });
+      await confirm("approve", hash);
+      patch("approve", { status: "done", slow: false });
+    }
+
+    if (job.prepare) {
+      current = "prepare";
+      for (const tx of job.prepare.txs) {
+        patch("prepare", { status: "wallet" });
+        const gas = await estimateTxGas(job.client, job.user, tx);
+        const hash = await io.send(tx, gas);
+        patch("prepare", { status: "pending", hash });
+        await confirm("prepare", hash);
+      }
+      patch("prepare", { status: "done", slow: false });
+    }
+
+    let authorization: SignedAuthorization | undefined;
+    if (job.authorizeNonce !== undefined) {
+      current = "authorize";
+      patch("authorize", { status: "wallet" });
+      const ga1 = job.deployment.generalAdapter1;
+      const already = await job.client.readContract({ address: job.deployment.morpho, abi: morphoAbi, functionName: "isAuthorized", args: [job.user, ga1] });
+      if (!already) {
+        const { nonce, deadline } = await freshNonce();
+        authorization = await signAuthorization(ga1, true, nonce, deadline);
+      }
+      patch("authorize", { status: "done" });
+    }
+
+    let move = job.move ? await signMove() : undefined;
+
+    current = "submit";
+    patch("submit", { status: "wallet" });
+    let tx = await job.build(authorization, move);
+    let gas: bigint;
+    try {
+      gas = await estimateTxGas(job.client, job.user, tx);
+    } catch (e) {
+      // The move's signatures were used before it could land (a stale nonce, or someone applied them): sign again once.
+      if (!job.move || !signaturesUsed(e, job.errorContext)) throw e;
+      move = await signMove();
+      current = "submit";
+      patch("submit", { status: "wallet" });
+      tx = await job.build(authorization, move);
+      gas = await estimateTxGas(job.client, job.user, tx);
+    }
+    const hash = await io.send(tx, gas);
+    patch("submit", { status: "pending", hash });
+    await confirm("submit", hash);
+    patch("submit", { status: "done", slow: false });
+    job.onConfirmed?.();
+    return hash;
+  } catch (e) {
+    console.warn("[skate9] transaction step failed", e);
+    patch(current, { status: "error", slow: false, error: friendlyError(e, job.errorContext) });
+    return null;
+  }
+}
+
 /** Runs approve → [sign] → send, tracking each step's status for the stepper. */
 export function useTxRunner(onSuccess?: () => void) {
   const config = useConfig();
+  const refresh = useRefreshSkate();
   const [steps, setSteps] = useState<TxStep[] | null>(null);
   const [running, setRunning] = useState(false);
   const busy = useRef(false);
@@ -122,112 +285,32 @@ export function useTxRunner(onSuccess?: () => void) {
 
   const run = useCallback(
     async (job: TxJob): Promise<Hash | null> => {
+      // Held until the last hash resolves: a transaction that's still waiting for its receipt is never sent again.
       if (busy.current) return null;
       busy.current = true;
       setRunning(true);
       setSteps(planSteps(job));
-      let current: TxStep["id"] = job.approve
-        ? "approve"
-        : job.prepare
-          ? "prepare"
-          : job.authorizeNonce !== undefined
-            ? "authorize"
-            : job.move
-              ? "move"
-              : "submit";
-      const chainId = job.chainId as (typeof config)["chains"][number]["id"];
+      type ChainId = (typeof config)["chains"][number]["id"];
+      const chainId = job.chainId as ChainId;
+      const io: TxIo = {
+        chainId: () => getAccount(config).chainId,
+        switchChain: async (id) => void (await switchChain(config, { chainId: id as ChainId })),
+        approve: (token, spender, amount) => writeContract(config, { address: token, abi: tokenAbi, functionName: "approve", args: [spender, amount], chainId }),
+        send: (tx, gas) => sendTransaction(config, { to: tx.to, data: tx.data, gas, chainId }),
+        sign: (typed) => signTypedData(config, typed),
+        receipt: (hash) => waitForTransactionReceipt(config, { hash, chainId, timeout: 60_000 }),
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      };
       try {
-        if (getAccount(config).chainId !== job.chainId) await switchChain(config, { chainId });
-
-        if (job.approve) {
-          current = "approve";
-          patch("approve", { status: "wallet" });
-          const hash = await writeContract(config, {
-            address: job.approve.token,
-            abi: tokenAbi,
-            functionName: "approve",
-            args: [job.approve.spender, job.approve.unlimited ? maxUint256 : job.approve.amount],
-            chainId,
-          });
-          patch("approve", { status: "pending", hash });
-          const r = await waitForTransactionReceipt(config, { hash, chainId });
-          if (r.status !== "success") throw new Error("Approval reverted.");
-          patch("approve", { status: "done" });
-        }
-
-        if (job.prepare) {
-          current = "prepare";
-          for (const tx of job.prepare.txs) {
-            patch("prepare", { status: "wallet" });
-            const gas = await estimateTxGas(job.client, job.user, tx);
-            const hash = await sendTransaction(config, { to: tx.to, data: tx.data, gas, chainId });
-            patch("prepare", { status: "pending", hash });
-            const r = await waitForTransactionReceipt(config, { hash, chainId });
-            if (r.status !== "success") throw new Error("Transaction reverted.");
-          }
-          patch("prepare", { status: "done" });
-        }
-
-        let authorization: SignedAuthorization | undefined;
-        if (job.authorizeNonce !== undefined) {
-          current = "authorize";
-          patch("authorize", { status: "wallet" });
-          const message = {
-            authorizer: job.user,
-            authorized: job.deployment.generalAdapter1,
-            isAuthorized: true,
-            nonce: job.authorizeNonce,
-            deadline: BigInt(Math.floor(Date.now() / 1000) + 3600),
-          };
-          const typed = authorizationTypedData({ chainId: job.chainId, morpho: job.deployment.morpho, ...message });
-          const sig = await signTypedData(config, typed);
-          const { r, s, v, yParity } = parseSignature(sig);
-          authorization = { authorization: message, signature: { v: Number(v ?? BigInt(yParity + 27)), r, s } };
-          patch("authorize", { status: "done" });
-        }
-
-        let move: [SignedAuthorization, SignedAuthorization] | undefined;
-        if (job.move) {
-          current = "move";
-          patch("move", { status: "wallet" });
-          const sign = async (isAuthorized: boolean, nonce: bigint): Promise<SignedAuthorization> => {
-            const message = {
-              authorizer: job.user,
-              authorized: job.move!.authorized,
-              isAuthorized,
-              nonce,
-              deadline: BigInt(Math.floor(Date.now() / 1000) + 3600),
-            };
-            const sig = await signTypedData(config, authorizationTypedData({ chainId: job.chainId, morpho: job.deployment.morpho, ...message }));
-            const { r, s, v, yParity } = parseSignature(sig);
-            return { authorization: message, signature: { v: Number(v ?? BigInt(yParity + 27)), r, s } };
-          };
-          move = [await sign(true, job.move.nonce), await sign(false, job.move.nonce + 1n)];
-          patch("move", { status: "done" });
-        }
-
-        current = "submit";
-        patch("submit", { status: "wallet" });
-        const tx = await job.build(authorization, move);
-        const gas = await estimateTxGas(job.client, job.user, tx);
-        const hash = await sendTransaction(config, { to: tx.to, data: tx.data, gas, chainId });
-        patch("submit", { status: "pending", hash });
-        const r = await waitForTransactionReceipt(config, { hash, chainId });
-        if (r.status !== "success") throw new Error("Transaction reverted.");
-        patch("submit", { status: "done" });
-        job.onConfirmed?.();
-        onSuccess?.();
+        const hash = await runJob(job, io, patch, { onPending: () => void refresh() });
+        if (hash) onSuccess?.();
         return hash;
-      } catch (e) {
-        console.warn("[skate9] transaction step failed", e);
-        patch(current, { status: "error", error: friendlyError(e, job.errorContext) });
-        return null;
       } finally {
         busy.current = false;
         setRunning(false);
       }
     },
-    [config, onSuccess, patch],
+    [config, onSuccess, patch, refresh],
   );
 
   return { steps, running, run, reset };
