@@ -1,4 +1,5 @@
 import {
+  accountAbi,
   accountFactoryAbi,
   deployments,
   FEED_STALE_AFTER_S,
@@ -9,6 +10,7 @@ import {
   readMarketSnapshot,
   readWallet,
   marketQuoter,
+  morphoAbi,
   tokenAbi,
   type Holder,
   type HolderRef,
@@ -394,6 +396,76 @@ export function useHoldings<T = MarketViews[]>(select?: (ms: MarketViews[]) => T
       const list = deployment!.markets.map((m) => snaps.data![m.symbol]).filter((s): s is MarketSnapshot => !!s);
       return toViews(await readHoldings(client!, deployment!, address as Address, list));
     },
+  });
+}
+
+/** Morpho permissions the wallet and its old accounts may have left on. */
+export interface PermissionState {
+  /**
+   * The wallet's skate9 accounts it has authorized on Morpho: a move's permission whose revoke never landed (a move
+   * that failed after someone applied its signature), or one granted by hand.
+   */
+  walletTo: Address[];
+  /** Morpho's GeneralAdapter1 may act for the wallet: the older bundles' authorization, which lasts until revoked. */
+  adapter: boolean;
+  /** An old account's permission for its successor to take its positions over, still on. */
+  successors: { from: Address; to: Address }[];
+}
+
+export type PermissionOffer = { kind: "account"; account: Address } | { kind: "adapter" } | { kind: "successor"; from: Address; to: Address };
+
+const ZERO_ADDRESS: Address = "0x0000000000000000000000000000000000000000";
+
+/**
+ * Permissions to offer turning off: a wallet permission an account kept; Morpho's adapter, once the wallet holds no
+ * position the older bundles still manage; and an old account's successor permission, once its last market has moved
+ * (not before: each later move needs it). Nothing while any holder couldn't be read.
+ */
+export function permissionOffers(s: PermissionState, views: readonly MarketViews[], d: SkateDeployment): PermissionOffer[] {
+  if (views.some((m) => m.unreadable.length)) return [];
+  const held = new Set(openViews(views).map((v) => v.holder.address.toLowerCase()));
+  const walletHolds = openViews(views).some((v) => v.holder.kind === "wallet");
+  return [
+    ...s.walletTo.map((account): PermissionOffer => ({ kind: "account", account })),
+    ...(s.adapter && d.accounts && !walletHolds ? [{ kind: "adapter" } as const] : []),
+    ...s.successors.filter((g) => !held.has(g.from.toLowerCase())).map((g): PermissionOffer => ({ kind: "successor", ...g })),
+  ];
+}
+
+/** What permissionOffers needs: one read per grant, and each old account's successor. A failed read counts as off. */
+export async function readPermissions(client: PublicClient, d: SkateDeployment, wallet: Address): Promise<PermissionState> {
+  const accounts = holdersOf(d, wallet).filter((r) => r.role !== "wallet");
+  const old = accounts.filter((r) => r.role !== "current");
+  const allowed = (authorizer: Address, authorized: Address) =>
+    client.readContract({ address: d.morpho, abi: morphoAbi, functionName: "isAuthorized", args: [authorizer, authorized] }).catch(() => false);
+  const [walletTo, adapter, next] = await Promise.all([
+    Promise.all(accounts.map((r) => allowed(wallet, r.address))),
+    allowed(wallet, d.generalAdapter1),
+    // successor() has one selector on every version that has it; one that was never deployed answers nothing.
+    Promise.all(old.map((r) => client.readContract({ address: r.address, abi: accountAbi, functionName: "successor" }).catch(() => ZERO_ADDRESS))),
+  ]);
+  const grants = await Promise.all(
+    old.map(async (r, i) => {
+      const to = next[i]!;
+      return to.toLowerCase() !== ZERO_ADDRESS && (await allowed(r.address, to)) ? { from: r.address, to } : null;
+    }),
+  );
+  return {
+    walletTo: accounts.filter((_, i) => walletTo[i]).map((r) => r.address),
+    adapter,
+    successors: grants.filter((g) => g !== null),
+  };
+}
+
+/** The wallet's permissions left on (readPermissions), refreshed after every Skate transaction. */
+export function usePermissions() {
+  const { chainId, deployment, address } = useNetwork();
+  const client = useSkateClient(chainId);
+  return useQuery({
+    queryKey: [...skateKeys.all(chainId), "permissions", address],
+    enabled: !!deployment && !!client && !!address,
+    staleTime: 60_000,
+    queryFn: () => readPermissions(client!, deployment!, address as Address),
   });
 }
 

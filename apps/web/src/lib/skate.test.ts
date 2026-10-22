@@ -203,3 +203,64 @@ describe("a wallet switch never shows the last wallet's positions (A:H674)", () 
     expect(belongsTo(d, other, { kind: "account", address: predictAccount(d.accounts!, owner), deployed: true })).toBe(false);
   });
 });
+
+describe("permissions left on are offered back (B:L-16, B:L-20, A:H660, B:L-15)", () => {
+  const current = ref("current").address;
+  const previous = ref("previous").address;
+  const none = { walletTo: [], adapter: false, successors: [] };
+
+  it("offers turning off a wallet permission the account kept", async () => {
+    const { permissionOffers } = await import("./skate");
+    const views = toViews([market(nvda, holding(ref("current"), E18, 0n, 10))]);
+    expect(permissionOffers({ ...none, walletTo: [current] }, views, d)).toEqual([{ kind: "account", account: current }]);
+  });
+
+  it("offers turning off Morpho's adapter once the wallet holds nothing", async () => {
+    const { permissionOffers } = await import("./skate");
+    const empty = toViews([market(nvda, holding(ref("current"), E18, 0n, 10))]);
+    expect(permissionOffers({ ...none, adapter: true }, empty, d)).toEqual([{ kind: "adapter" }]);
+    // Still a wallet position: its bundles need the adapter.
+    const held = toViews([market(nvda, holding(ref("current"), E18, 0n, 10), [holding(ref("wallet"), E18, 0n, 0)])]);
+    expect(permissionOffers({ ...none, adapter: true }, held, d)).toEqual([]);
+  });
+
+  it("offers taking a successor's permission back only after the old account's last market moved", async () => {
+    const { permissionOffers } = await import("./skate");
+    const grant = { from: previous, to: current };
+    // NVDA moved, MSTR still in the old account: the next move needs the permission, so nothing's offered.
+    const midway = toViews([
+      market(nvda, holding(ref("current"), E18, 0n, 10)),
+      market(mstr, holding(ref("current"), 0n, 0n, 10), [holding(ref("previous"), E18, 0n, 0)]),
+    ]);
+    expect(permissionOffers({ ...none, successors: [grant] }, midway, d)).toEqual([]);
+    const done = toViews([market(nvda, holding(ref("current"), E18, 0n, 10)), market(mstr, holding(ref("current"), E18, 0n, 10))]);
+    expect(permissionOffers({ ...none, successors: [grant] }, done, d)).toEqual([{ kind: "successor", from: previous, to: current }]);
+  });
+
+  it("offers nothing while a market's holders couldn't be read", async () => {
+    const { permissionOffers } = await import("./skate");
+    const views = toViews([market(nvda, holding(ref("current"), E18, 0n, 10), [], [ref("previous")])]);
+    expect(permissionOffers({ walletTo: [], adapter: true, successors: [{ from: previous, to: current }] }, views, d)).toEqual([]);
+  });
+});
+
+describe("reading the permissions left on", () => {
+  it("finds a wallet grant, the adapter, and an old account's grant to its successor", async () => {
+    const { readPermissions } = await import("./skate");
+    const current = ref("current").address;
+    const previous = ref("previous").address;
+    const v4 = ref("older", 4).address;
+    const client = {
+      readContract: async ({ address, functionName, args }: { address: Address; functionName: string; args?: readonly Address[] }) => {
+        if (functionName === "successor") {
+          if (address === previous) return current;
+          if (address === v4) throw new Error("no such function");
+          return "0x0000000000000000000000000000000000000000";
+        }
+        const [from, to] = args!;
+        return (from === owner && (to === current || to === d.generalAdapter1)) || (from === previous && to === current);
+      },
+    } as never;
+    expect(await readPermissions(client, d, owner)).toEqual({ walletTo: [current], adapter: true, successors: [{ from: previous, to: current }] });
+  });
+});

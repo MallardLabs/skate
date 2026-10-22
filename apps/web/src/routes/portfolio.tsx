@@ -4,6 +4,7 @@ import { TriangleAlert } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import type { Hash } from "viem";
 import { MainnetPortfolio } from "../components/mainnet/MainnetViews";
+import { PermissionsStrip } from "../components/portfolio/Permissions";
 import { PositionRow } from "../components/portfolio/PositionRow";
 import { ClosedNotice, ConnectCard, EmptyCard, NetworkCard, RowsSkeleton } from "../components/portfolio/states";
 import { Totals, TotalsSkeleton } from "../components/portfolio/Totals";
@@ -177,6 +178,7 @@ function Portfolio() {
     <div className="mx-auto w-full max-w-[760px] pt-2 sm:pt-4">
       <h1 className="sr-only">Portfolio</h1>
       {closed && isConnected && <ClosedNotice {...closed} className="mb-5" />}
+      {isConnected && status.kind === "ok" && <PermissionsStrip className="mb-5" />}
       {body}
       <ShareSheet open={share.open} onClose={closeShare} data={share.data} />
     </div>
