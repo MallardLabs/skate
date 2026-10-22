@@ -74,6 +74,12 @@ export const SIGNED_BODY_MAX_BYTES = 8 * 1024;
 /** One-time link tokens expire after 15 minutes. */
 export const LINK_TTL_S = 15 * 60;
 
+/**
+ * A signed unlink or level change is kept this long, for /start and the cron to apply to a subscription KV's list()
+ * didn't show yet (list() can lag a new key by a minute or so): a link's lifetime, the lag, and a cron cycle or two.
+ */
+export const CHANGE_TTL_S = 30 * 60;
+
 /** Per IP and route, at most this many signed requests per window (before any signature check or KV use). */
 export const LINK_RATE_LIMIT = 10;
 export const LINK_RATE_WINDOW_S = 10 * 60;

@@ -88,7 +88,7 @@ describe('POST /v1/alerts/telegram/link', () => {
     expect(res.status).toBe(200);
     const { url } = (await res.json()) as { url: string };
     const token = url.match(/^https:\/\/t\.me\/SkateAlertsBot\?start=([A-Za-z0-9_-]{32})$/)?.[1];
-    expect(await consumeLink(asKv(kv), token!)).toEqual({ address: wallet.address, threshold: 1.25 });
+    expect(await consumeLink(asKv(kv), token!)).toEqual({ address: wallet.address, threshold: 1.25, createdAt: expect.any(Number) });
   });
 
   it('takes each signature once', async () => {

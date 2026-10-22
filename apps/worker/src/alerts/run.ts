@@ -6,6 +6,7 @@ import {
   ALERTS_MAX_SENDS,
   ALERTS_RUN_BUDGET_MS,
   alertsConfig,
+  CHANGE_TTL_S,
   MAX_SEND_FAILURES,
   SEND_BACKOFF_MAX_MS,
   SEND_BACKOFF_MS,
@@ -13,6 +14,7 @@ import {
 } from './config';
 import { alertMessage, chatTag, checkSubscription } from './rules';
 import {
+  applyChanges,
   deleteSubscription,
   getRunState,
   listSubscriptions,
@@ -32,7 +34,7 @@ export interface AlertsRunSummary {
   subscriptions: number;
   /** Chats messaged this run. */
   alerted: number;
-  /** Subscriptions removed because the chat blocked the bot, no longer exists, or kept failing. */
+  /** Subscriptions removed because the chat blocked the bot, no longer exists or kept failing, or the wallet turned them off. */
   dropped: number;
   /** Subscriptions with an alert due that this run left for the next: its budget ran out, or Telegram asked to wait. */
   deferred: number;
@@ -74,8 +76,29 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
   const d = alertsDeployment();
   if (!d) return done(`no Skate deployment for chain ${ALERTS_CHAIN_ID} in @skate/sdk`);
 
-  const subs = await listSubscriptions(cfg.kv);
-  s.subscriptions = subs.length;
+  const listed = await listSubscriptions(cfg.kv);
+  s.subscriptions = listed.length;
+  // A signed unlink or level change may have missed a subscription linked just before it: list() lags new keys.
+  const subs: ListedSubscription[] = [];
+  for (const sub of listed) {
+    if (sub.linkedAt === undefined || sub.linkedAt <= nowMs - CHANGE_TTL_S * 1000) {
+      subs.push(sub);
+      continue;
+    }
+    try {
+      const settled = await applyChanges(cfg.kv, sub);
+      if (!settled) {
+        await deleteSubscription(cfg.kv, sub.chatId);
+        s.dropped++;
+        continue;
+      }
+      if (settled !== sub) await putSubscription(cfg.kv, settled, nowMs);
+      subs.push(settled);
+    } catch (err) {
+      s.errors.push(`chat ${chatTag(cfg.webhookSecret, sub.chatId)}: ${errorMessage(err)}`);
+      subs.push(sub);
+    }
+  }
   if (!subs.length) return done();
 
   const { byAddress, errors } = await readHealth(alertsClient(env), d, [...new Set(subs.map((x) => x.address))]);
@@ -123,7 +146,13 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
     }
     if (sent.ok) {
       s.alerted++;
-      const next: Subscription = { address: sub.address, threshold: sub.threshold, chatId, below: check.below };
+      const next: Subscription = {
+        address: sub.address,
+        threshold: sub.threshold,
+        chatId,
+        below: check.below,
+        ...(sub.linkedAt !== undefined && { linkedAt: sub.linkedAt }),
+      };
       await putSubscription(cfg.kv, next);
       return false;
     }

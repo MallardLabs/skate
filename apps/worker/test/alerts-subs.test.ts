@@ -20,7 +20,7 @@ vi.mock('../src/alerts/chain', () => ({
   readOpenPositions: async (_env: unknown, a: string) => (health.positions.get(a) ?? []).filter((p) => p.open),
 }));
 
-const { SUB_REFRESH_BEFORE_S, SUB_TTL_S } = await import('../src/alerts/config');
+const { CHANGE_TTL_S, SUB_REFRESH_BEFORE_S, SUB_TTL_S } = await import('../src/alerts/config');
 const { resetIsolateLimits } = await import('../src/alerts/limits');
 const { alertsMessage } = await import('../src/alerts/message');
 const { alertsFetch } = await import('../src/alerts/routes');
@@ -147,6 +147,83 @@ describe('signed unlink and level', () => {
     // The signature covers the level: another level with it is refused.
     const body = await signed('threshold', 1.05);
     expect((await post('/v1/alerts/telegram/threshold', { ...body, threshold: 1.25 })).status).toBe(401);
+  });
+
+  describe("while KV's list() doesn't show a new key yet", () => {
+    /** list() leaves out these keys, as it can for about a minute after a write elsewhere; get() still sees them. */
+    let unlisted: Set<string>;
+    beforeEach(() => {
+      unlisted = new Set();
+      const list = kv.list;
+      kv.list = async (opts) => {
+        const page = await list(opts);
+        return { ...page, keys: page.keys.filter((k) => !unlisted.has(k.name)) };
+      };
+    });
+    const start = async (token: string, chatId = 42) => (await handleUpdate({ update_id: 1, message: { chat: { id: chatId }, text: `/start ${token}` } }, deps()))?.text;
+
+    it('turning alerts off still ends a chat that pressed Start just before', async () => {
+      health.positions.set(wallet.address, [pos('MSTR', 1.04)]);
+      const { token } = await createLink(asKv(kv), { address: wallet.address, threshold: 1.15 }, now);
+      now += 60_000;
+      await start(token);
+      unlisted.add('sub:42');
+      now += 20_000;
+      expect((await post('/v1/alerts/telegram/unlink', await signed('unlink'))).status).toBe(200);
+
+      unlisted.clear(); // the list catches up before the next run
+      now += 5 * 60_000;
+      expect(await runAlerts(env, now)).toMatchObject({ alerted: 0 });
+      expect(sent).toEqual([]);
+      expect(await getSubscription(asKv(kv), 42)).toBeNull();
+    });
+
+    it("a link asked for before turning alerts off doesn't start them", async () => {
+      const { token } = await createLink(asKv(kv), { address: wallet.address, threshold: 1.15 }, now);
+      unlisted.add(`link:${token}`);
+      now += 20_000;
+      await post('/v1/alerts/telegram/unlink', await signed('unlink'));
+      now += 60_000;
+      expect(await start(token)).toBe('That link has expired. Open Skate and turn on alerts again.');
+      expect(await getSubscription(asKv(kv), 42)).toBeNull();
+
+      // A link asked for after it works.
+      now += 1_000;
+      const again = await createLink(asKv(kv), { address: wallet.address, threshold: 1.15 }, now);
+      expect(await start(again.token)).toContain('Alerts on');
+      now += 5 * 60_000;
+      await runAlerts(env, now);
+      expect(await getSubscription(asKv(kv), 42)).not.toBeNull();
+    });
+
+    it('a level change still reaches a chat that pressed Start just before, or presses it after', async () => {
+      const { token } = await createLink(asKv(kv), { address: wallet.address, threshold: 1.15 }, now);
+      const pending = await createLink(asKv(kv), { address: wallet.address, threshold: 1.15 }, now);
+      now += 60_000;
+      await start(token);
+      unlisted.add('sub:42');
+      now += 20_000;
+      expect((await post('/v1/alerts/telegram/threshold', await signed('threshold', 1.25))).status).toBe(200);
+      expect(await start(pending.token, 7)).toContain('below health 1.25');
+
+      unlisted.clear();
+      now += 5 * 60_000;
+      await runAlerts(env, now);
+      expect(await getSubscription(asKv(kv), 42)).toMatchObject({ threshold: 1.25 });
+      expect(await getSubscription(asKv(kv), 7)).toMatchObject({ threshold: 1.25 });
+    });
+
+    it('the cron reads those changes only for chats linked in the last CHANGE_TTL_S', async () => {
+      const { token } = await createLink(asKv(kv), { address: wallet.address, threshold: 1.15 }, now);
+      await start(token);
+      await runAlerts(env, now);
+      const changeReads = () => kv.ops.filter((o) => /^get (unlinked|level):/.test(o));
+      expect(changeReads()).toHaveLength(4); // two at /start, two in the run
+      kv.ops.length = 0;
+      now += CHANGE_TTL_S * 1000;
+      await runAlerts(env, now);
+      expect(changeReads()).toEqual([]);
+    });
   });
 
   it('GET /v1/alerts/telegram/link?token= says whether Start was pressed', async () => {

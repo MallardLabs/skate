@@ -166,7 +166,7 @@ describe('link tokens', () => {
     const kv = fakeKv(() => T0);
     const { token, expiresAt } = await createLink(asKv(kv), { address: ADDRESS, threshold: 1.15 }, T0);
     expect(expiresAt).toBe(T0 + 15 * 60_000);
-    expect(await consumeLink(asKv(kv), token)).toEqual({ address: ADDRESS, threshold: 1.15 });
+    expect(await consumeLink(asKv(kv), token)).toEqual({ address: ADDRESS, threshold: 1.15, createdAt: T0 });
     expect(await consumeLink(asKv(kv), token)).toBeNull();
   });
 
@@ -240,7 +240,7 @@ describe('handleUpdate', () => {
       text: 'Alerts on for 0x48b8…9cF7 below health 1.15, Earn loops 1.02. /status to check, /stop to turn off.',
       link_preview_options: { is_disabled: true },
     });
-    expect(await getSubscription(asKv(kv), 42)).toEqual({ chatId: 42, address: ADDRESS, threshold: 1.15, below: {}, touchedAt: expect.any(Number) });
+    expect(await getSubscription(asKv(kv), 42)).toEqual({ chatId: 42, address: ADDRESS, threshold: 1.15, below: {}, touchedAt: expect.any(Number), linkedAt: T0 });
     // The token is spent.
     expect((await handleUpdate(update(`/start ${token}`, 7), deps(kv)))?.text).toBe(
       'That link has expired. Open Skate and turn on alerts again.',

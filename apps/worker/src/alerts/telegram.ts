@@ -3,7 +3,7 @@ import type { Address } from 'viem';
 import { errorMessage, UPSTREAM_TIMEOUT_MS } from '../http';
 import { STATUS_RENEW_AFTER_S } from './config';
 import { MESSAGES, parseCommand, startedMessage, statusMessage, type PositionHealth } from './rules';
-import { consumeLink, deleteSubscription, getSubscription, moveSubscription, putSubscription, type AlertsKv } from './store';
+import { applyChanges, consumeLink, deleteSubscription, getSubscription, moveSubscription, putSubscription, type AlertsKv } from './store';
 
 const API = 'https://api.telegram.org';
 
@@ -76,10 +76,14 @@ export async function handleUpdate(update: TelegramUpdate, deps: UpdateDeps, now
       if (!cmd.arg) return reply(chatId, MESSAGES.noToken);
       const link = await consumeLink(deps.kv, cmd.arg);
       if (!link) return reply(chatId, MESSAGES.expired);
+      // The wallet may have turned its alerts off, or changed its level, since it asked for this link.
+      const linked = { address: link.address, threshold: link.threshold, chatId, below: {}, linkedAt: link.createdAt ?? nowMs };
+      const sub = await applyChanges(deps.kv, linked);
+      if (!sub) return reply(chatId, MESSAGES.expired);
       const before = await getSubscription(deps.kv, chatId);
-      await putSubscription(deps.kv, { ...link, chatId, below: {} });
-      const replaced = before && before.address !== link.address ? before.address : undefined;
-      return reply(chatId, startedMessage(link.address, link.threshold, replaced));
+      await putSubscription(deps.kv, sub, nowMs);
+      const replaced = before && before.address !== sub.address ? before.address : undefined;
+      return reply(chatId, startedMessage(sub.address, sub.threshold, replaced));
     }
     case 'stop':
       await deleteSubscription(deps.kv, chatId);

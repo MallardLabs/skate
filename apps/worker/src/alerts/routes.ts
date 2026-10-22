@@ -96,7 +96,7 @@ async function unlinkTelegram(request: Request, env: Env, nowMs: number): Promis
   if (!cfg) return notConfigured();
   const signed = await readSigned(request, env, cfg, 'unlink', nowMs);
   if (signed instanceof Response) return signed;
-  return json({ unlinked: await unlinkAddress(cfg.kv, signed.address) });
+  return json({ unlinked: await unlinkAddress(cfg.kv, signed.address, nowMs) });
 }
 
 /** POST { address, threshold, domain, nonce, expires, signature } (action "threshold"): the wallet's new level. */
@@ -105,7 +105,7 @@ async function setThreshold(request: Request, env: Env, nowMs: number): Promise<
   if (!cfg) return notConfigured();
   const signed = await readSigned(request, env, cfg, 'threshold', nowMs);
   if (signed instanceof Response) return signed;
-  return json({ updated: await setThresholdOf(cfg.kv, signed.address, signed.threshold!) });
+  return json({ updated: await setThresholdOf(cfg.kv, signed.address, signed.threshold!, nowMs) });
 }
 
 /**

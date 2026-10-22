@@ -1,16 +1,20 @@
 // KV layout, all in the ALERTS namespace:
-//   link:<token>       LinkRequest (metadata: its address), then { used: true } once /start spends it; expires after
-//                      LINK_TTL_S either way.
+//   link:<token>       LinkRequest and when it was asked for (metadata: its address), then { used: true } once /start
+//                      spends it; expires after LINK_TTL_S either way.
 //   sub:<chatId>       Subscription, mirrored in the key's metadata so one list() call reads every subscription.
 //                      Expires SUB_TTL_S after its last write: every activity rewrites it (putSubscription).
+//   unlinked:<address> When the wallet last turned its alerts off (unix ms); expires after CHANGE_TTL_S.
+//   level:<address>    The wallet's last level change, { threshold, at }; expires after CHANGE_TTL_S.
 //   rl:<ip>:<window>   Link requests from one IP in a rate-limit window; expires with the window.
 //   nonce:<id>         A spent server nonce (nonce.ts); expires with it.
 //   run:v1             RunState: where the next cron run starts, and any pause Telegram asked for.
+// unlinkAddress and setThresholdOf find a wallet's chats with list(), which can miss a key written in the last minute
+// or so; their unlinked: and level: records let /start and the cron apply the change to what it missed (applyChanges).
 // Writes happen only on link, start/stop, signed changes, when a position crosses its threshold, once a cycle to renew a
 // subscription near its end, and on /status at most once a day per chat, so KV usage stays small.
 import { getAddress, isAddress, isAddressEqual, type Address } from 'viem';
 import type { AlertThreshold } from '../types';
-import { isThreshold, LINK_RATE_LIMIT, LINK_RATE_WINDOW_S, LINK_TTL_S, SUB_TTL_S } from './config';
+import { CHANGE_TTL_S, isThreshold, LINK_RATE_LIMIT, LINK_RATE_WINDOW_S, LINK_TTL_S, SUB_TTL_S } from './config';
 
 export type AlertsKv = Pick<KVNamespace, 'get' | 'put' | 'delete' | 'list'>;
 
@@ -29,6 +33,8 @@ export interface Subscription extends LinkRequest {
   retryAt?: number;
   /** When it was last written, which renewed its TTL (unix ms). Absent on one stored before this was kept. */
   touchedAt?: number;
+  /** When the wallet asked for the link it came from (unix ms). Absent on one stored before this was kept. */
+  linkedAt?: number;
 }
 
 /** A subscription as listed: with when its key expires (unix ms), absent for one stored before keys had a TTL. */
@@ -47,7 +53,8 @@ export function newToken(): string {
 
 export async function createLink(kv: AlertsKv, req: LinkRequest, nowMs: number): Promise<{ token: string; expiresAt: number }> {
   const token = newToken();
-  await kv.put(`link:${token}`, JSON.stringify(req), { expirationTtl: LINK_TTL_S, metadata: { address: req.address } });
+  const link = { address: req.address, threshold: req.threshold, createdAt: nowMs };
+  await kv.put(`link:${token}`, JSON.stringify(link), { expirationTtl: LINK_TTL_S, metadata: { address: req.address } });
   return { token, expiresAt: nowMs + LINK_TTL_S * 1000 };
 }
 
@@ -58,15 +65,17 @@ export async function createLink(kv: AlertsKv, req: LinkRequest, nowMs: number):
  * Object; it isn't worth one here, as a token is a 24-byte secret only the wallet that signed for it gets, and its
  * holder could ask for more links anyway.
  */
-export async function consumeLink(kv: AlertsKv, token: string): Promise<LinkRequest | null> {
+export async function consumeLink(kv: AlertsKv, token: string): Promise<(LinkRequest & { createdAt?: number }) | null> {
   if (!TOKEN_RE.test(token)) return null;
   const key = `link:${token}`;
   const raw = await kv.get(key);
   if (raw === null) return null;
-  const link = toLink(parse(raw));
+  const value = parse(raw);
+  const link = toLink(value);
   if (!link) return null;
   await kv.put(key, JSON.stringify({ used: true }), { expirationTtl: LINK_TTL_S });
-  return link;
+  const createdAt = (value as { createdAt?: unknown }).createdAt;
+  return { ...link, ...(typeof createdAt === 'number' && { createdAt }) };
 }
 
 /** Whether a link is waiting for Start, was used, or is unknown or expired (for the web's "Press Start" hint). */
@@ -99,6 +108,7 @@ export async function putSubscription(kv: AlertsKv, sub: Subscription, nowMs = D
     below: sub.below,
     ...(sub.fails && { fails: sub.fails, retryAt: sub.retryAt }),
     touchedAt: nowMs,
+    ...(sub.linkedAt !== undefined && { linkedAt: sub.linkedAt }),
   };
   const value = JSON.stringify(stored);
   await kv.put(subKey(sub.chatId), value, {
@@ -140,8 +150,16 @@ export async function listSubscriptions(kv: AlertsKv): Promise<ListedSubscriptio
   return subs;
 }
 
-/** Ends every chat's alerts for `address`, and its links still waiting for Start. How many chats it removed. */
-export async function unlinkAddress(kv: AlertsKv, address: Address): Promise<number> {
+const unlinkedKey = (address: Address) => `unlinked:${address}`;
+const levelKey = (address: Address) => `level:${address}`;
+
+/**
+ * Ends every chat's alerts for `address`, and its links still waiting for Start. How many chats it found to remove;
+ * one its list() missed is removed by applyChanges.
+ */
+export async function unlinkAddress(kv: AlertsKv, address: Address, nowMs = Date.now()): Promise<number> {
+  // Backs up the list below; a refused write (a repeat within the second, say) mustn't fail the request.
+  await kv.put(unlinkedKey(address), String(nowMs), { expirationTtl: CHANGE_TTL_S }).catch(() => undefined);
   const subs = (await listSubscriptions(kv)).filter((s) => isAddressEqual(s.address, address));
   await Promise.all(subs.map((s) => deleteSubscription(kv, s.chatId)));
   let cursor: string | undefined;
@@ -154,11 +172,31 @@ export async function unlinkAddress(kv: AlertsKv, address: Address): Promise<num
   return subs.length;
 }
 
-/** Sets `address`'s level in every chat that watches it, re-arming each market. How many chats it changed. */
-export async function setThresholdOf(kv: AlertsKv, address: Address, threshold: AlertThreshold): Promise<number> {
+/**
+ * Sets `address`'s level in every chat that watches it, re-arming each market. How many chats it found to change; one
+ * its list() missed is changed by applyChanges.
+ */
+export async function setThresholdOf(kv: AlertsKv, address: Address, threshold: AlertThreshold, nowMs = Date.now()): Promise<number> {
+  await kv.put(levelKey(address), JSON.stringify({ threshold, at: nowMs }), { expirationTtl: CHANGE_TTL_S }).catch(() => undefined);
   const subs = (await listSubscriptions(kv)).filter((s) => isAddressEqual(s.address, address));
-  await Promise.all(subs.map((s) => putSubscription(kv, { ...s, threshold, below: {} })));
+  await Promise.all(subs.map((s) => putSubscription(kv, { ...s, threshold, below: {} }, nowMs)));
   return subs.length;
+}
+
+/**
+ * `sub` after the signed changes its wallet made since asking for its link, within CHANGE_TTL_S: null when the wallet
+ * turned its alerts off since, otherwise with any level it set since (every market re-armed). The same object when
+ * nothing changed. Two KV reads.
+ */
+export async function applyChanges<S extends Subscription>(kv: AlertsKv, sub: S): Promise<S | null> {
+  const linkedAt = sub.linkedAt ?? 0;
+  const [unlinked, level] = await Promise.all([kv.get(unlinkedKey(sub.address)), kv.get(levelKey(sub.address))]);
+  if (unlinked !== null && Number(unlinked) >= linkedAt) return null;
+  const l = parse(level ?? 'null') as { threshold?: unknown; at?: unknown } | null;
+  if (l && isThreshold(l.threshold) && typeof l.at === 'number' && l.at >= linkedAt && l.threshold !== sub.threshold) {
+    return { ...sub, threshold: l.threshold, below: {} };
+  }
+  return sub;
 }
 
 /**
@@ -203,6 +241,7 @@ function toSubscription(v: unknown): Subscription | null {
     below,
     ...(failing && { fails: o.fails, retryAt: o.retryAt }),
     ...(typeof o.touchedAt === 'number' && { touchedAt: o.touchedAt }),
+    ...(typeof o.linkedAt === 'number' && { linkedAt: o.linkedAt }),
   };
 }
 
