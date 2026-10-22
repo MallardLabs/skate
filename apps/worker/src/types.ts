@@ -290,14 +290,22 @@ export interface AlertsConfigResponse {
 /** Health factor thresholds a subscriber can pick. */
 export type AlertThreshold = 1.25 | 1.15 | 1.05;
 
-/** POST /v1/alerts/telegram/link body. */
+/**
+ * POST /v1/alerts/telegram/link, /unlink and /threshold body: the fields of the message the wallet signs (alertsMessage
+ * in @skate/worker/client) and its signature. The same shape as AlertsSignedBody in src/alerts/message.ts.
+ */
 export interface AlertsLinkRequest {
-  /** Wallet whose testnet positions to watch. */
+  /** Wallet whose testnet positions to watch, checksummed. */
   address: string;
-  threshold: AlertThreshold;
-  /** Unix seconds, at most 10 minutes ahead. */
+  /** link and threshold only: one of the AlertThreshold levels. */
+  threshold?: number;
+  /** The app's host the wallet signs on. */
+  domain: string;
+  /** From GET /v1/alerts/telegram/nonce, good for one request. */
+  nonce: string;
+  /** Unix seconds, the nonce's own expiry. */
   expires: number;
-  /** The wallet's EIP-191 (personal_sign) signature over alertsLinkMessage(address, threshold, expires). */
+  /** The wallet's EIP-191 (personal_sign) signature over the message. */
   signature: string;
 }
 

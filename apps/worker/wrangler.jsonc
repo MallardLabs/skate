@@ -4,6 +4,8 @@
   // Mallard Labs Cloudflare account.
   "account_id": "df8279c833d38dca96f9a091ca3a9219",
   "workers_dev": true,
+  // No preview URLs: each uploaded version would stay reachable at its own URL, with the code and flags it was built with.
+  "preview_urls": false,
   "main": "src/index.ts",
   "compatibility_date": "2026-09-01",
   "observability": { "enabled": true },
@@ -21,11 +23,17 @@
   // Telegram alerts store link tokens and subscriptions in KV. Off until bound: create the namespace with
   // `wrangler kv namespace create skate-alerts`, then uncomment the next line with the id it prints.
   // "kv_namespaces": [{ "binding": "ALERTS", "id": "<namespace id>" }],
-  // Keeper state that must outlive a run: the chunk and trim scan cursors, the chunk backoffs, and the sequencer
-  // pause. When ALERTS is bound too, list both in this one array.
+  // Keeper state that must outlive a run: the run lease, the chunk and trim scan cursors, the chunk backoffs, the
+  // sequencer gate, the trims' borrower index and summary, the feeds' window anchors and the operator alerts sent. A few
+  // writes a minute, so the account needs Workers Paid. When ALERTS is bound too, list both in this one array.
   "kv_namespaces": [{ "binding": "KEEPER", "id": "09eefaf8aa0443a5884585961cfde85b" }],
+  // Per-IP limit on the signed alert routes (src/alerts/limits.ts), counted by Cloudflare before any KV use. Without it
+  // an isolate-local limiter stands in.
+  "ratelimits": [{ "name": "ALERTS_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } }],
   "vars": {
-    // Comma-separated; tried in order (the public Robinhood RPC intermittently rejects Cloudflare egress).
+    // Comma-separated; tried in order (the public Robinhood RPC intermittently rejects Cloudflare egress). The keeper
+    // signs only from the first entry (or KEEPER_RPC_URL). An RPC URL with a key in its path or query is a secret, never
+    // a var: vars show in the dashboard and in deploy output.
     "MAINNET_RPC_URL": "https://rpc.mainnet.chain.robinhood.com,https://robinhood.drpc.org,https://4663.rpc.thirdweb.com",
     "TESTNET_RPC_URL": "https://rpc.testnet.chain.robinhood.com,https://robinhood-testnet.drpc.org",
     "KEEPER_REFRESH_SECONDS": "300",
@@ -54,6 +62,8 @@
     // Telegram alert bot's username, without @ (used in t.me links). Empty = alerts off.
     "TELEGRAM_BOT_USERNAME": ""
   }
-  // Secrets (not vars), locally via .dev.vars, in production via `wrangler secret put <NAME>`: KEEPER_PK, and for
-  // alerts TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET.
+  // Secrets (not vars), locally via .dev.vars, in production via `wrangler secret put <NAME>`: KEEPER_PK; optionally
+  // KEEPER_FILL_PK (chunk fills' own key) and KEEPER_RPC_URL (a private RPC to sign from); for alerts
+  // TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET. Optional vars: KEEPER_ALERT_CHAT (the operator's Telegram chat for
+  // keeper alerts) and TRIMS_USDG_RESERVE (src/env.ts).
 }

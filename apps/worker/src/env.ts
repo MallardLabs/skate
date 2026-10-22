@@ -56,12 +56,15 @@ export interface Env {
   /** The operator's Telegram chat id for keeper alerts (short or failed trims, low balances), sent by the alert bot. */
   KEEPER_ALERT_CHAT?: string;
   /**
-   * Keeper state that must outlive a run: chunk and trim scan cursors, chunk backoffs, the sequencer pause.
+   * Keeper state that must outlive a run: the run lease, chunk and trim scan cursors, chunk backoffs, the sequencer
+   * gate, the trims' borrower index and last summary, the feeds' window anchors, and which operator alerts went out.
    * Unset = the best-effort cache (isolate memory + Cache API), which can forget between runs.
    */
   KEEPER?: KVNamespace;
   /** Telegram liquidation alerts: link tokens, subscriptions and rate limits. Unset = alerts off. */
   ALERTS?: KVNamespace;
+  /** Workers Rate Limiting for the signed alert routes, per IP. Unbound = an isolate-local limiter (src/alerts/limits.ts). */
+  ALERTS_LIMITER?: RateLimit;
   /** Secret. The alert bot's token from @BotFather. */
   TELEGRAM_BOT_TOKEN?: string;
   /** Secret. The `secret_token` passed to setWebhook; Telegram echoes it in X-Telegram-Bot-Api-Secret-Token. */
