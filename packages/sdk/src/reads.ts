@@ -62,8 +62,13 @@ export interface MarketSnapshot {
   openCheck: OpenCheck | null;
   /** The market's price guard and chunk minimum, or null without one. */
   guard: MarketGuard | null;
-  /** The Uniswap pool's LP fee, in bps (0 for a vault market: deposits and redeems are free). */
+  /**
+   * The Uniswap pool's LP fee in whole bps, rounded up (0 for a vault market: deposits and redeems are free). Plan with
+   * poolFeeBps (plan.ts), which takes `swapFeePips` when the snapshot has it.
+   */
   swapFeeBps: number;
+  /** The pool's LP fee as its key holds it, in pips (hundredths of a bip: 500 = 0.05%); 0 for a vault market. */
+  swapFeePips?: number;
   /** The pool's current price in the oracle's units (0 if the pool doesn't exist; the oracle's for a vault market). */
   poolPrice: bigint;
   /** |pool / oracle − 1| in bps: how far the pool trades from the oracle before any trade of ours. */
@@ -164,6 +169,16 @@ const marketTuple = (r: readonly bigint[]): MarketState => ({
   fee: r[5]!,
 });
 
+/** Uniswap v4's dynamic-fee flag in a PoolKey's fee: the pool sets its fee per swap, which Skate can't size swaps on. */
+export const DYNAMIC_FEE_FLAG = 0x800000;
+
+/** A pool key's LP fee (pips) in whole bps, rounded up. Refuses a dynamic-fee pool and a fee that isn't one. */
+export function poolFeePipsToBps(pips: number, symbol = "This market"): bigint {
+  if (Number.isInteger(pips) && pips & DYNAMIC_FEE_FLAG) throw new Error(`${symbol} is on a dynamic-fee pool`);
+  if (!Number.isInteger(pips) || pips < 0 || pips > 1_000_000) throw new Error(`Invalid pool fee: ${pips}`);
+  return (BigInt(pips) + 99n) / 100n;
+}
+
 /** Promise.all that waits for every promise to settle before rejecting with the first failure. */
 async function settleAll<const T extends readonly unknown[]>(promises: T): Promise<{ -readonly [K in keyof T]: Awaited<T[K]> }> {
   const results = await Promise.allSettled(promises);
@@ -177,6 +192,8 @@ export async function readMarketSnapshot(
   d: SkateDeployment,
   market: SkateMarket,
 ): Promise<MarketSnapshot> {
+  const swapFeePips = market.vault ? 0 : market.pool.fee;
+  const swapFeeBps = Number(poolFeePipsToBps(swapFeePips, market.symbol));
   // The block first: when the RPC is down, that's the one read that fails, and nothing else starts.
   const block = await client.getBlock();
   // Then the rest at once. A rejection waits for every sibling to settle, so none is left retrying behind a failed
@@ -225,7 +242,8 @@ export async function readMarketSnapshot(
     priceStale: Number(block.timestamp - priceUpdatedAt) > FEED_STALE_AFTER_S,
     openCheck,
     guard,
-    swapFeeBps: market.vault ? 0 : market.pool.fee / 100,
+    swapFeeBps,
+    swapFeePips,
     poolPrice,
     poolDeviationBps: priceDeviationBps(poolPrice, oraclePrice),
     tradeFeeBps: Number(tradeFeeBps),

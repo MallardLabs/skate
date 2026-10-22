@@ -4,7 +4,7 @@ import { encodeOpen, marketLeg, openVersion, routeTolerance, type AccountContext
 import type { OpenArgs } from "./bundles";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { BPS, collateralValue, leverageToBps, mulDivDown, ORACLE_PRICE_SCALE, WAD } from "./math";
-import { assertFreshPrice, grossOfTradeFee, protectionInputs, tradeFee } from "./plan";
+import { assertFreshPrice, grossOfTradeFee, poolFeeBps, protectionInputs, tradeFee } from "./plan";
 import { positionMetrics, type PositionMetrics } from "./position";
 import type { MarketSnapshot, UserPosition } from "./reads";
 import {
@@ -134,7 +134,8 @@ export async function planChunks(p: {
   const addU = p.addLoan ?? 0n;
   const slip = BigInt(inputs.slippageBps);
   const maxDev = inputs.maxDeviationBps;
-  const fee = BigInt(snap.swapFeeBps);
+  const fee = poolFeeBps(snap);
+  const poolBps = Number(fee);
   const L = leverageToBps(p.targetLeverage);
   if (L <= BPS) return null;
 
@@ -164,10 +165,10 @@ export async function planChunks(p: {
 
   // Price impact shrinks roughly with size, so this many chunks brings each near the target.
   // Price impact shrinks roughly in step with size, so this many chunks puts each where we want it.
-  const impact = Math.max(0, singleDeviationBps - snap.swapFeeBps);
+  const impact = Math.max(0, singleDeviationBps - poolBps);
   // Impact a chunk can afford: the oracle limit less slippage, the pool fee and a margin for the pool not fully
   // recovering between chunks.
-  const room = Math.max(budget - slipRoom - snap.swapFeeBps - 15, 10);
+  const room = Math.max(budget - slipRoom - poolBps - 15, 10);
   const needed = Math.ceil(impact / room);
   const wanted = Math.min(Math.ceil(impact / CHUNK_TARGET_IMPACT_BPS), COMFORT_CHUNKS);
   // The account refuses chunks under the market's minimum, which caps how finely an order can be split.
@@ -181,7 +182,7 @@ export async function planChunks(p: {
   let perOut = await quoter.quote(m.pool, m.loan.address, perIn);
   let chunkDeviationBps = shortfallBps(fair(perIn), perOut, "received");
   for (let tries = 0; chunkDeviationBps + slipRoom > budget && chunks < cap && tries < 4; tries++) {
-    const over = Math.max(chunkDeviationBps - snap.swapFeeBps, 1) / room;
+    const over = Math.max(chunkDeviationBps - poolBps, 1) / room;
     chunks = Math.min(cap, Math.ceil(chunks * over * 1.1) + 1);
     perIn = totalIn / BigInt(chunks);
     perOut = await quoter.quote(m.pool, m.loan.address, perIn);

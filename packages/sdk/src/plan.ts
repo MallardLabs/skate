@@ -2,7 +2,7 @@ import { maxUint256 } from "viem";
 import type { DeleverageArgs, OpenArgs, RepayArgs } from "./bundles";
 import { BPS, collateralValue, leverageToBps, mulDivDown, mulDivUp, ORACLE_PRICE_SCALE, toSharesDown } from "./math";
 import { positionMetrics, type PositionMetrics } from "./position";
-import { FEED_STALE_AFTER_S, type MarketSnapshot, type UserPosition } from "./reads";
+import { FEED_STALE_AFTER_S, poolFeePipsToBps, type MarketSnapshot, type UserPosition } from "./reads";
 import {
   assertWithinOracle,
   DEFAULT_DEADLINE_SECONDS,
@@ -206,8 +206,15 @@ export function increaseSwapValue(leverageBps: bigint, equity: bigint, collatera
   return num > 0n ? (num * (BPS - feeBps) * BPS) / ((BPS - feeBps) * BPS + leverageBps * feeBps) : 0n;
 }
 
-/** Pool LP fee in bps, used to size swaps so the position lands on the target leverage. */
-const poolFeeBps = (snap: MarketSnapshot) => BigInt(snap.swapFeeBps);
+/**
+ * The pool's LP fee in whole bps, rounded up, to size swaps so the position lands on the target leverage: from the
+ * key's pips when the snapshot has them (refusing a dynamic-fee pool), else the snapshot's bps.
+ */
+export function poolFeeBps(snap: Pick<MarketSnapshot, "swapFeeBps" | "swapFeePips">): bigint {
+  if (snap.swapFeePips !== undefined) return poolFeePipsToBps(snap.swapFeePips);
+  if (!Number.isFinite(snap.swapFeeBps) || snap.swapFeeBps < 0) throw new Error(`Invalid pool fee: ${snap.swapFeeBps}`);
+  return BigInt(Math.ceil(snap.swapFeeBps));
+}
 
 /** Max leverage Morpho allows, and the cap Skate's slider uses (5 LTV points of headroom). */
 export function leverageLimits(lltv: bigint) {

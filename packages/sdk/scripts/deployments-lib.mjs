@@ -8,6 +8,8 @@ const CRYPTO_FIRST = ["cbBTC", "spUSDG", "syrupUSDG"];
 const rank = (symbol) => (CRYPTO_FIRST.includes(symbol) ? CRYPTO_FIRST.indexOf(symbol) : CRYPTO_FIRST.length);
 /** Local chains, whose deployment files git ignores (the fallback when git can't say). */
 const LOCAL_CHAINS = ["31337"];
+/** Uniswap v4's dynamic-fee flag: such a pool's fee isn't in its key, so Skate can't size swaps on it. */
+const DYNAMIC_FEE_FLAG = 0x800000;
 
 /** Whether git ignores `path` (a local chain's deployment file, which a clean clone doesn't have). */
 function ignored(path, file) {
@@ -56,6 +58,10 @@ export function checkDeployBlock(dir, f) {
 /** One deployment file as the SDK's RawDeployment (src/deployments.ts). */
 export function toRawDeployment(file, d) {
   const markets = Object.values(d.markets)
+    .map((m) => {
+      if (Number(m.poolFee) & DYNAMIC_FEE_FLAG) throw new Error(`${file}: ${m.symbol} is on a dynamic-fee pool`);
+      return m;
+    })
     .map((m) => ({
       symbol: m.symbol,
       id: m.id,
