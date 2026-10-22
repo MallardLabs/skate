@@ -1,6 +1,15 @@
 export interface Env {
+  /**
+   * Comma-separated RPC lists, tried in order. A URL that carries a provider key in its path or query must be set as a
+   * secret (`wrangler secret put`), never a plain var: vars are visible in the dashboard and the deploy logs.
+   */
   MAINNET_RPC_URL?: string;
   TESTNET_RPC_URL?: string;
+  /**
+   * Secret, optional. The one RPC the keeper reads signing state from and sends through (a private, keyed one). Unset =
+   * the first entry of TESTNET_RPC_URL, Robinhood's own; never a third-party fallback.
+   */
+  KEEPER_RPC_URL?: string;
   /** Testnet SkateMockFeed addresses; empty/unset = skip that feed. */
   FEED_NVDA?: string;
   FEED_MSTR?: string;

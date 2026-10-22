@@ -1,4 +1,4 @@
-import { createPublicClient, fallback, http, type Address, type PublicClient } from 'viem';
+import { createPublicClient, createTransport, http, shouldThrow, type Address, type PublicClient, type Transport } from 'viem';
 import { robinhood, robinhoodTestnet } from 'viem/chains';
 import type { Env } from '../env';
 import { errorMessage } from '../http';
@@ -6,16 +6,74 @@ import type { FeedKey, FeedReading } from '../types';
 import { DEFAULT_MAINNET_RPC, DEFAULT_TESTNET_RPC, FEED_ABI, FEED_KEYS, MAINNET_FEEDS, testnetFeeds } from './config';
 import type { RoundData } from './decide';
 
-const RPC_TIMEOUT_MS = 10_000;
+const RPC_TIMEOUT_MS = 8_000;
+/** An entry's one retry comes this long after its failure, whatever a Retry-After header asks. */
+const RETRY_DELAY_MS = 250;
+/** An entry that failed is asked after the others for this long (about a run), in this isolate. */
+const FAILED_FOR_MS = 60_000;
+/** The signing client polls for receipts this often (the chain makes several blocks a second). */
+const POLLING_MS = 500;
+
+/** When each RPC entry last failed (not a revert), per isolate. */
+const failedAt = new Map<string, number>();
+
+export function forgetKeeperRpcFailures(): void {
+  failedAt.clear();
+}
+
+/** A comma-separated `*_RPC_URL` value as a list (`fallbackUrl` when empty). */
+export function rpcList(urls: string | undefined, fallbackUrl: string): string[] {
+  const list = (urls || '').split(',').map((u) => u.trim()).filter(Boolean);
+  return list.length ? list : [fallbackUrl];
+}
+
+/** fetch without the Retry-After header: viem would wait it out before its retry, holding up the whole minute's chain. */
+const withoutRetryAfter: typeof fetch = async (input, init) => {
+  const res = await fetch(input, init);
+  if (!res.headers.has('retry-after')) return res;
+  const headers = new Headers(res.headers);
+  headers.delete('retry-after');
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+};
 
 /**
- * `*_RPC_URL` vars accept a comma-separated list, tried in order. Robinhood's public RPCs intermittently reject
- * requests from Cloudflare egress ("RPC Request failed"), so production lists dRPC / thirdweb as fallbacks.
+ * The keeper's transport over an RPC list. Each request asks the entries in order, except that one which failed in the
+ * last FAILED_FOR_MS goes last, so a run doesn't keep waiting on an RPC that's down. An entry gets one quick retry
+ * (RETRY_DELAY_MS, never a Retry-After wait), and the list is walked once: no retries nested on top. A revert is
+ * the chain's answer, so it is thrown at once and counts against no entry.
  */
-function rpcTransport(urls: string | undefined, fallbackUrl: string, batch = false) {
-  const list = (urls || fallbackUrl).split(',').map((u) => u.trim()).filter(Boolean);
-  const transports = list.map((u) => http(u, { timeout: RPC_TIMEOUT_MS, retryCount: 1, batch }));
-  return transports.length === 1 ? transports[0]! : fallback(transports, { retryCount: 1 });
+export function keeperTransport(urls: readonly string[], batch = false): Transport {
+  return ({ chain, timeout = RPC_TIMEOUT_MS }) => {
+    const entries = urls.map((url) => ({
+      url,
+      transport: http(url, { timeout, retryCount: 1, retryDelay: RETRY_DELAY_MS, batch, fetchFn: withoutRetryAfter })({ chain, timeout }),
+    }));
+    const request = (async ({ method, params }: { method: string; params?: unknown }) => {
+      const now = Date.now();
+      const failedLately = (url: string) => (failedAt.get(url) ?? 0) > now - FAILED_FOR_MS;
+      const order = [...entries.filter((e) => !failedLately(e.url)), ...entries.filter((e) => failedLately(e.url))];
+      let last: unknown;
+      for (const e of order) {
+        try {
+          return await e.transport.request({ method, params } as never);
+        } catch (err) {
+          if (shouldThrow(err as Error)) throw err;
+          failedAt.set(e.url, Date.now());
+          last = err;
+        }
+      }
+      throw last;
+    }) as ReturnType<Transport>['request'];
+    return createTransport({ key: 'keeper', name: 'Keeper RPC', type: 'keeper', retryCount: 0, timeout, request });
+  };
+}
+
+/**
+ * `*_RPC_URL` vars accept a comma-separated list. Robinhood's public RPCs intermittently reject requests from
+ * Cloudflare egress ("RPC Request failed"), so production lists dRPC / thirdweb after them for reads that sign nothing.
+ */
+function rpcTransport(urls: string | undefined, fallbackUrl: string, batch = false): Transport {
+  return keeperTransport(rpcList(urls, fallbackUrl), batch);
 }
 
 export function mainnetClient(env: Env): PublicClient {
@@ -29,6 +87,24 @@ export function testnetTransport(env: Env) {
 /** `batch`: send each tick's calls as one JSON-RPC batch, for reads that fan out into many calls at once. */
 export function testnetClient(env: Env, batch = false): PublicClient {
   return createPublicClient({ chain: robinhoodTestnet, transport: rpcTransport(env.TESTNET_RPC_URL, DEFAULT_TESTNET_RPC, batch) });
+}
+
+/**
+ * The one RPC the keeper signs from: KEEPER_RPC_URL (a private one, set as a secret), else the first entry of
+ * TESTNET_RPC_URL, Robinhood's own. Everything that leads to a signature is read here, and every transaction is sent
+ * here, never through a third-party fallback that could answer with something else (a trim contract, a quote, a nonce,
+ * an account to call). When it fails, the step waits for the next run.
+ */
+export function signingUrl(env: Pick<Env, 'KEEPER_RPC_URL' | 'TESTNET_RPC_URL'>): string {
+  return env.KEEPER_RPC_URL?.trim() || rpcList(env.TESTNET_RPC_URL, DEFAULT_TESTNET_RPC)[0]!;
+}
+
+export function signingTransport(env: Pick<Env, 'KEEPER_RPC_URL' | 'TESTNET_RPC_URL'>): Transport {
+  return keeperTransport([signingUrl(env)]);
+}
+
+export function signingClient(env: Pick<Env, 'KEEPER_RPC_URL' | 'TESTNET_RPC_URL'>): PublicClient {
+  return createPublicClient({ chain: robinhoodTestnet, transport: signingTransport(env), pollingInterval: POLLING_MS }) as PublicClient;
 }
 
 export interface FeedSnapshot {
