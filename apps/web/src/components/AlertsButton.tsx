@@ -174,7 +174,7 @@ function AlertsPanel({
           stretch
           className="mt-3.5 border-transparent bg-raised"
         />
-        <p className="mt-2 text-xs text-ink-3">Earn loops: below {yieldThreshold(settings.threshold).toFixed(2)}.</p>
+        <p className="mt-2 text-xs text-ink-3">Earn loops: below {yieldThreshold(settings.threshold).toFixed(2)}. Always before trims start.</p>
 
         <div className="my-3.5 h-px bg-line" />
 

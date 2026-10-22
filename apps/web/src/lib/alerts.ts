@@ -1,12 +1,15 @@
-import { positionMetrics } from "@skate/sdk";
+import { accountAbi, morphoAbi, positionMetrics, type MarketSnapshot } from "@skate/sdk";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
-import { getAddress } from "viem";
+import { getAddress, type Address, type PublicClient } from "viem";
 import { tokenIconUrl } from "../components/ui";
 import { FUNDING_API_URL } from "./env";
-import { hasPosition, isYieldMarket, usePositions } from "./skate";
+import { hasPosition, isYieldMarket, useNetwork, usePositions, useSkateClient, type PositionView } from "./skate";
 
-/** Health factors the user can pick. Liquidation happens below 1.00. They apply to longs; loops use YIELD_THRESHOLDS. */
+/**
+ * Health factors the user can pick. Liquidation happens below 1.00. They apply to longs; loops use YIELD_THRESHOLDS, and
+ * any position trims can reach alerts before they start (thresholdFor).
+ */
 export const THRESHOLDS = [1.25, 1.15, 1.05] as const;
 export type Threshold = (typeof THRESHOLDS)[number];
 
@@ -20,8 +23,52 @@ export const YIELD_THRESHOLDS = [1.04, 1.02, 1.01] as const;
 /** The loop level matching a long's level: 1.15 → 1.02. */
 export const yieldThreshold = (level: Threshold) => YIELD_THRESHOLDS[THRESHOLDS.indexOf(level)] ?? level;
 
-/** The user's level as it applies to one market. */
-export const thresholdFor = (level: Threshold, symbol: string) => (isYieldMarket(symbol) ? yieldThreshold(level) : level);
+/**
+ * How far above the trim line (the health where trims start, lltv / preLltv) an alert sits at least, so it leaves time
+ * to act before the first trim: Earn's levels and MSTR's lowest sit inside the band. Same as the worker's
+ * TRIM_ALERT_MARGIN (apps/worker/src/alerts/config.ts).
+ */
+export const TRIM_ALERT_MARGIN = 0.02;
+
+/** Health where a market's trims start (Morpho's LLTV over the trim contract's preLltv), or null without trims. */
+export const trimLine = (snap: Pick<MarketSnapshot, "market" | "trims">): number | null =>
+  snap.trims ? Number(snap.market.params.lltv) / Number(snap.trims.preLltv) : null;
+
+/**
+ * The user's level as it applies to one position: a yield loop gets the matching yield level, and a position trims can
+ * reach (`trimsAt`) never less than TRIM_ALERT_MARGIN above where they start.
+ */
+export function thresholdFor(level: Threshold, symbol: string, trimsAt?: number): number {
+  const base = isYieldMarket(symbol) ? yieldThreshold(level) : level;
+  return trimsAt === undefined ? base : Math.max(base, trimsAt + TRIM_ALERT_MARGIN);
+}
+
+/** The notification's text: where trims start when they can act on the position, else where liquidation does. */
+export const alertBody = (threshold: number, trimsAt?: number) =>
+  `Below your ${threshold.toFixed(2)} alert. ${trimsAt === undefined ? "Liquidation starts below 1.00." : `Trims start at ${trimsAt.toFixed(2)}.`}`;
+
+/**
+ * Markets (by id) where trims can act on the position: held by a skate9 account, on a market with trims, the trim
+ * contract authorized on Morpho and not switched off, as the trimmer checks. A read that fails counts as yes, so an
+ * alert comes early rather than late (the worker does the same).
+ */
+export async function readTrimmable(client: PublicClient, morpho: Address, views: PositionView[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  await Promise.all(
+    views.map(async ({ market, snap, holder }) => {
+      if (holder.kind !== "account" || !snap.trims) return;
+      const [authorized, off] = await Promise.allSettled([
+        client.readContract({ address: morpho, abi: morphoAbi, functionName: "isAuthorized", args: [holder.address, snap.trims.address] }),
+        // trimsOff has one selector on every account version from v7.1.
+        client.readContract({ address: holder.address, abi: accountAbi, functionName: "trimsOff", args: [market.id] }),
+      ]);
+      if (authorized.status === "fulfilled" && !authorized.value) return;
+      if (off.status === "fulfilled" && off.value) return;
+      out.add(market.id);
+    }),
+  );
+  return out;
+}
 
 export interface AlertSettings {
   enabled: boolean;
@@ -155,8 +202,9 @@ function notify(title: string, body: string, tag: string, symbol: string) {
  */
 export function useLiquidationWatcher(address: string | undefined, level: Threshold) {
   const positions = usePositions();
+  const trimmable = useTrimmable(positions.data);
   useEffect(() => {
-    if (!address || !positions.data || notificationPermission() !== "granted") return;
+    if (!address || !positions.data || !trimmable.data || notificationPermission() !== "granted") return;
     let crossed: Record<string, true> = {};
     try {
       crossed = JSON.parse(readRaw(crossedKey(address)) ?? "{}") as Record<string, true>;
@@ -175,7 +223,8 @@ export function useLiquidationWatcher(address: string | undefined, level: Thresh
       }
       const m = positionMetrics(market, position, snap.oraclePrice);
       const health = m.healthFactor;
-      const threshold = thresholdFor(level, market.symbol);
+      const trimsAt = trimmable.data.has(id) ? (trimLine(snap) ?? undefined) : undefined;
+      const threshold = thresholdFor(level, market.symbol, trimsAt);
       if (health < threshold) {
         if (crossed[id]) continue;
         crossed[id] = true;
@@ -183,7 +232,7 @@ export function useLiquidationWatcher(address: string | undefined, level: Thresh
         const lev = Number.isFinite(m.leverage) ? ` ${m.leverage.toFixed(1)}×` : "";
         notify(
           `${market.symbol}${lev} ${isYieldMarket(market.symbol) ? "loop" : "long"}: health ${health.toFixed(2)}`,
-          `Below your ${threshold.toFixed(2)} alert. Liquidation starts below 1.00.`,
+          alertBody(threshold, trimsAt),
           `skate9-liq-${id}`,
           market.symbol,
         );
@@ -193,7 +242,20 @@ export function useLiquidationWatcher(address: string | undefined, level: Thresh
       }
     }
     if (changed) writeRaw(crossedKey(address), JSON.stringify(crossed));
-  }, [address, positions.data, level]);
+  }, [address, positions.data, trimmable.data, level]);
+}
+
+/** readTrimmable for the open positions with debt, refreshed every few minutes (authorizations rarely change). */
+function useTrimmable(views: PositionView[] | undefined) {
+  const { chainId, deployment } = useNetwork();
+  const client = useSkateClient(chainId);
+  const open = (views ?? []).filter((v) => hasPosition(v.position) && v.position.debt > 0n);
+  return useQuery({
+    queryKey: ["skate", chainId, "trimmable", open.map((v) => `${v.holder.address}:${v.market.id}`).join(",")],
+    enabled: !!views && !!client && !!deployment,
+    staleTime: 5 * 60_000,
+    queryFn: () => readTrimmable(client!, deployment!.morpho, open),
+  });
 }
 
 /* ---------- Telegram, via the worker ---------- */
