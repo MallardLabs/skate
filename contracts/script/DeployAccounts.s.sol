@@ -66,11 +66,13 @@ contract DeployAccounts is Script, SkateSystem {
             // The file's versions shift down one: the replaced factory becomes previous, its previous becomes older.
             uint256 prevVersion = prev == old ? d.accountVersion : vm.envUint("PREVIOUS_VERSION");
             if (prev == old && address(d.previousAccountFactory) != address(0)) {
-                (d.olderAccountFactories, d.olderAccountVersions) = prepend(
-                    address(d.previousAccountFactory),
-                    d.previousAccountVersion,
-                    d.olderAccountFactories,
-                    d.olderAccountVersions
+                d.olderAccounts = prepend(
+                    OlderAccounts({
+                        factory: address(d.previousAccountFactory),
+                        implementation: d.previousAccountFactory.IMPLEMENTATION(),
+                        version: d.previousAccountVersion
+                    }),
+                    d.olderAccounts
                 );
             }
             d.previousAccountFactory = prev;
@@ -136,18 +138,15 @@ contract DeployAccounts is Script, SkateSystem {
         require(abi.decode(ret, (uint256)) >= 7 days, "FINAL_OWNER's delay is shorter than a chunk order's life");
     }
 
-    function prepend(address f, uint256 v, address[] memory fs, uint256[] memory vs)
+    function prepend(OlderAccounts memory first, OlderAccounts[] memory rest)
         internal
         pure
-        returns (address[] memory outF, uint256[] memory outV)
+        returns (OlderAccounts[] memory out)
     {
-        outF = new address[](fs.length + 1);
-        outV = new uint256[](vs.length + 1);
-        outF[0] = f;
-        outV[0] = v;
-        for (uint256 i; i < fs.length; ++i) {
-            outF[i + 1] = fs[i];
-            outV[i + 1] = vs[i];
+        out = new OlderAccounts[](rest.length + 1);
+        out[0] = first;
+        for (uint256 i; i < rest.length; ++i) {
+            out[i + 1] = rest[i];
         }
     }
 }

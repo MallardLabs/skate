@@ -162,9 +162,17 @@ abstract contract SkateSystem {
         uint256 previousAccountVersion;
         // Factories older than the previous one whose accounts may still hold positions, newest first: the app,
         // keepers and alerts read them, and moves from them stay open (DeployAccounts PREDECESSORS).
-        address[] olderAccountFactories;
-        uint256[] olderAccountVersions;
+        OlderAccounts[] olderAccounts;
     }
+
+    /// @dev One entry of the file's olderAccountFactories (fields in the JSON's key order, as forge parses them).
+    struct OlderAccounts {
+        address factory;
+        address implementation;
+        uint256 version;
+    }
+
+    string internal constant OLDER_ACCOUNTS_TYPE = "OlderAccounts(address factory,address implementation,uint256 version)";
 
     /// @notice The factory a redeploy replaces, when users move from an older one instead (DeployAccounts PREVIOUS): its
     /// trim contracts are reused too.
@@ -708,19 +716,16 @@ abstract contract SkateSystem {
             d.accountFactory = SkateAccountFactory(VM.parseJsonAddress(json, ".accountFactory"));
             // Files from before v9 don't record versions: the account factory was v8 and the previous one v7.1 (7: the
             // same ABI as v7).
-            d.accountVersion =
-                VM.keyExistsJson(json, ".accountVersion") ? VM.parseJsonUint(json, ".accountVersion") : 8;
+            d.accountVersion = versionAt(json, ".accountVersion", 8);
         }
         if (VM.keyExistsJson(json, ".previousAccountFactory")) {
             d.previousAccountFactory = SkateAccountFactory(VM.parseJsonAddress(json, ".previousAccountFactory"));
-            d.previousAccountVersion = VM.keyExistsJson(json, ".previousAccountVersion")
-                ? VM.parseJsonUint(json, ".previousAccountVersion")
-                : 7;
+            d.previousAccountVersion = versionAt(json, ".previousAccountVersion", 7);
         }
         if (VM.keyExistsJson(json, ".olderAccountFactories")) {
-            d.olderAccountFactories = VM.parseJsonAddressArray(json, ".olderAccountFactories");
-            d.olderAccountVersions = VM.parseJsonUintArray(json, ".olderAccountVersions");
-            require(d.olderAccountFactories.length == d.olderAccountVersions.length, "olderAccountVersions");
+            d.olderAccounts = abi.decode(
+                VM.parseJsonTypeArray(json, ".olderAccountFactories", OLDER_ACCOUNTS_TYPE), (OlderAccounts[])
+            );
         }
         if (VM.keyExistsJson(json, ".vaultRouter")) {
             d.vaultRouter = SkateVaultRouter(VM.parseJsonAddress(json, ".vaultRouter"));
@@ -784,6 +789,17 @@ abstract contract SkateSystem {
         }
         (ok, ret) = factory.staticcall(abi.encodeWithSignature("allAccounts()"));
         if (ok) accounts = abi.decode(ret, (address[]));
+    }
+
+    /// @dev An account version from the file (`dflt` when absent). Versions are whole numbers, except v7.1, which
+    /// the SDK records as 7.1: it has v7's ABI, so it reads as 7 here.
+    function versionAt(string memory json, string memory key, uint256 dflt) internal view returns (uint256) {
+        if (!VM.keyExistsJson(json, key)) return dflt;
+        try VM.parseJsonUint(json, key) returns (uint256 v) {
+            return v;
+        } catch {
+            return 7;
+        }
     }
 
     /// @notice Every market in the file, in its key order.
@@ -877,10 +893,8 @@ abstract contract SkateSystem {
             VM.serializeAddress(root, "previousAccountImplementation", d.previousAccountFactory.IMPLEMENTATION());
             VM.serializeUint(root, "previousAccountVersion", d.previousAccountVersion);
         }
-        if (d.olderAccountFactories.length > 0) {
-            VM.serializeAddress(root, "olderAccountFactories", d.olderAccountFactories);
-            VM.serializeUint(root, "olderAccountVersions", d.olderAccountVersions);
-        }
+        // Written as a placeholder here and filled in below: forge serializes no arrays of objects.
+        if (d.olderAccounts.length > 0) VM.serializeString(root, "olderAccountFactories", "");
 
         string memory marketsJson;
         for (uint256 i; i < d.markets.length; ++i) {
@@ -898,6 +912,19 @@ abstract contract SkateSystem {
 
         path = string.concat("deployments/", VM.toString(block.chainid), ".json");
         VM.writeJson(out, path);
+        if (d.olderAccounts.length > 0) VM.writeJson(olderAccountsJson(d.olderAccounts), path, ".olderAccountFactories");
+    }
+
+    /// @dev `older` as a JSON array of {factory, implementation, version} objects.
+    function olderAccountsJson(OlderAccounts[] memory older) internal returns (string memory out) {
+        out = "[";
+        for (uint256 i; i < older.length; ++i) {
+            string memory k = string.concat("older:", VM.toString(i));
+            VM.serializeAddress(k, "factory", older[i].factory);
+            VM.serializeAddress(k, "implementation", older[i].implementation);
+            out = string.concat(out, i == 0 ? "" : ",", VM.serializeUint(k, "version", older[i].version));
+        }
+        out = string.concat(out, "]");
     }
 
     /// @dev One market's entry: the Morpho market, its feed, and its Uniswap v4 pool. A vault market has neither: its
