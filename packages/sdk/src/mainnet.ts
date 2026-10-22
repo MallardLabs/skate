@@ -1,9 +1,9 @@
 /**
- * A read-only view of Robinhood Chain mainnet: Morpho Blue, the Thesis curation vault (Morpho Vault V2) and its two
- * USDG markets. skate9 has no contracts on mainnet, so this is its own small config rather than a SkateDeployment, and
- * nothing here builds a transaction.
+ * A read-only view of Robinhood Chain mainnet: Morpho Blue, a curation vault (Morpho Vault V2) and its two USDG
+ * markets. skate9 has no contracts on mainnet, so this is its own small config rather than a SkateDeployment, and
+ * nothing here builds a transaction. Who runs the vault (its name, owner and curator) is read from chain, not assumed.
  */
-import { encodeAbiParameters, keccak256, type Address, type Hex, type PublicClient } from "viem";
+import { encodeAbiParameters, keccak256, parseAbi, type Address, type Hex, type PublicClient } from "viem";
 import { irmAbi, morphoAbi, morphoMarketV1AdapterV2Abi, oracleAbi, tokenAbi, vaultV2Abi } from "./abis";
 import { robinhoodMainnet, type MarketParams } from "./deployments";
 import {
@@ -38,8 +38,13 @@ export interface MainnetView {
   morpho: Address;
   irm: Address;
   usdg: Address;
-  /** The Thesis curation vault and the adapter that supplies it to Morpho markets. */
+  /** The curation vault and the adapter that supplies it to Morpho markets. */
   vault: { address: Address; adapter: Address };
+  /**
+   * Curators the app may name, by address. A vault whose curator isn't listed is shown by its on-chain name and
+   * addresses only. Empty until a curator confirms its address.
+   */
+  curators: { address: Address; name: string }[];
   markets: MainnetMarket[];
 }
 
@@ -57,6 +62,7 @@ export const robinhoodMainnetView: MainnetView = {
     address: "0x9B7703dC4C0c48896cA07c78d1EE434788079495",
     adapter: "0xDa38A2316277Bdabff082891a76216903Ea6855a",
   },
+  curators: [],
   markets: [
     {
       symbol: "NVDA",
@@ -219,8 +225,14 @@ export interface VaultAllocation {
 
 export interface MainnetVaultSnapshot {
   address: Address;
+  /** The vault's own name and symbol. */
   name: string;
   symbol: string;
+  owner: Address;
+  /** The vault's curator, who sets its caps and fees. */
+  curator: Address;
+  /** The curator's name, only when `curator` is one the view lists (MainnetView.curators); null otherwise. */
+  curatorName: string | null;
   /** Share decimals (USDG has 6). */
   decimals: number;
   /** USDG, with interest. */
@@ -247,9 +259,12 @@ export interface MainnetVaultSnapshot {
   apy: number;
 }
 
+/** Vault V2's curator role (vaultV2Abi reads the rest). */
+const curatorAbi = parseAbi(["function curator() view returns (address)"]);
+
 /**
- * Reads the vault, its allocation per market and an APY estimate. Pass `markets` (from readMainnetMarkets) to reuse
- * snapshots already read.
+ * Reads the vault, who runs it, its allocation per market and an APY estimate. Pass `markets` (from
+ * readMainnetMarkets) to reuse snapshots already read.
  */
 export async function readMainnetVault(
   client: PublicClient,
@@ -257,24 +272,39 @@ export async function readMainnetVault(
   markets?: MainnetMarketSnapshot[],
 ): Promise<MainnetVaultSnapshot> {
   const { address, adapter } = view.vault;
-  const v = <F extends "name" | "symbol" | "decimals" | "totalAssets" | "totalSupply" | "performanceFee" | "managementFee">(
+  const v = <F extends "name" | "symbol" | "owner" | "decimals" | "totalAssets" | "totalSupply" | "performanceFee" | "managementFee">(
     functionName: F,
   ) => client.readContract({ address, abi: vaultV2Abi, functionName });
   const capIds = view.markets.map((m) => vaultCapIds(adapter, m.params));
-  const [snaps, name, symbol, decimals, totalAssets, totalSupply, idle, performanceFee, managementFee, marketCount, adapterCap] =
-    await Promise.all([
-      markets ?? readMainnetMarkets(client, view),
-      v("name"),
-      v("symbol"),
-      v("decimals"),
-      v("totalAssets"),
-      v("totalSupply"),
-      client.readContract({ address: view.usdg, abi: tokenAbi, functionName: "balanceOf", args: [address] }),
-      v("performanceFee"),
-      v("managementFee"),
-      client.readContract({ address: adapter, abi: morphoMarketV1AdapterV2Abi, functionName: "marketIdsLength" }),
-      client.readContract({ address, abi: vaultV2Abi, functionName: "absoluteCap", args: [adapterCapId(adapter)] }),
-    ]);
+  const [
+    snaps,
+    name,
+    symbol,
+    owner,
+    curator,
+    decimals,
+    totalAssets,
+    totalSupply,
+    idle,
+    performanceFee,
+    managementFee,
+    marketCount,
+    adapterCap,
+  ] = await Promise.all([
+    markets ?? readMainnetMarkets(client, view),
+    v("name"),
+    v("symbol"),
+    v("owner"),
+    client.readContract({ address, abi: curatorAbi, functionName: "curator" }),
+    v("decimals"),
+    v("totalAssets"),
+    v("totalSupply"),
+    client.readContract({ address: view.usdg, abi: tokenAbi, functionName: "balanceOf", args: [address] }),
+    v("performanceFee"),
+    v("managementFee"),
+    client.readContract({ address: adapter, abi: morphoMarketV1AdapterV2Abi, functionName: "marketIdsLength" }),
+    client.readContract({ address, abi: vaultV2Abi, functionName: "absoluteCap", args: [adapterCapId(adapter)] }),
+  ]);
   const [oneShare, allocated, perMarket] = await Promise.all([
     client.readContract({ address, abi: vaultV2Abi, functionName: "convertToAssets", args: [10n ** BigInt(decimals)] }),
     Promise.all(
@@ -313,10 +343,14 @@ export async function readMainnetVault(
   const perf = Number(performanceFee) / 1e18;
   const mgmt = rateToApr(managementFee);
   const grossApy = allocations.reduce((s, a) => s + a.weight * a.market.supplyApy, 0);
+  const named = view.curators.find((c) => c.address.toLowerCase() === curator.toLowerCase());
   return {
     address,
     name,
     symbol,
+    owner,
+    curator,
+    curatorName: named?.name ?? null,
     decimals,
     totalAssets,
     totalSupply,
