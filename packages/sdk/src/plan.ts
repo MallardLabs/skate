@@ -1,6 +1,7 @@
 import { maxUint256 } from "viem";
-import type { DeleverageArgs, OpenArgs, RepayArgs } from "./bundles";
-import { BPS, collateralValue, leverageToBps, mulDivDown, mulDivUp, ORACLE_PRICE_SCALE, toSharesDown } from "./math";
+import type { AccountOpenArgs } from "./account";
+import type { DeleverageArgs, RepayArgs } from "./bundles";
+import { BPS, collateralValue, leverageToBps, mulDivDown, mulDivUp, ORACLE_PRICE_SCALE, toSharesDown, WAD } from "./math";
 import { positionMetrics, type PositionMetrics } from "./position";
 import { FEED_STALE_AFTER_S, poolFeePipsToBps, type MarketSnapshot, type UserPosition } from "./reads";
 import {
@@ -228,8 +229,24 @@ export function currentLeverage(snap: MarketSnapshot, pos: UserPosition): number
 }
 
 export interface IncreasePlan {
-  args: OpenArgs;
+  /** The open, with `maxLtv`: the LTV ceiling a v9 account holds it to (openLtvCeiling). */
+  args: AccountOpenArgs & { maxLtv: bigint };
   preview: Preview;
+}
+
+/** How far above the worst fill a plan accepts its LTV ceiling sits: interest and a small price move in between. */
+export const OPEN_LTV_MARGIN = 10n ** 16n; // 1 LTV point
+
+/**
+ * The highest LTV (WAD) a buy may leave the position at: where the plan lands if its swap fills on its minimum, plus
+ * OPEN_LTV_MARGIN, never past the LLTV. It follows the leverage the owner chose, whatever position the plan was told
+ * about: an open sized on a wrong read (a lying RPC reporting collateral that isn't there) lands far above it, and a
+ * v9 account reverts it.
+ */
+export function openLtvCeiling(lltv: bigint, debt: bigint, worstValue: bigint): bigint {
+  const worst = worstValue > 0n ? (debt * WAD + worstValue - 1n) / worstValue : lltv;
+  const ceiling = worst + OPEN_LTV_MARGIN;
+  return ceiling < lltv ? ceiling : lltv;
 }
 
 /**
@@ -296,6 +313,7 @@ export async function planIncrease(
   const { minOut: minCollateralOut, minPriceX36 } = swapBounds(snap, "buyCollateral", swapIn, planned, out, maxLossBps);
   const collateral = baseCollateral + out;
   const debt = position.debt + borrowAssets;
+  const maxLtv = openLtvCeiling(m.params.lltv, debt, collateralValue(baseCollateral + minCollateralOut, snap.oraclePrice));
 
   return {
     args: {
@@ -307,6 +325,7 @@ export async function planIncrease(
       deadline: guard.deadline,
       routeIn: swapIn,
       maxFeeBps: Number(guard.tradeFee),
+      maxLtv,
     },
     preview: {
       collateral,

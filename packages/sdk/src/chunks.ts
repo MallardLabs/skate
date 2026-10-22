@@ -1,7 +1,15 @@
 import { decodeFunctionResult, encodeFunctionData, type Address, type Hex, type PublicClient } from "viem";
 import { accountAbi, accountAbiFor, accountFactoryAbi, type AccountVersion } from "./abis";
-import { encodeOpen, marketLeg, openVersion, routeTolerance, type AccountContext, type SwapLeg, type TxRequest } from "./account";
-import type { OpenArgs } from "./bundles";
+import {
+  encodeOpen,
+  marketLeg,
+  openVersion,
+  routeTolerance,
+  type AccountContext,
+  type AccountOpenArgs,
+  type SwapLeg,
+  type TxRequest,
+} from "./account";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { BPS, collateralValue, leverageToBps, mulDivDown, ORACLE_PRICE_SCALE, WAD } from "./math";
 import { assertFreshPrice, grossOfTradeFee, poolFeeBps, protectionInputs, tradeFee } from "./plan";
@@ -69,8 +77,8 @@ export interface ChunkParams {
 export interface ChunkPlan {
   /** Total chunks, the first included. */
   chunks: number;
-  /** The first chunk, sent by the owner: same shape as an open. */
-  first: OpenArgs;
+  /** The first chunk, sent by the owner: same shape as an open, held to the order's ceiling (`rest.maxLtv`). */
+  first: AccountOpenArgs & { maxLtv: bigint };
   /** The first chunk's on-chain oracle tolerance. */
   firstMaxLossBps: number;
   rest: ChunkParams;
@@ -245,6 +253,7 @@ export async function planChunks(p: {
       deadline,
       routeIn: firstIn,
       maxFeeBps: Number(feeBps),
+      maxLtv,
     },
     firstMaxLossBps,
     rest: {
