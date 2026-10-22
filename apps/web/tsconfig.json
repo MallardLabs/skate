@@ -15,7 +15,9 @@
     "verbatimModuleSyntax": false,
     "skipLibCheck": true,
     "noEmit": true,
+    "allowJs": true,
+    "checkJs": true,
     "types": ["vite/client"]
   },
-  "include": ["src", "vite.config.ts"]
+  "include": ["src", "test", "worker", "vite.config.ts", "vitest.config.ts"]
 }
