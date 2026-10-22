@@ -1,14 +1,21 @@
 import { Bell, Monitor, Send } from "lucide-react";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   alertsActive,
+  alertsErrorText,
   notificationPermission,
   requestNotificationPermission,
   requestTelegramLink,
+  setTelegramThreshold,
   THRESHOLDS,
+  unlinkTelegram,
   useAlertSettings,
   useAlertsConfig,
   useLiquidationWatcher,
+  useTelegramLinkStatus,
+  withLink,
+  withLinkStatus,
+  withUnlinked,
   type AlertSettings,
   type Threshold,
   yieldThreshold,
@@ -33,6 +40,15 @@ export function AlertsButton() {
   const [permission, setPermission] = useState<Permission>(notificationPermission);
   const on = alertsActive(settings, permission);
   const close = useCallback(() => setOpen(false), []);
+
+  // Telegram is on only once the worker says a chat pressed Start on the link (or off once the link is gone).
+  const pending = settings.telegramPending;
+  const linkStatus = useTelegramLinkStatus(pending);
+  useEffect(() => {
+    if (!pending) return;
+    const status = pending.expiresAt <= Date.now() ? "expired" : linkStatus.data;
+    if (status === "linked" || status === "expired") update((s) => withLinkStatus(s, status));
+  }, [pending, linkStatus.data, update]);
 
   return (
     <div className="relative">
@@ -79,15 +95,33 @@ function AlertsPanel({
 }: {
   address: string | undefined;
   settings: AlertSettings;
-  update: (p: Partial<AlertSettings>) => void;
+  update: (p: Partial<AlertSettings> | ((s: AlertSettings) => AlertSettings)) => void;
   permission: Permission;
   setPermission: (p: Permission) => void;
 }) {
   const config = useAlertsConfig(true);
   const wagmiConfig = useConfig();
   const [linking, setLinking] = useState(false);
-  const [justLinked, setJustLinked] = useState(false);
   const [tgError, setTgError] = useState<string | null>(null);
+  const sign = (message: string) => signMessage(wagmiConfig, { message });
+  const telegramOn = settings.telegramLinkedAt !== undefined || settings.telegramPending !== undefined;
+
+  /** Runs a signed Telegram request, showing the wallet's or the worker's refusal under Telegram. False if it failed. */
+  const signed = async (run: () => Promise<void>): Promise<boolean> => {
+    if (!address || linking) return false;
+    setTgError(null);
+    setLinking(true);
+    try {
+      await run();
+      return true;
+    } catch (e) {
+      console.warn("[skate9] telegram alerts request failed", e);
+      setTgError(declined(e) ? "Declined in wallet." : alertsErrorText(e));
+      return false;
+    } finally {
+      setLinking(false);
+    }
+  };
 
   const askBrowser = async () => {
     let p = notificationPermission();
@@ -97,7 +131,14 @@ function AlertsPanel({
   };
 
   const setEnabled = async (v: boolean) => {
-    update({ enabled: v });
+    // Off reaches the worker too: it stops every chat's Telegram alerts for this wallet (signed). Where the worker
+    // has no Telegram at all, there is nothing to stop.
+    if (!v && telegramOn && config.data?.telegram !== false) {
+      if (!(await signed(() => unlinkTelegram(address!, sign)))) return;
+      update((s) => ({ ...withUnlinked(s), enabled: false }));
+      return;
+    }
+    update((s) => ({ ...(v ? s : withUnlinked(s)), enabled: v }));
     // First switch-on: turn on this browser too, while we still have the click to ask with.
     if (v && !settings.browser && !settings.telegramLinkedAt && permission !== "unsupported" && permission !== "denied") {
       if (await askBrowser()) update({ browser: true });
@@ -111,26 +152,30 @@ function AlertsPanel({
 
   const connectTelegram = async () => {
     if (!address || linking) return;
-    setTgError(null);
-    setLinking(true);
     // Open the tab inside the click so popup blockers allow it, then point it at the link.
     const tab = window.open("", "_blank");
-    try {
-      const url = await requestTelegramLink(address, settings.threshold, (message) => signMessage(wagmiConfig, { message }));
+    const threshold = settings.threshold;
+    const ok = await signed(async () => {
+      const link = await requestTelegramLink(address, threshold, sign);
       if (tab) {
         tab.opener = null;
-        tab.location.href = url;
-      } else window.open(url, "_blank", "noopener,noreferrer");
-      update({ telegramLinkedAt: Date.now(), telegramThreshold: settings.threshold });
-      setJustLinked(true);
-    } catch (e) {
-      console.warn("[skate9] telegram link failed", e);
-      tab?.close();
-      setTgError(declined(e) ? "Declined in wallet." : "Couldn't reach the alerts service.");
-    } finally {
-      setLinking(false);
-    }
+        tab.location.href = link.url;
+      } else window.open(link.url, "_blank", "noopener,noreferrer");
+      update((s) => withLink(s, link, threshold));
+    });
+    if (!ok) tab?.close();
   };
+
+  const turnOffTelegram = () => signed(async () => {
+    await unlinkTelegram(address!, sign);
+    update(withUnlinked);
+  });
+
+  const updateTelegramLevel = () => signed(async () => {
+    const threshold = settings.threshold;
+    await setTelegramThreshold(address!, threshold, sign);
+    update({ telegramThreshold: threshold });
+  });
 
   const browserOn = settings.browser && permission === "granted";
   const browserHint =
@@ -142,17 +187,23 @@ function AlertsPanel({
 
   const linked = settings.telegramLinkedAt !== undefined;
   const tt = settings.telegramThreshold;
+  const stale = linked && tt !== undefined && tt !== settings.threshold;
   const tgHint = tgError
     ? tgError
-    : justLinked
+    : settings.telegramPending
       ? "Press Start in Telegram to finish."
-      : linked && tt !== undefined && tt !== settings.threshold
-        ? `Still at ${tt.toFixed(2)}. Reconnect to change.`
+      : stale
+        ? `Still at ${tt!.toFixed(2)}.`
         : linked && tt !== undefined
           ? `Below ${tt.toFixed(2)}`
           : config.data?.botUsername
             ? `@${config.data.botUsername}`
             : null;
+  const tgAction = !linked
+    ? { label: "Connect", run: connectTelegram }
+    : stale
+      ? { label: "Update", run: updateTelegramLevel }
+      : { label: "Turn off", run: turnOffTelegram };
   const tgAvailable = config.data?.telegram === true;
 
   return (
@@ -204,11 +255,11 @@ function AlertsPanel({
           ) : tgAvailable ? (
             <button
               type="button"
-              onClick={() => void connectTelegram()}
+              onClick={() => void tgAction.run()}
               className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-line-strong bg-chip px-3 text-xs font-semibold transition-colors hover:bg-chip-hover"
             >
               {linking && <Spinner className="size-3" />}
-              {linked ? "Reconnect" : "Connect"}
+              {tgAction.label}
             </button>
           ) : (
             <span className="shrink-0 text-xs font-medium text-ink-3">Not available</span>
