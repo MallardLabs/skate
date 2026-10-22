@@ -14,7 +14,7 @@ import {
   WAIT_BACKOFF_S,
   type Backoff,
 } from '../src/chunks/run';
-import { gateFromState, SEQUENCER_GRACE_MS, SEQUENCER_KEY, sequencerGate } from '../src/chunks/sequencer';
+import { gateFromState, SEQUENCER_KEY, sequencerGate } from '../src/chunks/sequencer';
 import { keeperStore, nextEntry, nextStart, pageOrder, rotateStart } from '../src/state';
 import { asKv, fakeKv } from './fake-kv';
 
