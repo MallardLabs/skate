@@ -22,7 +22,7 @@ import type { Env } from '../env';
 import { shortError } from '../keeper/chain';
 import { alertOperator, eth, KEEPER_ETH_LOW_WEI, type OpsAlert } from '../keeper/ops';
 import { keeperAccount, normalizePrivateKey, signingSender } from '../keeper/run';
-import type { Sender } from '../keeper/send';
+import { receiptWait, type Sender } from '../keeper/send';
 import { RATE_LIMITS, rateTargets, targetFor } from '../rates/config';
 import { keeperStore, nextStart, pageOrder, rotateStart, type KeeperStore } from '../state';
 import type { TrimsRunAction, TrimsRunSummary } from '../types';
@@ -77,7 +77,7 @@ const ROTATION_PAGES = 4;
 const SCAN_BUDGET_MS = 12_000;
 /** Stop sending trims this long into a run. */
 const RUN_BUDGET_MS = 20_000;
-/** Receipts get at least this long, even when the budget is spent. */
+/** Receipts get at least this long, even when the budget is spent, unless the chain's deadline is nearer. */
 const MIN_RECEIPT_WAIT_MS = 5_000;
 const START_KEY = 'trims:startPage:v1';
 export const SUMMARY_KEY = 'trims:summary:v1';
@@ -297,7 +297,7 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   }
 
   const sent: { index: number; hash: Hex }[] = [];
-  const approvedTo = funded.length ? await approveTrims(client, send, d, keeper.address, funded) : new Set<string>();
+  const approvedTo = funded.length ? await approveTrims(client, send, d, keeper.address, funded, end) : new Set<string>();
   for (const { snap, account, plan } of funded) {
     const symbol = snap.market.symbol;
     if (Date.now() > end) {
@@ -317,8 +317,8 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
     }
   }
 
-  // Receipts together, for whatever the budget has left (at least MIN_RECEIPT_WAIT_MS).
-  const timeout = Math.min(RECEIPT_TIMEOUT_MS, Math.max(MIN_RECEIPT_WAIT_MS, end - Date.now()));
+  // Receipts together, for whatever the budget has left (at least MIN_RECEIPT_WAIT_MS), never past the chain's deadline.
+  const timeout = Math.min(Math.max(MIN_RECEIPT_WAIT_MS, end - Date.now()), receiptWait(RECEIPT_TIMEOUT_MS, opts.deadline));
   await Promise.all(
     sent.map(async ({ index: i, hash }) => {
       const a = actions[i]!;
@@ -356,7 +356,7 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
         console.error(`[trims] ${m.symbol}: the vault can't pay out any of the keeper's ${r.shares} shares now; retrying next run`);
       } else if (r.action === 'sent') {
         if (r.left > 0n) console.warn(`[trims] ${m.symbol}: redeemed ${r.redeemed} shares, ${r.left} left for later runs`);
-        const receipt = await client.waitForTransactionReceipt({ hash: r.hash, timeout: MIN_RECEIPT_WAIT_MS });
+        const receipt = await client.waitForTransactionReceipt({ hash: r.hash, timeout: receiptWait(MIN_RECEIPT_WAIT_MS, opts.deadline) });
         if (receipt.status !== 'success') console.error(`[trims] ${m.symbol}: redeem ${r.hash} reverted; retrying next run`);
       }
     } catch (err) {
@@ -509,7 +509,7 @@ function noteDebtors(
 /**
  * Sets the keeper's allowance to each trim contract the run's trims go through: what they plan to repay plus
  * APPROVAL_SLACK_BPS, and only where what's left of an earlier approval doesn't cover it. Waits for each approval, as
- * the trims' gas estimates need it in place. Returns the contracts the trims may go through.
+ * the trims' gas estimates need it in place, until `end` at most. Returns the contracts the trims may go through.
  */
 async function approveTrims(
   client: Pick<PublicClient, 'readContract' | 'waitForTransactionReceipt'>,
@@ -517,6 +517,7 @@ async function approveTrims(
   d: Pick<SkateDeployment, 'usdg'>,
   keeper: Address,
   trims: readonly Planned[],
+  end: number,
 ): Promise<Set<string>> {
   const need = new Map<string, { pl: Address; amount: bigint }>();
   for (const t of trims) {
@@ -532,7 +533,7 @@ async function approveTrims(
       const allowance = await client.readContract({ address: d.usdg, abi: tokenAbi, functionName: 'allowance', args: [keeper, pl] });
       if (allowance < want) {
         const hash = await send(d.usdg, encodeFunctionData({ abi: tokenAbi, functionName: 'approve', args: [pl, want] }), 'approve');
-        const receipt = await client.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
+        const receipt = await client.waitForTransactionReceipt({ hash, timeout: receiptWait(RECEIPT_TIMEOUT_MS, end) });
         if (receipt.status !== 'success') throw new Error(`approval ${hash} reverted`);
       }
       ok.add(key);

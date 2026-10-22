@@ -383,3 +383,41 @@ describe('the saved summary stays small (B:L-2)', () => {
     expect(summary.actions).toHaveLength(50);
   });
 });
+
+/** The fake chain, except that no transaction ever gets a receipt (a slow chain). */
+function withoutReceipts(s: FakeState) {
+  const inner = fakeFetch(s, { [PRIMARY]: {} });
+  return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const body = JSON.parse(String(init?.body));
+    if (!Array.isArray(body) && (body.method === 'eth_getTransactionReceipt' || body.method === 'eth_getTransactionByHash')) {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: null }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return inner(input, init);
+  };
+}
+
+describe("the minute's deadline (A:H624)", () => {
+  const runBy = async (s: FakeState, deadline: number) => {
+    vi.stubGlobal('fetch', withoutReceipts(s));
+    await runTrims({ KEEPER_PK, TESTNET_RPC_URL: PRIMARY, KEEPER: asKv(fakeKv()) } as never, { deployment: s.d, deadline });
+  };
+
+  it("waits for an approval's and a redeem's receipts no longer than the deadline", { timeout: 60_000 }, async () => {
+    const s = inBand();
+    s.vaultShares = 100n * 10n ** 6n;
+    s.maxRedeem = 100n * 10n ** 6n;
+    const deadline = Date.now() + 3_000;
+    await runBy(s, deadline);
+    expect(sends(s).map((t) => t.fn)).toEqual(['approve', 'redeem']);
+    expect(Date.now() - deadline).toBeLessThan(1_500);
+  });
+
+  it("waits for the trims' receipts no longer than the deadline", { timeout: 60_000 }, async () => {
+    const s = inBand();
+    s.allowance.set(`${lc(KEEPER)}:${lc(marketOf(s, 'NVDA').preLiquidation!)}`, 10n ** 12n);
+    const deadline = Date.now() + 2_000;
+    await runBy(s, deadline);
+    expect(sends(s).map((t) => t.fn)).toEqual(['preLiquidate']);
+    expect(Date.now() - deadline).toBeLessThan(1_500);
+  });
+});

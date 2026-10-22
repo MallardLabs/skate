@@ -261,3 +261,26 @@ describe('while the sequencer is down (B:L-28)', () => {
     expect(sends(s).map((t) => `${t.fn} ${t.to}`)).toEqual([`expireOrder ${lc(B)}`]);
   });
 });
+
+/** The fake chain, except that no transaction ever gets a receipt (a slow chain). */
+function withoutReceipts(s: FakeState) {
+  const inner = fakeFetch(s, { [PRIMARY]: {} });
+  return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const body = JSON.parse(String(init?.body));
+    if (!Array.isArray(body) && (body.method === 'eth_getTransactionReceipt' || body.method === 'eth_getTransactionByHash')) {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: null }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return inner(input, init);
+  };
+}
+
+describe("the minute's deadline (A:H624)", () => {
+  it("waits for a fill's receipt no longer than the deadline, and a second at least", { timeout: 60_000 }, async () => {
+    const s = withOrder();
+    vi.stubGlobal('fetch', withoutReceipts(s));
+    const deadline = Date.now() + 2_000;
+    await runChunks({ KEEPER_PK, TESTNET_RPC_URL: PRIMARY, KEEPER: asKv(fakeKv()) } as never, { deployment: s.d, deadline });
+    expect(fills(s)).toHaveLength(1);
+    expect(Date.now() - deadline).toBeLessThan(1_500);
+  });
+});

@@ -30,7 +30,7 @@ import type { Env } from '../env';
 import { shortError } from '../keeper/chain';
 import { alertOperator, eth, KEEPER_ETH_FLOOR_WEI } from '../keeper/ops';
 import { keeperAccount, normalizePrivateKey, signingSender } from '../keeper/run';
-import { NonceError, type SendKind } from '../keeper/send';
+import { NonceError, receiptWait, type SendKind } from '../keeper/send';
 import { keeperStore, nextEntry, rotateStart } from '../state';
 import { readHeads, sequencerGate } from './sequencer';
 
@@ -176,7 +176,7 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
 
   const send = async (to: Address, data: Hex, kind: SendKind): Promise<Hex> => {
     const hash = await sendTx(to, data, kind);
-    const r = await client.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
+    const r = await client.waitForTransactionReceipt({ hash, timeout: receiptWait(RECEIPT_TIMEOUT_MS, end) });
     if (r.status !== 'success') throw new Error(`tx ${hash} reverted`);
     return hash;
   };
