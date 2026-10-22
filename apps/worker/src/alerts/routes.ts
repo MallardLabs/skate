@@ -1,16 +1,25 @@
-// HTTP side of the alerts, all under /v1/alerts/ (alertsFetch routes them): config, telegram/nonce, telegram/link and
-// telegram/webhook.
+// HTTP side of the alerts, all under /v1/alerts/ (alertsFetch routes them): config, telegram/nonce, telegram/link (POST
+// to ask for a link, GET for its state), telegram/unlink, telegram/threshold and telegram/webhook.
 import { getAddress, isAddress, isAddressEqual, isErc6492Signature, isHex, recoverMessageAddress, type Address, type Hex } from 'viem';
 import type { Env } from '../env';
 import { json } from '../http';
 import type { AlertsConfigResponse, AlertsLinkResponse, AlertThreshold } from '../types';
 import { alertsReader, readOpenPositions } from './chain';
-import { ALERTS_CHAIN_ID, alertsConfig, isAlertsDomain, isThreshold, SIGNED_BODY_MAX_BYTES, THRESHOLDS, type AlertsConfig } from './config';
+import {
+  ALERTS_CHAIN_ID,
+  alertsConfig,
+  isAlertsDomain,
+  isThreshold,
+  LINK_STATUS_RATE_LIMIT,
+  SIGNED_BODY_MAX_BYTES,
+  THRESHOLDS,
+  type AlertsConfig,
+} from './config';
 import { hasRateLimiter, readJsonBody, withinLimit } from './limits';
 import { alertsMessage, LINK_SIGNATURE_MAX_S, type AlertsAction, type AlertsNonceResponse } from './message';
 import { issueNonce, nonceId, nonceValid } from './nonce';
 import { MESSAGES } from './rules';
-import { createLink, overRateLimit, spendNonce } from './store';
+import { createLink, linkState, overRateLimit, setThresholdOf, spendNonce, unlinkAddress } from './store';
 import { handleUpdate, reply, verifyWebhookSecret, type TelegramUpdate } from './telegram';
 
 type Handler = (request: Request, env: Env, nowMs: number) => Promise<Response>;
@@ -18,7 +27,9 @@ type Handler = (request: Request, env: Env, nowMs: number) => Promise<Response>;
 const ROUTES: Record<string, Partial<Record<'GET' | 'POST', Handler>>> = {
   '/v1/alerts/config': { GET: async (_r, env) => json(alertsConfigResponse(env), { maxAge: 60 }) },
   '/v1/alerts/telegram/nonce': { GET: (_r, env, nowMs) => alertsNonce(env, nowMs) },
-  '/v1/alerts/telegram/link': { POST: (r, env, nowMs) => linkTelegram(r, env, nowMs) },
+  '/v1/alerts/telegram/link': { POST: (r, env, nowMs) => linkTelegram(r, env, nowMs), GET: linkStatus },
+  '/v1/alerts/telegram/unlink': { POST: unlinkTelegram },
+  '/v1/alerts/telegram/threshold': { POST: setThreshold },
   '/v1/alerts/telegram/webhook': { POST: (r, env) => telegramWebhook(r, env) },
 };
 
@@ -65,6 +76,36 @@ export async function linkTelegram(request: Request, env: Env, nowMs = Date.now(
   const { token, expiresAt } = await createLink(cfg.kv, { address: signed.address, threshold: signed.threshold! }, nowMs);
   const res: AlertsLinkResponse = { url: `https://t.me/${cfg.botUsername}?start=${token}`, expiresAt };
   return json(res);
+}
+
+/** GET ?token=: whether that link is still waiting for Start ("pending"), was used ("linked"), or is gone ("expired"). */
+async function linkStatus(request: Request, env: Env, nowMs: number): Promise<Response> {
+  const cfg = alertsConfig(env);
+  if (!cfg) return notConfigured();
+  const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
+  if (!(await withinLimit(env, `status:${ip}`, nowMs, { limit: LINK_STATUS_RATE_LIMIT, isolateOnly: true }))) {
+    return json({ error: 'Too many requests. Try again in a few minutes.' }, { status: 429 });
+  }
+  const token = new URL(request.url).searchParams.get('token') ?? '';
+  return json({ status: await linkState(cfg.kv, token) });
+}
+
+/** POST { address, domain, nonce, expires, signature } (action "unlink"): ends every chat's alerts for the wallet. */
+async function unlinkTelegram(request: Request, env: Env, nowMs: number): Promise<Response> {
+  const cfg = alertsConfig(env);
+  if (!cfg) return notConfigured();
+  const signed = await readSigned(request, env, cfg, 'unlink', nowMs);
+  if (signed instanceof Response) return signed;
+  return json({ unlinked: await unlinkAddress(cfg.kv, signed.address) });
+}
+
+/** POST { address, threshold, domain, nonce, expires, signature } (action "threshold"): the wallet's new level. */
+async function setThreshold(request: Request, env: Env, nowMs: number): Promise<Response> {
+  const cfg = alertsConfig(env);
+  if (!cfg) return notConfigured();
+  const signed = await readSigned(request, env, cfg, 'threshold', nowMs);
+  if (signed instanceof Response) return signed;
+  return json({ updated: await setThresholdOf(cfg.kv, signed.address, signed.threshold!) });
 }
 
 /**

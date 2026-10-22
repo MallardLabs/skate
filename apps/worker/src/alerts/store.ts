@@ -1,12 +1,15 @@
 // KV layout, all in the ALERTS namespace:
-//   link:<token>       LinkRequest. One-time (deleted when used), expires after LINK_TTL_S.
+//   link:<token>       LinkRequest (metadata: its address), then { used: true } once /start spends it; expires after
+//                      LINK_TTL_S either way.
 //   sub:<chatId>       Subscription, mirrored in the key's metadata so one list() call reads every subscription.
+//                      Expires SUB_TTL_S after its last write: every activity rewrites it (putSubscription).
 //   rl:<ip>:<window>   Link requests from one IP in a rate-limit window; expires with the window.
 //   nonce:<id>         A spent server nonce (nonce.ts); expires with it.
-// Writes happen only on link, start/stop, and when a position crosses its threshold, so KV usage stays small.
-import { getAddress, isAddress, type Address } from 'viem';
+// Writes happen only on link, start/stop, signed changes, when a position crosses its threshold, and once a cycle to
+// renew a subscription near its end, so KV usage stays small.
+import { getAddress, isAddress, isAddressEqual, type Address } from 'viem';
 import type { AlertThreshold } from '../types';
-import { isThreshold, LINK_RATE_LIMIT, LINK_RATE_WINDOW_S, LINK_TTL_S } from './config';
+import { isThreshold, LINK_RATE_LIMIT, LINK_RATE_WINDOW_S, LINK_TTL_S, SUB_TTL_S } from './config';
 
 export type AlertsKv = Pick<KVNamespace, 'get' | 'put' | 'delete' | 'list'>;
 
@@ -22,6 +25,9 @@ export interface Subscription extends LinkRequest {
   below: Record<string, number>;
 }
 
+/** A subscription as listed: with when its key expires (unix ms), absent for one stored before keys had a TTL. */
+export type ListedSubscription = Subscription & { expiresAt?: number };
+
 /** newToken's output: 24 random bytes in base64url. */
 const TOKEN_RE = /^[A-Za-z0-9_-]{32}$/;
 /** KV metadata is capped at 1024 bytes; a larger subscription is stored without it and read back with get(). */
@@ -35,23 +41,34 @@ export function newToken(): string {
 
 export async function createLink(kv: AlertsKv, req: LinkRequest, nowMs: number): Promise<{ token: string; expiresAt: number }> {
   const token = newToken();
-  await kv.put(`link:${token}`, JSON.stringify(req), { expirationTtl: LINK_TTL_S });
+  await kv.put(`link:${token}`, JSON.stringify(req), { expirationTtl: LINK_TTL_S, metadata: { address: req.address } });
   return { token, expiresAt: nowMs + LINK_TTL_S * 1000 };
 }
 
 /**
- * The link behind `token`, once: it is deleted on use. Null for unknown, expired, used or malformed tokens.
- * Best-effort single use: KV has no compare-and-set, so two /start messages racing within KV's propagation delay can
- * both read the link before either deletes it. Strict single use would need a Durable Object; it isn't worth one here,
- * as a token is a 24-byte secret only the wallet that signed for it gets, and its holder could ask for more links anyway.
+ * The link behind `token`, once: it is marked used (so linkState can report it) and refused after. Null for unknown,
+ * expired, used or malformed tokens. Best-effort single use: KV has no compare-and-set, so two /start messages racing
+ * within KV's propagation delay can both read the link before either marks it. Strict single use would need a Durable
+ * Object; it isn't worth one here, as a token is a 24-byte secret only the wallet that signed for it gets, and its
+ * holder could ask for more links anyway.
  */
 export async function consumeLink(kv: AlertsKv, token: string): Promise<LinkRequest | null> {
   if (!TOKEN_RE.test(token)) return null;
   const key = `link:${token}`;
   const raw = await kv.get(key);
   if (raw === null) return null;
-  await kv.delete(key);
-  return toLink(parse(raw));
+  const link = toLink(parse(raw));
+  if (!link) return null;
+  await kv.put(key, JSON.stringify({ used: true }), { expirationTtl: LINK_TTL_S });
+  return link;
+}
+
+/** Whether a link is waiting for Start, was used, or is unknown or expired (for the web's "Press Start" hint). */
+export async function linkState(kv: AlertsKv, token: string): Promise<'pending' | 'linked' | 'expired'> {
+  if (!TOKEN_RE.test(token)) return 'expired';
+  const raw = await kv.get(`link:${token}`);
+  if (raw === null) return 'expired';
+  return (parse(raw) as { used?: unknown } | null)?.used === true ? 'linked' : 'pending';
 }
 
 /**
@@ -67,9 +84,14 @@ export async function spendNonce(kv: AlertsKv, id: string, ttlS: number): Promis
 
 const subKey = (chatId: number) => `sub:${chatId}`;
 
+/** Stores a subscription for SUB_TTL_S from now: every write is activity that renews it. */
 export async function putSubscription(kv: AlertsKv, sub: Subscription): Promise<void> {
-  const value = JSON.stringify(sub);
-  await kv.put(subKey(sub.chatId), value, value.length <= MAX_METADATA_BYTES ? { metadata: sub } : {});
+  const stored: Subscription = { address: sub.address, threshold: sub.threshold, chatId: sub.chatId, below: sub.below };
+  const value = JSON.stringify(stored);
+  await kv.put(subKey(sub.chatId), value, {
+    expirationTtl: SUB_TTL_S,
+    ...(value.length <= MAX_METADATA_BYTES && { metadata: stored }),
+  });
 }
 
 export async function getSubscription(kv: AlertsKv, chatId: number): Promise<Subscription | null> {
@@ -81,19 +103,49 @@ export async function deleteSubscription(kv: AlertsKv, chatId: number): Promise<
   await kv.delete(subKey(chatId));
 }
 
+/** A group became a supergroup: its subscription follows it to the new chat id. */
+export async function moveSubscription(kv: AlertsKv, from: number, to: number): Promise<boolean> {
+  const sub = await getSubscription(kv, from);
+  if (!sub) return false;
+  await putSubscription(kv, { ...sub, chatId: to });
+  await deleteSubscription(kv, from);
+  return true;
+}
+
 /** Every subscription: one list() call per 1000, reading each from its metadata. */
-export async function listSubscriptions(kv: AlertsKv): Promise<Subscription[]> {
-  const subs: Subscription[] = [];
+export async function listSubscriptions(kv: AlertsKv): Promise<ListedSubscription[]> {
+  const subs: ListedSubscription[] = [];
   let cursor: string | undefined;
   do {
     const page = await kv.list<Subscription>({ prefix: 'sub:', ...(cursor && { cursor }) });
     for (const key of page.keys) {
       const sub = key.metadata ? toSubscription(key.metadata) : await getSubscription(kv, Number(key.name.slice(4)));
-      if (sub) subs.push(sub);
+      if (sub) subs.push({ ...sub, ...(key.expiration !== undefined && { expiresAt: key.expiration * 1000 }) });
     }
     cursor = page.list_complete ? undefined : page.cursor;
   } while (cursor);
   return subs;
+}
+
+/** Ends every chat's alerts for `address`, and its links still waiting for Start. How many chats it removed. */
+export async function unlinkAddress(kv: AlertsKv, address: Address): Promise<number> {
+  const subs = (await listSubscriptions(kv)).filter((s) => isAddressEqual(s.address, address));
+  await Promise.all(subs.map((s) => deleteSubscription(kv, s.chatId)));
+  let cursor: string | undefined;
+  do {
+    const page = await kv.list<{ address?: string }>({ prefix: 'link:', ...(cursor && { cursor }) });
+    const pending = page.keys.filter((k) => typeof k.metadata?.address === 'string' && isAddressEqual(k.metadata.address as Address, address));
+    await Promise.all(pending.map((k) => kv.delete(k.name)));
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return subs.length;
+}
+
+/** Sets `address`'s level in every chat that watches it, re-arming each market. How many chats it changed. */
+export async function setThresholdOf(kv: AlertsKv, address: Address, threshold: AlertThreshold): Promise<number> {
+  const subs = (await listSubscriptions(kv)).filter((s) => isAddressEqual(s.address, address));
+  await Promise.all(subs.map((s) => putSubscription(kv, { ...s, threshold, below: {} })));
+  return subs.length;
 }
 
 /**

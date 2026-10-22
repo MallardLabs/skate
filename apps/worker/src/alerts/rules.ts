@@ -1,4 +1,5 @@
 // Pure alert logic and message text (unit-tested).
+import { keccak256, toBytes } from 'viem';
 import { isYieldMarket, PORTFOLIO_URL, RECOVERY_MARGIN, REMIND_AFTER_MS, thresholdFor, yieldThreshold } from './config';
 import type { Subscription } from './store';
 
@@ -106,10 +107,20 @@ export function statusMessage(address: string, threshold: number, positions: rea
   return [head, ...sorted.map(describePosition)].join('\n');
 }
 
-export function startedMessage(address: string, threshold: number): string {
+/** `replaced`: the wallet this chat watched until now, when it was another one (a chat watches one wallet). */
+export function startedMessage(address: string, threshold: number, replaced?: string): string {
   const loops = yieldThreshold(threshold);
   const tail = loops !== threshold ? `, Earn loops ${loops.toFixed(2)}` : '';
-  return `Alerts on for ${shortAddress(address)} below health ${threshold.toFixed(2)}${tail}. /status to check, /stop to turn off.`;
+  const was = replaced ? ` No longer watching ${shortAddress(replaced)}.` : '';
+  return `Alerts on for ${shortAddress(address)} below health ${threshold.toFixed(2)}${tail}.${was} /status to check, /stop to turn off.`;
+}
+
+/**
+ * A chat as logs may name it: "#" and 8 hex characters of a keyed hash, so a log reader can follow one chat across runs
+ * without learning its Telegram id (a bare hash of a 10-digit id would be easy to reverse).
+ */
+export function chatTag(secret: string, chatId: number): string {
+  return `#${keccak256(toBytes(`skate9 alerts log\n${secret}\n${chatId}`)).slice(2, 10)}`;
 }
 
 export const MESSAGES = {

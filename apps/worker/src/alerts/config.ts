@@ -59,6 +59,17 @@ export const LINK_TTL_S = 15 * 60;
 export const LINK_RATE_LIMIT = 10;
 export const LINK_RATE_WINDOW_S = 10 * 60;
 
+/** Per IP, link status reads per window (counted in the isolate only; each costs one KV read). */
+export const LINK_STATUS_RATE_LIMIT = 200;
+
+/**
+ * A subscription ends this long after its last activity: linking, /status, an alert, a level change, or the cron
+ * finding the wallet holding a position. A placeholder until docs/legal/privacy.md sets [ALERT RETENTION PERIOD].
+ */
+export const SUB_TTL_S = 90 * 24 * 3600;
+/** The cron renews a subscription whose wallet holds a position once it is this close to its end: one write a cycle. */
+export const SUB_REFRESH_BEFORE_S = 7 * 24 * 3600;
+
 /** While a position stays below its threshold, remind the subscriber this often. */
 export const REMIND_AFTER_MS = 4 * 60 * 60 * 1000;
 

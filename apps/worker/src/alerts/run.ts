@@ -1,8 +1,8 @@
 import type { Env } from '../env';
 import { errorMessage } from '../http';
 import { alertsClient, alertsDeployment, readHealth } from './chain';
-import { ALERTS_CHAIN_ID, alertsConfig } from './config';
-import { alertMessage, checkSubscription } from './rules';
+import { ALERTS_CHAIN_ID, alertsConfig, SUB_REFRESH_BEFORE_S } from './config';
+import { alertMessage, chatTag, checkSubscription } from './rules';
 import { deleteSubscription, listSubscriptions, putSubscription } from './store';
 import { sendMessage } from './telegram';
 
@@ -23,7 +23,9 @@ export interface AlertsRunSummary {
 /**
  * The alerts cron (ALERTS_CRON, every 5 minutes). Runs in its own invocation, apart from the price keeper. Reads every
  * market once and each subscriber's positions in batched multicalls, then messages the chats whose positions crossed
- * below their threshold. A failed send leaves the state untouched, so it is retried next run.
+ * below their threshold. A failed send leaves the state untouched, so it is retried next run. A subscription whose
+ * wallet holds a position is renewed when it nears its end (SUB_TTL_S), and one stored without a TTL gets one. Logs
+ * name chats by chatTag, never by id.
  */
 export async function runAlerts(env: Env, nowMs = Date.now()): Promise<AlertsRunSummary> {
   const startedAt = Date.now();
@@ -47,24 +49,27 @@ export async function runAlerts(env: Env, nowMs = Date.now()): Promise<AlertsRun
   s.errors.push(...errors);
 
   for (const sub of subs) {
-    const positions = byAddress.get(sub.address);
-    if (!positions?.length) continue;
-    const check = checkSubscription(sub, positions, nowMs);
+    const tag = chatTag(cfg.webhookSecret, sub.chatId);
+    const positions = byAddress.get(sub.address) ?? [];
+    const holds = positions.some((p) => p.open);
+    const renew = sub.expiresAt === undefined || (holds && sub.expiresAt - nowMs < SUB_REFRESH_BEFORE_S * 1000);
+    // No market read: keep every market's state.
+    const check = positions.length ? checkSubscription(sub, positions, nowMs) : null;
     try {
-      if (check.alerts.length) {
+      if (check?.alerts.length) {
         const sent = await sendMessage(cfg.botToken, sub.chatId, alertMessage(check.alerts));
         if (!sent.ok) {
           if (sent.gone) {
             await deleteSubscription(cfg.kv, sub.chatId);
             s.dropped++;
-          } else s.errors.push(`chat ${sub.chatId}: ${sent.error}`);
+          } else s.errors.push(`chat ${tag}: ${sent.error}`);
           continue;
         }
         s.alerted++;
       }
-      if (check.changed) await putSubscription(cfg.kv, { ...sub, below: check.below });
+      if (check?.changed || renew) await putSubscription(cfg.kv, { ...sub, below: check?.below ?? sub.below });
     } catch (err) {
-      s.errors.push(`chat ${sub.chatId}: ${errorMessage(err)}`);
+      s.errors.push(`chat ${tag}: ${errorMessage(err)}`);
     }
   }
   return done();

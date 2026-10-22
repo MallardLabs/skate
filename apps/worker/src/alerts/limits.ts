@@ -13,13 +13,18 @@ const isolate = new Map<string, { window: number; count: number }>();
 const MAX_KEYS = 10_000;
 
 /**
- * Whether a request under `key` (e.g. "link:<ip>") is within the limit. Uses the ALERTS_LIMITER binding when bound;
- * otherwise LINK_RATE_LIMIT per LINK_RATE_WINDOW_S in this isolate, which is approximate (each isolate counts alone)
- * but costs nothing.
+ * Whether a request under `key` (e.g. "link:<ip>") is within the limit. Uses the ALERTS_LIMITER binding when bound
+ * (unless `isolateOnly`: the binding has one limit, set for signed requests); otherwise `limit` (LINK_RATE_LIMIT) per
+ * LINK_RATE_WINDOW_S in this isolate, which is approximate (each isolate counts alone) but costs nothing.
  */
-export async function withinLimit(env: Env, key: string, nowMs = Date.now()): Promise<boolean> {
+export async function withinLimit(
+  env: Env,
+  key: string,
+  nowMs = Date.now(),
+  opts: { limit?: number; isolateOnly?: boolean } = {},
+): Promise<boolean> {
   const binding = (env as Env & { ALERTS_LIMITER?: RateLimiter }).ALERTS_LIMITER;
-  if (binding) {
+  if (binding && !opts.isolateOnly) {
     try {
       return (await binding.limit({ key })).success;
     } catch {
@@ -30,7 +35,7 @@ export async function withinLimit(env: Env, key: string, nowMs = Date.now()): Pr
   if (isolate.size >= MAX_KEYS) isolate.clear();
   const e = isolate.get(key);
   const count = e?.window === window ? e.count : 0;
-  if (count >= LINK_RATE_LIMIT) return false;
+  if (count >= (opts.limit ?? LINK_RATE_LIMIT)) return false;
   isolate.set(key, { window, count: count + 1 });
   return true;
 }

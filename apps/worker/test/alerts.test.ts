@@ -194,7 +194,10 @@ describe('subscriptions', () => {
     await putSubscription(asKv(kv), a);
     await putSubscription(asKv(kv), b);
     kv.ops.length = 0;
-    expect(await listSubscriptions(asKv(kv))).toEqual(expect.arrayContaining([a, b]));
+    // With when each key expires.
+    expect(await listSubscriptions(asKv(kv))).toEqual(
+      expect.arrayContaining([{ ...a, expiresAt: expect.any(Number) }, { ...b, expiresAt: expect.any(Number) }]),
+    );
     expect(kv.ops).toEqual(['list sub:']);
   });
 

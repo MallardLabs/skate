@@ -2,14 +2,20 @@
 import type { Address } from 'viem';
 import { errorMessage, UPSTREAM_TIMEOUT_MS } from '../http';
 import { MESSAGES, parseCommand, startedMessage, statusMessage, type PositionHealth } from './rules';
-import { consumeLink, deleteSubscription, getSubscription, putSubscription, type AlertsKv } from './store';
+import { consumeLink, deleteSubscription, getSubscription, moveSubscription, putSubscription, type AlertsKv } from './store';
 
 const API = 'https://api.telegram.org';
 
-/** The parts of a Telegram Update the bot uses. */
+/**
+ * The parts of a Telegram Update the bot uses. my_chat_member arrives only when setWebhook's allowed_updates lists it
+ * (with "message").
+ */
 export interface TelegramUpdate {
   update_id: number;
-  message?: { chat?: { id?: number }; text?: string };
+  /** `migrate_to_chat_id`: sent in a group that just became a supergroup, which has this new id. */
+  message?: { chat?: { id?: number }; text?: string; migrate_to_chat_id?: number };
+  /** The bot's own membership changed: "kicked" (blocked, or removed from a group) and "left" end the alerts. */
+  my_chat_member?: { chat?: { id?: number }; new_chat_member?: { status?: string } };
 }
 
 /**
@@ -43,10 +49,25 @@ export interface UpdateDeps {
   readPositions(address: Address): Promise<PositionHealth[]>;
 }
 
-/** Handles /start <token>, /stop and /status. Returns the reply, or null for updates that need none. */
+/**
+ * Handles /start <token>, /stop and /status, the bot being removed from a chat, and a group's upgrade to a supergroup.
+ * Returns the reply, or null for updates that need none.
+ */
 export async function handleUpdate(update: TelegramUpdate, deps: UpdateDeps): Promise<WebhookReply | null> {
+  const member = update.my_chat_member;
+  if (member) {
+    const id = member.chat?.id;
+    const status = member.new_chat_member?.status;
+    if (typeof id === 'number' && (status === 'kicked' || status === 'left')) await deleteSubscription(deps.kv, id);
+    return null;
+  }
   const chatId = update.message?.chat?.id;
   if (typeof chatId !== 'number') return null;
+  const migrateTo = update.message?.migrate_to_chat_id;
+  if (typeof migrateTo === 'number') {
+    await moveSubscription(deps.kv, chatId, migrateTo);
+    return null;
+  }
   const cmd = parseCommand(update.message?.text);
 
   switch (cmd?.command) {
@@ -54,8 +75,10 @@ export async function handleUpdate(update: TelegramUpdate, deps: UpdateDeps): Pr
       if (!cmd.arg) return reply(chatId, MESSAGES.noToken);
       const link = await consumeLink(deps.kv, cmd.arg);
       if (!link) return reply(chatId, MESSAGES.expired);
+      const before = await getSubscription(deps.kv, chatId);
       await putSubscription(deps.kv, { ...link, chatId, below: {} });
-      return reply(chatId, startedMessage(link.address, link.threshold));
+      const replaced = before && before.address !== link.address ? before.address : undefined;
+      return reply(chatId, startedMessage(link.address, link.threshold, replaced));
     }
     case 'stop':
       await deleteSubscription(deps.kv, chatId);
@@ -63,6 +86,7 @@ export async function handleUpdate(update: TelegramUpdate, deps: UpdateDeps): Pr
     case 'status': {
       const sub = await getSubscription(deps.kv, chatId);
       if (!sub) return reply(chatId, MESSAGES.notLinked);
+      await putSubscription(deps.kv, sub); // activity: renews it
       try {
         return reply(chatId, statusMessage(sub.address, sub.threshold, await deps.readPositions(sub.address)));
       } catch {
