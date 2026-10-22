@@ -70,7 +70,6 @@ describe('the vault keeper signs only from the first-party RPC', () => {
   it('sets the rate through the first party', async () => {
     const s = fakeState(testDeployment());
     s.vsr[MAINNET] = 1_000_000_001_182_641_576_793_209_935n;
-    s.gas = () => 60_000n;
     vi.stubGlobal('fetch', fakeFetch(s, { [PRIMARY]: {}, [THIRD]: {}, [MAINNET]: {} }));
     const actions = await runVaultRates({ KEEPER_PK, TESTNET_RPC_URL, MAINNET_RPC_URL: MAINNET }, { deployment: s.d });
     expect(actions).toEqual([expect.objectContaining({ action: 'updated' })]);

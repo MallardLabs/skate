@@ -89,21 +89,19 @@ export const PRICES: Record<string, bigint> = {
   NVDA: 180n * 10n ** 24n,
 };
 
-/** A test deployment: testnet's markets, each pinning a trim contract of its own, with the account versions given. */
-export function testDeployment(o: { current?: number; previous?: number; older?: number[] } = {}): SkateDeployment {
+/**
+ * The testnet deployment as the SDK has it (its factories, markets and pinned trim contracts), with other account
+ * versions when a test asks: `current: 9` makes the current factory a v9 one, as after the v9 release.
+ */
+export function testDeployment(o: { current?: number; previous?: number } = {}): SkateDeployment {
   const d = deployments[46630]!;
-  const fac = (n: number) => `0x00000000000000000000000000000000000f${n.toString(16).padStart(4, '0')}` as Address;
-  const impl = (n: number) => `0x00000000000000000000000000000000000e${n.toString(16).padStart(4, '0')}` as Address;
   return {
     ...d,
-    accounts: { factory: fac(1), implementation: impl(1), version: o.current ?? 8 },
-    previousAccounts: { factory: fac(2), implementation: impl(2), version: o.previous ?? 7.1 },
-    olderAccounts: (o.older ?? [7, 6, 5, 4]).map((version, i) => ({ factory: fac(3 + i), implementation: impl(3 + i), version })),
-    markets: d.markets.map((m, i) => ({ ...m, preLiquidation: plOf(i) })),
+    accounts: { ...d.accounts!, version: o.current ?? d.accounts!.version },
+    previousAccounts: { ...d.previousAccounts!, version: o.previous ?? d.previousAccounts!.version },
   };
 }
 
-export const plOf = (i: number) => `0x00000000000000000000000000000000000c${(i + 1).toString(16).padStart(4, '0')}` as Address;
 export const acct = (n: number) => `0x${n.toString(16).padStart(40, '0')}` as Address;
 
 export interface FakeFactory {
@@ -179,6 +177,21 @@ export interface FakeState {
   calls: { url: string; method: string; fn?: string; to?: string; args?: string }[];
 }
 
+/** Roughly what each call uses on testnet. */
+const GAS: Record<string, bigint> = {
+  approve: 46_000n,
+  preLiquidate: 190_000n,
+  syncTrims: 80_000n,
+  setAnswer: 40_000n,
+  alignAll: 400_000n,
+  fillChunk: 460_000n,
+  expireOrder: 146_000n,
+  borrow: 200_000n,
+  repay: 150_000n,
+  redeem: 90_000n,
+  setVsr: 50_000n,
+};
+
 export class Revert extends Error {
   constructor(public data: Hex = '0x') {
     super('execution reverted');
@@ -212,7 +225,7 @@ export function fakeState(d: SkateDeployment): FakeState {
     borrowLogs: [],
     approvalLogs: [],
     maxLogSpan: 10_000_000n,
-    gas: () => 200_000n,
+    gas: (_to, fn) => GAS[fn] ?? 200_000n,
     quote: (m, amountIn) => (((amountIn * 10n ** 36n) / PRICES[m.symbol]!) * 9_995n) / 10_000n,
     vaultShares: 0n,
     maxRedeem: 0n,
@@ -286,7 +299,15 @@ function factoryAbiOf(version: number): Abi {
 }
 
 function answer(s: FakeState, to: string, data: Hex, liar: Liar | undefined, url: string): Hex {
-  const { functionName, args } = decodeFunctionData({ abi: READ_ABI, data });
+  let decoded: { functionName: string; args?: readonly unknown[] };
+  try {
+    decoded = decodeFunctionData({ abi: READ_ABI, data }) as { functionName: string; args?: readonly unknown[] };
+  } catch {
+    // A function no contract here has (an older factory's allAccounts): revert, as a contract without it would.
+    s.calls.push({ url, method: 'eth_call', fn: data.slice(0, 10), to: lc(to) });
+    throw new Revert();
+  }
+  const { functionName, args } = decoded;
   s.calls.push({ url, method: 'eth_call', fn: functionName, to: lc(to), args: JSON.stringify(args ?? [], (_, v) => (typeof v === 'bigint' ? v.toString() : v)) });
   const r = (value: unknown, abi: Abi = READ_ABI) => encodeFunctionResult({ abi, functionName, result: value } as never);
   const lied = liar?.(functionName, lc(to), args);
