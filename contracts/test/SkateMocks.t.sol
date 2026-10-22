@@ -22,16 +22,16 @@ contract SkateMocksTest is Test {
     /// @dev A:H635: a delayed keeper run can't land an answer older than the one in force.
     function test_H635_feedRefusesAnOlderAnswer() public {
         vm.warp(block.timestamp + 600);
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         feed.setAnswer(181e8, block.timestamp);
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectRevert(SkateMockFeed.OlderAnswer.selector);
         feed.setAnswer(179e8, block.timestamp - 300);
         (, int256 answer,, uint256 updatedAt,) = feed.latestRoundData();
         assertEq(answer, 181e8);
         assertEq(updatedAt, block.timestamp);
         // The same publish time (a re-stamp) is fine.
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         feed.setAnswer(182e8, block.timestamp);
     }
 
@@ -50,7 +50,7 @@ contract SkateMocksTest is Test {
         assertFalse(token.oraclePaused());
         token.setOraclePaused(true);
         assertTrue(token.oraclePaused());
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectRevert();
         token.setOraclePaused(false);
     }

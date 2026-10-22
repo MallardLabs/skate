@@ -157,7 +157,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
 
         // The keeper's honest fill into that pool.
         vm.warp(vm.getBlockTimestamp() + 61);
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectRevert(SkateAccountFactory.PoolBelowOracle.selector);
         account().fillChunk(_id(), 1, urSwap(address(d.usdg)));
 
@@ -169,7 +169,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         uint256 amountIn = loanIn + borrow;
         (uint256 fair,) = factory.swapBounds(mp(), amountIn, false, 100, 1);
         uint256 forward = fair * 10_200 / 10_000;
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectRevert(SkateAccountFactory.PoolBelowOracle.selector);
         account().fillChunk(_id(), 1, _divert(route, amountIn, forward));
 
@@ -200,7 +200,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         uint256 amountIn = afterFee(loanIn + borrow);
         (uint256 fair,) = factory.swapBounds(mp(), amountIn, false, 100, 1);
         uint256 forward = fair * 10_200 / 10_000;
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         uint256 bought = account().fillChunk(_id(), 1, _divert(route, amountIn, forward));
         assertEq(bought, forward);
         assertGt(nvda().balanceOf(address(route)), fair * 3 / 100, "route kept the surplus");
@@ -212,7 +212,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         (loanIn, borrow) = _next();
         amountIn = afterFee(loanIn + borrow);
         (fair,) = factory.swapBounds(mp(), amountIn, false, 100, 1);
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectRevert(SkateAccountFactory.PoolBelowOracle.selector);
         account().fillChunk(_id(), 1, _divert(route, amountIn, fair * 10_200 / 10_000));
     }

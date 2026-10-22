@@ -172,7 +172,7 @@ abstract contract SkateAccountV5Base is SkateAccountBase {
 
     /// @dev A keeper fill with a 1-wei minimum: only the order's own oracle floor stands behind it.
     function _fill() internal returns (uint256) {
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         return account().fillChunk(_id(), 1, urSwap(address(d.usdg)));
     }
 
@@ -338,7 +338,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         });
         // The trim itself succeeds inside the route (otherwise PreLiquidation's own error would surface); the
         // account sees its position moved and reverts the fill.
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectRevert(SkateAccount.PositionMoved.selector);
         account().fillChunk(_id(), 1, s);
 
@@ -392,7 +392,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         uint256 amountIn = afterFee(loanIn + borrow);
         (, uint256 floor) = factory.swapBounds(mp(), amountIn, false, 100, 1);
         uint256 before = pos(NVDA, acct).collateral;
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         uint256 bought = account().fillChunk(_id(), 1, _spySwap(spy, amountIn));
         // The order's 1% floor on what's swapped, whatever minimum the keeper passed.
         assertEq(spy.seen() - before, floor);
@@ -421,7 +421,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         assertEq(usdg().balanceOf(user), before - debt + 30_000e6);
 
         vm.warp(vm.getBlockTimestamp() + 61);
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectRevert(SkateAccount.NoOrder.selector);
         account().fillChunk(_id(), 1, urSwap(address(d.usdg)));
     }
@@ -452,7 +452,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
 
         // Nothing is left for the keeper.
         vm.warp(vm.getBlockTimestamp() + 61);
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectRevert(SkateAccount.NoOrder.selector);
         account().fillChunk(_id(), 1, urSwap(address(d.usdg)));
     }
@@ -490,7 +490,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         market(NVDA).feed.setAnswer(165e8, vm.getBlockTimestamp());
         d.marketMaker.alignAll();
         vm.warp(vm.getBlockTimestamp() + 61);
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectRevert(SkateAccount.LtvTooHigh.selector);
         account().fillChunk(_id(), 1, urSwap(address(d.usdg)));
 

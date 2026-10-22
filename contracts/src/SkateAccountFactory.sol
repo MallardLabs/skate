@@ -82,6 +82,14 @@ contract SkateAccountFactory is ISkateAccountFactory {
     uint256 public constant MAX_TRIM_EARLY = 0.03e18;
     uint256 public constant MAX_TRIM_CLOSE = 0.2e18;
     uint256 public constant MAX_TRIM_INCENTIVE = 1.02e18;
+    /// @notice Where trims start: at most 5% of the debt and 1% to the trimmer on the first step.
+    uint256 public constant MAX_TRIM_CLOSE_START = 0.05e18;
+    uint256 public constant MAX_TRIM_INCENTIVE_START = 1.01e18;
+    /// @notice A chunk fill stays at least this far (WAD) under the line where its account's trims start, so a fill
+    /// can't leave the position trimmable as soon as interest accrues.
+    uint256 public constant TRIM_LINE_MARGIN = 0.005e18;
+    /// @notice The most holiday closures the owner can schedule at once.
+    uint256 public constant MAX_CLOSURES = 16;
 
     /// @notice A stock feed's max age while its market's session is open: a day's heartbeat and a margin. Out of
     /// session the guard's own age applies (long enough for a long weekend).
@@ -173,6 +181,15 @@ contract SkateAccountFactory is ISkateAccountFactory {
     /// @notice Older skate9 factories whose accounts' positions may move into accounts made here.
     mapping(address => bool) public isPredecessor;
 
+    /// @notice A closed window for session markets beyond the weekend (an exchange holiday), [from, until).
+    struct Closure {
+        uint40 from;
+        uint40 until;
+    }
+
+    /// @notice The holiday closures in force or ahead, set by the owner (a timelock on mainnet, so scheduled ahead).
+    Closure[] internal _closures;
+
     event AccountCreated(address indexed owner, address indexed account);
     event MarketSet(Id indexed id, bool listed, uint16 feeBps);
     /// @notice A fee increase on `id`, in force from `from`.
@@ -194,6 +211,8 @@ contract SkateAccountFactory is ISkateAccountFactory {
     event SuccessorSet(address indexed factory, uint256 from);
     event PredecessorSet(address indexed factory, bool allowed);
     event FeeRecipientSet(address indexed recipient);
+    event ClosuresSet(Closure[] closures);
+    event HasOrdersSet(address indexed account, bool hasOrders);
     event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
 
@@ -215,6 +234,7 @@ contract SkateAccountFactory is ISkateAccountFactory {
     error SessionClosed();
     error BadDelay();
     error NotKeeper();
+    error FeeAboveMax(uint256 feeBps, uint256 maxFeeBps);
 
     constructor(
         IMorpho morpho,
@@ -312,8 +332,8 @@ contract SkateAccountFactory is ISkateAccountFactory {
     }
 
     /// @notice Whether a position may grow on `mp` by buying with `amountIn` loan token right now, skate9's `fee` on it
-    /// (at the fee in force, or `feeCap` if that's lower: a chunk order's fills never pay more than its first chunk
-    /// did), and the least collateral the rest must buy (swapBounds on `amountIn - fee`). The market must be listed and
+    /// (the owner's own buy reverts FeeAboveMax if the fee in force is above `feeCap`, its maxFeeBps; a chunk order's
+    /// fills pay the lower of the two, never more than its first chunk did), and the least collateral the rest must buy (swapBounds on `amountIn - fee`). The market must be listed and
     /// pass its guard: fresh feeds, no issuer pause, and its pool no more than the max premium under the oracle.
     /// `order` is zero for the owner's own buy; for a keeper fill it's what checkOrder returned when the order was
     /// placed, and the fill must then also pass the guard the order was placed under, and keep to the session.
@@ -335,6 +355,9 @@ contract SkateAccountFactory is ISkateAccountFactory {
         uint256 then = _orderGuard(id, order);
         if (then != 0) _checkGuard(mp, _guards[id][then - 1], true);
         uint256 bps = feeBps(id);
+        // The owner's own buy names the most it pays and reverts above it; a fill pays the lower of the fee in force
+        // and its order's.
+        if (order == 0 && bps > feeCap) revert FeeAboveMax(bps, feeCap);
         fee = _fee(amountIn, bps < feeCap ? bps : feeCap);
         (, minimum) = swapBounds(mp, amountIn - fee, false, tolerance, minOut);
     }
@@ -349,11 +372,11 @@ contract SkateAccountFactory is ISkateAccountFactory {
         if (then != 0) _checkBought(mp, _guards[id][then - 1], out, fair);
     }
 
-    /// @notice For a chunk fill on `id`: reverts unless `filler` is the keeper and holds no code (a contract or an
-    /// EIP-7702 delegation could wrap the fill in its own flash-loaned trades in one transaction). Returns whether the
-    /// market is still listed.
+    /// @notice For a chunk fill on `id`: reverts unless `filler` is the keeper, sending its own transaction, with no
+    /// code (a contract, one calling from its constructor, or an EIP-7702 delegation could wrap the fill in its own
+    /// trades in one transaction). Returns whether the market is still listed.
     function checkFiller(Id id, address filler) external view returns (bool listed) {
-        if (filler != keeper || filler.code.length != 0) revert NotKeeper();
+        if (filler != keeper || filler != tx.origin || filler.code.length != 0) revert NotKeeper();
         return marketConfig[id].listed;
     }
 
@@ -388,13 +411,14 @@ contract SkateAccountFactory is ISkateAccountFactory {
     }
 
     /// @notice Whether the US stock session is closed now: from Saturday 00:00 to Monday 02:00 UTC, which covers
-    /// Friday 20:00 to Sunday 20:00 New York time in summer and in winter, plus time for the week's first price.
-    /// Exchange holidays aren't modelled: a feed that doesn't update for longer than SESSION_PRICE_AGE stops fills
-    /// anyway, and the guardian can stop the keeper.
-    function sessionClosed() public view returns (bool) {
-        // Seconds since Monday 00:00 UTC (1 January 1970 was a Thursday).
-        uint256 t = (block.timestamp + 3 days) % 7 days;
-        return t >= 5 days || t < 2 hours;
+    /// Friday 20:00 to Sunday 20:00 New York time in summer and in winter plus time for the week's first price, and
+    /// during any holiday closure the owner has scheduled (setClosures).
+    function sessionClosed() public view returns (bool closed) {
+        (closed,) = _closedSince();
+    }
+
+    function closures() external view returns (Closure[] memory) {
+        return _closures;
     }
 
     /// @notice The pool's current price in the oracle's terms (loan token raw units per collateral raw unit, scaled
@@ -521,8 +545,9 @@ contract SkateAccountFactory is ISkateAccountFactory {
 
     /// @notice The PreLiquidation contract accounts on `mp` should let trim: the listed one, if Morpho's
     /// PreLiquidation factory made it for this market, Morpho and oracle and it trims gently (starting at most
-    /// MAX_TRIM_EARLY before liquidation, repaying at most MAX_TRIM_CLOSE of the debt per step, paying at most
-    /// MAX_TRIM_INCENTIVE). Zero otherwise, so a compromised admin can't list a harmful one.
+    /// MAX_TRIM_EARLY before liquidation with at most MAX_TRIM_CLOSE_START of the debt and MAX_TRIM_INCENTIVE_START,
+    /// rising to at most MAX_TRIM_CLOSE and MAX_TRIM_INCENTIVE). Zero otherwise, so a compromised admin can't list a
+    /// harmful one.
     function trimmerFor(MarketParams calldata mp) external view returns (address) {
         Id id = mp.id();
         address pl = preLiquidationOf[id];
@@ -533,8 +558,9 @@ contract SkateAccountFactory is ISkateAccountFactory {
                 || IPreLiquidationLike(pl).MORPHO() != address(MORPHO)
         ) return address(0);
         PreLiquidationParams memory p = IPreLiquidationLike(pl).preLiquidationParams();
-        bool gentle = p.preLltv + MAX_TRIM_EARLY >= mp.lltv && p.preLCF2 <= MAX_TRIM_CLOSE
-            && p.preLIF2 <= MAX_TRIM_INCENTIVE && p.preLiquidationOracle == mp.oracle;
+        bool gentle = p.preLltv + MAX_TRIM_EARLY >= mp.lltv && p.preLCF1 <= MAX_TRIM_CLOSE_START
+            && p.preLCF2 <= MAX_TRIM_CLOSE && p.preLIF1 <= MAX_TRIM_INCENTIVE_START && p.preLIF2 <= MAX_TRIM_INCENTIVE
+            && p.preLiquidationOracle == mp.oracle;
         return gentle ? pl : address(0);
     }
 
@@ -586,6 +612,7 @@ contract SkateAccountFactory is ISkateAccountFactory {
         if (!isAccount[msg.sender]) revert NotOwner();
         if (hasOrders) _withOrders.add(msg.sender);
         else _withOrders.remove(msg.sender);
+        emit HasOrdersSet(msg.sender, hasOrders);
     }
 
     /// @notice How many accounts have a live chunk order.
@@ -660,6 +687,19 @@ contract SkateAccountFactory is ISkateAccountFactory {
         emit MarketSet(id, false, feeBps(id));
     }
 
+    /// @notice Replace the scheduled holiday closures (exchange holidays the session calendar doesn't know): keeper
+    /// fills on session markets stop in each window, and its feeds must have been fresh when it began. Owner only,
+    /// so on mainnet they go through the timelock, ahead of time.
+    function setClosures(Closure[] calldata list) external onlyOwner {
+        if (list.length > MAX_CLOSURES) revert BadGuard();
+        delete _closures;
+        for (uint256 i; i < list.length; ++i) {
+            if (list[i].from >= list[i].until) revert BadGuard();
+            _closures.push(list[i]);
+        }
+        emit ClosuresSet(list);
+    }
+
     /// @notice Name the guardian (zero: none).
     function setGuardian(address guardian_) external onlyOwner {
         guardian = guardian_;
@@ -674,6 +714,8 @@ contract SkateAccountFactory is ISkateAccountFactory {
     function setGuard(MarketParams calldata mp, Guard calldata g, PoolKey calldata key) external onlyOwner {
         if (g.maxPremiumBps > MAX_PREMIUM_BPS) revert BadGuard();
         if (g.poolId != bytes32(0)) {
+            // A pool is only checked against a premium.
+            if (g.maxPremiumBps == 0) revert BadGuard();
             (address c0, address c1) = mp.collateralToken < mp.loanToken
                 ? (mp.collateralToken, mp.loanToken)
                 : (mp.loanToken, mp.collateralToken);
@@ -789,12 +831,15 @@ contract SkateAccountFactory is ISkateAccountFactory {
     /// SESSION_PRICE_AGE old), no issuer pause, the pool within the premium, and, for a keeper `fill` on a session
     /// market, the session open.
     function _checkGuard(MarketParams calldata mp, Guard memory g, bool fill) internal view {
-        bool closed = g.session && sessionClosed();
+        (bool closed, uint256 since) = g.session ? _closedSince() : (false, 0);
         if (fill && closed) revert SessionClosed();
+        // In session a session market's feeds may be SESSION_PRICE_AGE old; out of it, they must have been that fresh
+        // when the session closed (a feed that died mid-week doesn't pass again at the weekend).
+        uint256 cap = closed ? block.timestamp - since + SESSION_PRICE_AGE : SESSION_PRICE_AGE;
         for (uint256 i; i < 4; ++i) {
             uint256 maxAge = g.maxAge[i];
             if (maxAge == 0) continue;
-            if (g.session && !closed && maxAge > SESSION_PRICE_AGE) maxAge = SESSION_PRICE_AGE;
+            if (g.session && maxAge > cap) maxAge = cap;
             address feed = _feed(mp.oracle, i);
             (, int256 answer,, uint256 updatedAt,) = IFeedLike(feed).latestRoundData();
             if (answer <= 0 || updatedAt > block.timestamp || block.timestamp - updatedAt > maxAge) {
@@ -808,6 +853,21 @@ contract SkateAccountFactory is ISkateAccountFactory {
         _checkPool(mp, g);
     }
 
+    /// @dev Whether the session is closed now, and since when: the weekend from Saturday 00:00 UTC, or the start of a
+    /// scheduled closure that covers now (the earliest, if several do).
+    function _closedSince() internal view returns (bool closed, uint256 since) {
+        // Seconds since Monday 00:00 UTC (1 January 1970 was a Thursday).
+        uint256 t = (block.timestamp + 3 days) % 7 days;
+        if (t >= 5 days) return (true, block.timestamp - (t - 5 days));
+        if (t < 2 hours) return (true, block.timestamp - (t + 2 days));
+        for (uint256 i; i < _closures.length; ++i) {
+            Closure memory c = _closures[i];
+            if (c.from <= block.timestamp && block.timestamp < c.until && (!closed || c.from < since)) {
+                (closed, since) = (true, c.from);
+            }
+        }
+    }
+
     /// @dev After a buy's route: what it bought within guard `g`'s premium of the oracle value, and the pool too.
     function _checkBought(MarketParams calldata mp, Guard memory g, uint256 out, uint256 fair) internal view {
         if (g.maxPremiumBps > 0 && out * BPS > fair * (BPS + g.maxPremiumBps)) revert PriceBehind(out, fair);
@@ -819,17 +879,23 @@ contract SkateAccountFactory is ISkateAccountFactory {
     function _checkPool(MarketParams calldata mp, Guard memory g) internal view {
         if (g.maxPremiumBps == 0 || g.poolId == bytes32(0) || address(POOL_MANAGER) == address(0)) return;
         (uint160 sqrtPriceX96,,,) = StateLibrary.getSlot0(POOL_MANAGER, PoolId.wrap(g.poolId));
-        if (
-            sqrtPriceX96 != 0
-                && poolPrice(mp, g.poolId)
-                    < Math.mulDiv(IOracle(mp.oracle).price(), BPS, BPS + g.maxPremiumBps, Math.Rounding.Ceil)
-        ) revert PoolBelowOracle();
+        if (sqrtPriceX96 == 0) return;
+        uint256 price;
+        try IOracle(mp.oracle).price() returns (uint256 p) {
+            price = p;
+        } catch {
+            revert OracleUnavailable();
+        }
+        if (poolPrice(mp, g.poolId) < Math.mulDiv(price, BPS, BPS + g.maxPremiumBps, Math.Rounding.Ceil)) {
+            revert PoolBelowOracle();
+        }
     }
 
-    /// @dev An LTV ceiling, lowered to where `trim` (a PreLiquidation contract, zero: none) starts trimming.
+    /// @dev An LTV ceiling, lowered to TRIM_LINE_MARGIN under where `trim` (a PreLiquidation contract, zero: none)
+    /// starts trimming.
     function _line(uint256 maxLtv, address trim) internal view returns (uint256) {
         if (trim == address(0)) return maxLtv;
-        uint256 pre = IPreLiquidationLike(trim).preLiquidationParams().preLltv;
+        uint256 pre = IPreLiquidationLike(trim).preLiquidationParams().preLltv - TRIM_LINE_MARGIN;
         return pre < maxLtv ? pre : maxLtv;
     }
 

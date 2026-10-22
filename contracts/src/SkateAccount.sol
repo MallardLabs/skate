@@ -309,6 +309,8 @@ contract SkateAccount {
     event RefundHeld(address indexed token, uint256 amount);
     event Migrated(Id indexed id, address indexed source, uint256 collateral, uint256 debt);
     event TrimsSet(Id indexed id, address trimmer);
+    /// @notice The owner switched trims on or off for a market (TrimsSet follows if the trim contract changes).
+    event TrimsChosen(Id indexed id, bool on);
     event SuccessorAuthorized(address indexed next);
     event SuccessorRevoked(address indexed next);
 
@@ -381,7 +383,12 @@ contract SkateAccount {
         // An open that buys replaces any chunk order on this market, as reducing does: the order was sized on the
         // position it started from, and its later fills could no longer fit under its ceiling.
         Id id = p.market.id();
-        if (p.depositLoan + p.borrowAssets > 0 && _orders[id].chunksLeft != 0) _endOrder(id, _orders[id].chunksLeft);
+        if (_orders[id].chunksLeft != 0) {
+            // Adding collateral alone keeps the order; it counts toward the collateral the order's fills build on,
+            // so a later trim or liquidation still ends it.
+            if (p.depositLoan + p.borrowAssets > 0) _endOrder(id, _orders[id].chunksLeft);
+            else _orders[id].collateralAfter += uint128(p.depositCollateral);
+        }
         collateralBought = _open(p);
     }
 
@@ -468,6 +475,8 @@ contract SkateAccount {
 
         collateralBought = _buy(mp, id, 0, loanIn, borrow, minCollateralOut, tolerance, feeCap, guard, swap);
         o.collateralAfter = uint128(held + collateralBought);
+        // Hold the fill to the trim contract skate9 lists now (as anyone's syncTrims would), not one from before.
+        _syncTrims(mp, id);
         FACTORY.checkLtv(mp, maxLtv, trimmer[id]);
         emit ChunkFilled(id, chunk, loanIn + borrow, collateralBought);
         if (left == 1) _endOrder(id, 0);
@@ -521,12 +530,9 @@ contract SkateAccount {
         if (block.timestamp > p.deadline) revert Expired();
         MarketParams memory mp = p.market;
         Id id = mp.id();
-        // Only a buy pays the fee and needs the LTV ceiling; adding collateral alone is free, whatever the cap.
+        // Only a buy pays the fee (checkBuy refuses one above maxFeeBps) and needs the LTV ceiling; adding collateral
+        // alone is free, whatever the cap.
         bool buys = p.depositLoan + p.borrowAssets > 0;
-        if (buys) {
-            uint256 fee = FACTORY.feeBps(id);
-            if (fee > p.maxFeeBps) revert FeeAboveMax(fee, p.maxFeeBps);
-        }
 
         if (p.depositCollateral > 0) {
             IERC20(mp.collateralToken).safeTransferFrom(owner, address(this), p.depositCollateral);
@@ -800,6 +806,7 @@ contract SkateAccount {
     function setTrims(MarketParams calldata mp, bool on) external onlyOwner lock {
         Id id = mp.id();
         trimsOff[id] = !on;
+        emit TrimsChosen(id, on);
         _syncTrims(mp, id);
     }
 
