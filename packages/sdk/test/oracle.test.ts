@@ -88,6 +88,8 @@ function fakeClient(logs: Record<string, FeedUpdate[]>, archive: Record<string, 
   const client = {
     async getLogs({ address, fromBlock, toBlock }: { address: Address | Address[]; fromBlock: bigint; toBlock: bigint }) {
       if (toBlock - fromBlock + 1n > LOG_RANGE) throw new Error("range too wide");
+      // As Robinhood Chain's public RPC: a list of addresses only over 100,000 blocks at most.
+      if (Array.isArray(address) && toBlock - fromBlock + 1n > 100_000n) throw new Error("send one value per position");
       const addresses = Array.isArray(address) ? address : [address];
       for (const feed of addresses) queries.push({ feed, from: fromBlock, to: toBlock });
       return addresses
@@ -168,8 +170,10 @@ describe("readFeedAnswers", () => {
       {},
       { [NVDA_FEED]: { aggregator: AGG, phases: [ZERO, OLD_AGG, AGG] } },
     );
-    const got = await readFeedAnswers(client, NVDA_FEED, [2_010_000n, 450_000n], 0n);
+    // 1,999,999 is after a weekend with no updates: the window widens past what the RPC allows a list of addresses.
+    const got = await readFeedAnswers(client, NVDA_FEED, [2_010_000n, 1_999_999n, 450_000n], 0n);
     expect(got.get(2_010_000n)).toBe(203n);
+    expect(got.get(1_999_999n)).toBe(139n);
     expect(got.get(450_000n)).toBe(119n);
     expect(new Set(queries.map((q) => q.feed))).toEqual(new Set([AGG, OLD_AGG]));
   });

@@ -122,14 +122,14 @@ export async function readFeedAnswers(
 ): Promise<Map<bigint, bigint>> {
   const event = getAbiItem({ abi: feedAbi, name: "AnswerUpdated" });
   const sources = await feedLogSources(client, feed);
-  const address = sources.length === 1 ? sources[0]! : sources;
   const out = new Map<bigint, bigint>();
   let pending = [...new Set(blocks)].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0)); // newest first
   let to = pending[0];
   let span = FEED_WINDOW;
   while (to !== undefined && to >= fromBlock) {
     const from = to - span + 1n > fromBlock ? to - span + 1n : fromBlock;
-    const logs = await client.getLogs({ address, event, fromBlock: from, toBlock: to });
+    // One source per query: the public RPC allows a list of addresses over 100,000 blocks at most.
+    const logs = (await Promise.all(sources.map((address) => client.getLogs({ address, event, fromBlock: from, toBlock: to })))).flat();
     const updates = logs.map((l) => ({ blockNumber: l.blockNumber, logIndex: l.logIndex, answer: l.args.current! }));
     // Everything after `from` up to each block has now been seen (earlier windows covered the rest), so the latest
     // update here is the answer. A block in the window with none here has its answer further back.
