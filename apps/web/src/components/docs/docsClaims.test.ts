@@ -134,6 +134,17 @@ describe("README", () => {
     expect(contractsReadme).toContain("../docs/exit-without-skate9.md");
   });
 
+  it("doesn't overstate the owner's and keeper's limits on older factories", () => {
+    const owner = readme.split(/\r?\n/).find((l) => l.startsWith("| Owner |"));
+    expect(owner).toBeDefined();
+    expect(owner).toContain("v8: at most 1%, a rise waits `FEE_DELAY`");
+    expect(owner).toContain("v7 and v7.1: at most 1%, at once");
+    expect(owner).toContain("v1 to v6: interest share up to 25%, at once");
+    expect(owner).not.toContain("Move funds");
+    expect(r).toMatch(/On v8 and older, the owner can also drop a market's price guard and make itself keeper/);
+    expect(r).toMatch(/the LTV ceiling \(v3 and v4 orders have none\)/);
+  });
+
   it("doesn't call the code open source while it has no license (B:L-46)", () => {
     for (const doc of [readme, contractsReadme, feesRoutes, fees]) expect(flat(doc)).not.toMatch(/open-source SDK|open source SDK/i);
   });

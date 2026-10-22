@@ -98,16 +98,18 @@ Roles on the account factories, read on testnet 2026-10-21:
 
 | Role | Who | Can | Can't |
 |---|---|---|---|
-| Owner | Deployer, on v1 to v8 | List and delist markets, set fees (at most 1%; a rise waits `FEE_DELAY`), price guards, routers, trim contracts, the keeper, the guardian, the fee recipient and the successor | Move funds, upgrade accounts, stop an owner repaying or withdrawing |
+| Owner | Deployer, on v1 to v8 | List and delist markets, set fees (v8: at most 1%, a rise waits `FEE_DELAY`; v7 and v7.1: at most 1%, at once; v1 to v6: interest share up to 25%, at once), price guards, routers, trim contracts, the keeper, the guardian, the fee recipient and the successor | Upgrade accounts, stop an owner repaying or withdrawing |
 | Guardian | Nobody yet (v8; older factories have no guardian) | Stop new risk at once: delist a market, `setKeeper(address(0))`, cancel a successor or predecessor | Add or raise anything, touch routers or trim contracts |
 | Keeper | Keeper key, on v3 to v8 (v1 and v2 have none) | Fill live chunk orders within each order's limits, expire orders | Anything else on the factory |
 | Fee recipient | Deployer, on v1 to v8 | Receive skate9's fee | Anything else |
+
+On v8 and older, the owner can also drop a market's price guard and make itself keeper, so live chunk orders fill at their own price limit even on a stale price. From v9, each fill must also pass the guard its order was placed under.
 
 **If `KEEPER_PK` leaks**, the holder can do everything the keeper does:
 
 - **Set any testnet price.** It's an updater on all five mock feeds, so it can liquidate or over-lever any testnet position. Stop it with `setUpdater(keeper,false)` on each feed (deployer).
 - **Set spUSDG's rate**, from 0 to about 6% a year (`maxVsr`). The testnet vault mints the USDG that rate pays. Stop it with `setSetter(keeper,false)` on the vault (deployer).
-- **Fill chunk orders** on the v3 to v8 factories, each fill within its order's limits: the price limit per chunk, the LTV ceiling and the deadline, and from v9 the order's own price guard and the trim line. It can also expire orders. Stop it with `setKeeper(address(0))` on each factory (owner, or a guardian once one is set).
+- **Fill chunk orders** on the v3 to v8 factories, each fill within its order's limits: the price limit per chunk, the deadline and the LTV ceiling (v3 and v4 orders have none), and from v9 the order's own price guard and the trim line. It can also expire orders. Stop it with `setKeeper(address(0))` on each factory (owner, or a guardian once one is set).
 - **Run trims**, paying from its USDG float (about 63M mock USDG) and keeping the collateral. Anyone can run a trim, so this adds no power.
 - **Take its own Morpho position**: the rate keeper's mock collateral and USDG float on every market.
 
