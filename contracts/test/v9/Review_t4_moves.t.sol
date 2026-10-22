@@ -286,10 +286,11 @@ contract V9ReviewT4Moves is SkateAccountV5Base {
         flat.preLCF1 = flat.preLCF2;
         flat.preLIF1 = flat.preLIF2;
         address harsher = IPreLiquidationFactory(plFactory).createPreLiquidation(_id(), flat);
-        factory.setPreLiquidation(mp(), harsher);
         // v9 (review fix): the first step is bounded too (5% close, 1% incentive), so the flat top-of-band regime,
-        // about 6x the deployed trim just inside the band, is never vetted or applied.
-        assertEq(factory.trimmerFor(mp()), address(0), "a 20% / 2% first step is past v9's bounds");
+        // about 6x the deployed trim just inside the band, is never listed or applied.
+        vm.expectRevert(SkateAccountFactory.NotPreLiquidation.selector);
+        factory.setPreLiquidation(mp(), harsher);
+        assertEq(factory.trimmerFor(mp()), gentle, "a 20% / 2% first step is past v9's bounds");
         vm.prank(attacker);
         account().syncTrims(mp());
         assertFalse(d.morpho.isAuthorized(acct, harsher), "never applied");
@@ -303,8 +304,10 @@ contract V9ReviewT4Moves is SkateAccountV5Base {
         PreLiquidationParams memory p = trimParams(mp());
         p.preLCF1 = p.preLCF2;
         p.preLIF1 = p.preLIF2;
-        factory.setPreLiquidation(mp(), IPreLiquidationFactory(plFactory).createPreLiquidation(_id(), p));
-        assertEq(factory.trimmerFor(mp()), address(0), "harsher than the deployed regime near preLltv");
+        address harsher = IPreLiquidationFactory(plFactory).createPreLiquidation(_id(), p);
+        // Harsher than the deployed regime near preLltv.
+        vm.expectRevert(SkateAccountFactory.NotPreLiquidation.selector);
+        factory.setPreLiquidation(mp(), harsher);
     }
 }
 

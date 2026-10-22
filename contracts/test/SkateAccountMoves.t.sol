@@ -182,7 +182,12 @@ contract SkateAccountMovesTest is SkateAccountBase {
     }
 
     function test_trims_refuseAHarmfulTrimmer() public {
-        _listTrims(1.05e18); // a 5% fee: over the account's 3% cap
+        // A 5% fee, past the trim bounds: the factory won't list it, and no account authorizes it.
+        PreLiquidationParams memory t = trimParams(mp());
+        t.preLIF2 = 1.05e18;
+        address pl = IPreLiquidationFactory(plFactory).createPreLiquidation(market(NVDA).id, t);
+        vm.expectRevert(SkateAccountFactory.NotPreLiquidation.selector);
+        factory.setPreLiquidation(mp(), pl);
         openFirst(10e18, 30_000);
         assertEq(account().trimmer(market(NVDA).id), address(0));
     }

@@ -548,7 +548,7 @@ contract SkateAccountFactory is ISkateAccountFactory {
     /// MAX_TRIM_EARLY before liquidation with at most MAX_TRIM_CLOSE_START of the debt and MAX_TRIM_INCENTIVE_START,
     /// rising to at most MAX_TRIM_CLOSE and MAX_TRIM_INCENTIVE). Zero otherwise, so a compromised admin can't list a
     /// harmful one.
-    function trimmerFor(MarketParams calldata mp) external view returns (address) {
+    function trimmerFor(MarketParams calldata mp) public view returns (address) {
         Id id = mp.id();
         address pl = preLiquidationOf[id];
         if (
@@ -688,8 +688,9 @@ contract SkateAccountFactory is ISkateAccountFactory {
     }
 
     /// @notice Replace the scheduled holiday closures (exchange holidays the session calendar doesn't know): keeper
-    /// fills on session markets stop in each window, and its feeds must have been fresh when it began. Owner only,
-    /// so on mainnet they go through the timelock, ahead of time.
+    /// fills on session markets stop in each window, and its feeds must have been fresh when it began, so a closure
+    /// right after a weekend (a Monday holiday) starts with the weekend, Saturday 00:00 UTC. Owner only, so on mainnet
+    /// they go through the timelock, ahead of time.
     function setClosures(Closure[] calldata list) external onlyOwner {
         if (list.length > MAX_CLOSURES) revert BadGuard();
         delete _closures;
@@ -739,19 +740,13 @@ contract SkateAccountFactory is ISkateAccountFactory {
     }
 
     /// @notice List a market's PreLiquidation contract for gentle trims (zero to stop new authorizations; anyone's
-    /// syncTrims then revokes existing ones). Accounts check it again themselves before authorizing it. Owner only:
+    /// syncTrims then revokes existing ones). Only one trimmerFor would hand to accounts: anything else is refused
+    /// here rather than listed and then ignored. Accounts check it again themselves before authorizing it. Owner only:
     /// trims are what keep a falling position from full liquidation.
     function setPreLiquidation(MarketParams calldata mp, address preLiquidation) external onlyOwner {
         Id id = mp.id();
-        if (preLiquidation != address(0)) {
-            bool made = PRE_LIQUIDATION_FACTORY != address(0)
-                && IPreLiquidationFactoryLike(PRE_LIQUIDATION_FACTORY).isPreLiquidation(preLiquidation);
-            if (
-                !made || Id.unwrap(IPreLiquidationLike(preLiquidation).ID()) != Id.unwrap(id)
-                    || IPreLiquidationLike(preLiquidation).MORPHO() != address(MORPHO)
-            ) revert NotPreLiquidation();
-        }
         preLiquidationOf[id] = preLiquidation;
+        if (preLiquidation != address(0) && trimmerFor(mp) != preLiquidation) revert NotPreLiquidation();
         emit PreLiquidationSet(id, preLiquidation);
     }
 

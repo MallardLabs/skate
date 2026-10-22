@@ -352,8 +352,8 @@ contract V9MovesTest is SkateAccountV5Base {
 
     /* B:L-6: the trim regime an admin can switch to at once is the deployed one */
 
-    // B:L-6 (ACL1_InstantTrimRegime): the harsh PreLiquidation (67% on a 77% market, 50% close, 3% bonus) is no longer
-    // gentle, so a same-block syncTrims can't apply it and its trim can't run.
+    // B:L-6 (ACL1_InstantTrimRegime): the harsh PreLiquidation (67% on a 77% market, 50% close, 3% bonus) isn't
+    // gentle, so the factory won't list it, a same-block syncTrims can't apply it and its trim can't run.
     function test_BL6_harshTrimRegimeNotAccepted() public {
         address gentle = _listTrims();
         openFirst(10e18, 30_000);
@@ -370,12 +370,13 @@ contract V9MovesTest is SkateAccountV5Base {
                 preLiquidationOracle: mp().oracle
             })
         );
+        vm.expectRevert(SkateAccountFactory.NotPreLiquidation.selector);
         factory.setPreLiquidation(mp(), harsh);
-        assertEq(factory.trimmerFor(mp()), address(0), "not gentle");
+        assertEq(factory.trimmerFor(mp()), gentle, "the gentle trims stay listed");
         vm.prank(attacker);
         account().syncTrims(mp());
         assertFalse(d.morpho.isAuthorized(acct, harsh));
-        assertEq(account().trimmer(_id()), address(0), "listing a non-gentle contract is listing none");
+        assertEq(account().trimmer(_id()), gentle);
 
         Position memory before = pos(NVDA, acct);
         address t = makeAddr("trimmer");
@@ -388,8 +389,8 @@ contract V9MovesTest is SkateAccountV5Base {
         assertEq(pos(NVDA, acct).collateral, before.collateral, "untouched");
     }
 
-    // B:L-6: the bounds are exactly the deployed regime (3 points early, 20% close, 2% bonus): it passes, and a hair
-    // past any bound doesn't.
+    // B:L-6: the bounds are exactly the deployed regime (3 points early, 20% close, 2% bonus): it lists, and a hair
+    // past any bound is refused.
     function test_BL6_trimBoundsAreTheDeployedRegime() public {
         PreLiquidationParams memory p = trimParams(mp());
         assertEq(p.preLltv + factory.MAX_TRIM_EARLY(), mp().lltv);
@@ -399,17 +400,21 @@ contract V9MovesTest is SkateAccountV5Base {
         factory.setPreLiquidation(mp(), gentle);
         assertEq(factory.trimmerFor(mp()), gentle, "the deployed regime");
 
-        p.preLltv -= 1;
-        factory.setPreLiquidation(mp(), _pl(p));
-        assertEq(factory.trimmerFor(mp()), address(0), "starts earlier");
+        p.preLltv -= 1; // starts earlier
+        address x = _pl(p);
+        vm.expectRevert(SkateAccountFactory.NotPreLiquidation.selector);
+        factory.setPreLiquidation(mp(), x);
         p = trimParams(mp());
-        p.preLCF2 += 1;
-        factory.setPreLiquidation(mp(), _pl(p));
-        assertEq(factory.trimmerFor(mp()), address(0), "closes more");
+        p.preLCF2 += 1; // closes more
+        x = _pl(p);
+        vm.expectRevert(SkateAccountFactory.NotPreLiquidation.selector);
+        factory.setPreLiquidation(mp(), x);
         p = trimParams(mp());
-        p.preLIF2 += 1;
-        factory.setPreLiquidation(mp(), _pl(p));
-        assertEq(factory.trimmerFor(mp()), address(0), "pays more");
+        p.preLIF2 += 1; // pays more
+        x = _pl(p);
+        vm.expectRevert(SkateAccountFactory.NotPreLiquidation.selector);
+        factory.setPreLiquidation(mp(), x);
+        assertEq(factory.trimmerFor(mp()), gentle, "still the deployed regime");
     }
 
     /* A:H598: trim contracts must be for this factory's Morpho */
