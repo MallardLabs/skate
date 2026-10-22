@@ -43,7 +43,7 @@ export function MoveStrip({ view }: { view: PositionView }) {
         client,
         move: { authorized: account.address, nonce: wallet.data.morphoNonce },
         submitLabel: `Move ${view.market.symbol}`,
-        errorContext: { symbol: view.market.symbol },
+        errorContext: { symbol: view.market.symbol, move: true },
         // A wallet move pays skate9's fee in collateral: at most today's, whatever lands first.
         build: (_, signed) => accountMigrateTx(ctx, address, signed?.[0], signed?.[1], view.snap.tradeFeeBps),
 
@@ -66,7 +66,7 @@ export function MoveStrip({ view }: { view: PositionView }) {
       client,
       prepare: prepare.length ? { label: "Allow the move", txs: prepare } : undefined,
       submitLabel: `Move ${view.market.symbol}`,
-      errorContext: { symbol: view.market.symbol },
+      errorContext: { symbol: view.market.symbol, move: true },
       build: () => accountMigrateTx({ ...ctx, account: { ...account, deployed: true } }, source),
     });
   };
