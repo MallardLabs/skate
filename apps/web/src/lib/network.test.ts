@@ -1,0 +1,78 @@
+import { robinhoodMainnet, robinhoodTestnet } from "@skate/sdk";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+/** A localStorage stand-in; `broken` makes every call throw, like a blocked or sandboxed browser. */
+function stubStorage(broken = false) {
+  const m = new Map<string, string>();
+  const fail = () => {
+    throw new Error("SecurityError");
+  };
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => (broken ? fail() : (m.get(k) ?? null)),
+    setItem: (k: string, v: string) => (broken ? fail() : void m.set(k, v)),
+    removeItem: (k: string) => (broken ? fail() : void m.delete(k)),
+  });
+  return m;
+}
+
+/** The URLs a transport tries, in order. */
+const urlsOf = (t: { value?: { transports?: Array<{ value?: { url?: string } }> } }) => t.value?.transports?.map((x) => x.value?.url);
+
+beforeEach(() => vi.resetModules());
+afterEach(() => vi.unstubAllGlobals());
+
+describe("custom RPC per chain (B:L-44)", () => {
+  it("saves and reads one per chain", async () => {
+    stubStorage();
+    const { customRpc, setCustomRpc } = await import("./network");
+    expect(setCustomRpc(robinhoodTestnet.id, "https://my-node.example/rpc")).toBe(true);
+    expect(customRpc(robinhoodTestnet.id)).toBe("https://my-node.example/rpc");
+    expect(customRpc(robinhoodMainnet.id)).toBeNull();
+    expect(setCustomRpc(robinhoodTestnet.id, null)).toBe(true);
+    expect(customRpc(robinhoodTestnet.id)).toBeNull();
+  });
+
+  it("takes https, or plain http only to this machine", async () => {
+    stubStorage();
+    const { isRpcUrl } = await import("./network");
+    for (const u of ["https://rpc.example", "http://127.0.0.1:8545", "http://localhost:8545"]) expect(isRpcUrl(u), u).toBe(true);
+    for (const u of ["http://rpc.example", "javascript:alert(1)", "wss://rpc.example", "ftp://x", "not a url", ""]) expect(isRpcUrl(u), u).toBe(false);
+  });
+
+  it("refuses to save a bad URL and ignores one already stored", async () => {
+    const m = stubStorage();
+    const { customRpc, setCustomRpc } = await import("./network");
+    expect(() => setCustomRpc(robinhoodTestnet.id, "http://rpc.example")).toThrow();
+    m.set(`skate9:rpc:${robinhoodTestnet.id}`, "javascript:alert(1)");
+    expect(customRpc(robinhoodTestnet.id)).toBeNull();
+  });
+
+  it("works without storage", async () => {
+    stubStorage(true);
+    const { customRpc, setCustomRpc } = await import("./network");
+    expect(customRpc(robinhoodTestnet.id)).toBeNull();
+    expect(setCustomRpc(robinhoodTestnet.id, "https://my-node.example")).toBe(false);
+  });
+
+  it("puts the browser's RPC first, then the build's, then the chain's own", async () => {
+    stubStorage().set(`skate9:rpc:${robinhoodTestnet.id}`, "https://my-node.example");
+    const { rpcTransport } = await import("./network");
+    const t = rpcTransport(robinhoodTestnet, "https://build.example")({ chain: robinhoodTestnet });
+    expect(urlsOf(t)).toEqual(["https://my-node.example", "https://build.example", "https://rpc.testnet.chain.robinhood.com"]);
+    const plain = rpcTransport(robinhoodMainnet)({ chain: robinhoodMainnet });
+    expect(urlsOf(plain)).toEqual(["https://rpc.mainnet.chain.robinhood.com"]);
+  });
+
+  it("feeds wagmi's testnet transport", async () => {
+    stubStorage().set(`skate9:rpc:${robinhoodTestnet.id}`, "https://my-node.example");
+    const { wagmiConfig } = await import("./wagmi");
+    const client = wagmiConfig.getClient({ chainId: robinhoodTestnet.id });
+    expect(urlsOf({ value: client.transport as never })).toEqual(["https://my-node.example", "https://rpc.testnet.chain.robinhood.com"]);
+  });
+
+  it("feeds the mainnet view's client", async () => {
+    stubStorage().set(`skate9:rpc:${robinhoodMainnet.id}`, "https://my-mainnet.example");
+    const { mainnetClient } = await import("./mainnet");
+    expect(urlsOf({ value: mainnetClient.transport as never })).toEqual(["https://my-mainnet.example", "https://rpc.mainnet.chain.robinhood.com"]);
+  });
+});

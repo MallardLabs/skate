@@ -11,10 +11,10 @@ import {
 import { localAnvil, robinhoodMainnet, robinhoodTestnet } from "@skate/sdk";
 import { createWalletClient, type Chain } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { createConfig, createConnector, http, type CreateConnectorFn } from "wagmi";
+import { createConfig, createConnector, type CreateConnectorFn } from "wagmi";
 import { mock } from "wagmi/connectors";
 import { ANVIL_ACCOUNT, DEV_WALLET_PK, ENABLE_ANVIL, ROBINHOOD_RPC_URL, WALLETCONNECT_PROJECT_ID } from "./env";
-import type { ViewNetwork } from "./network";
+import { rpcTransport, type ViewNetwork } from "./network";
 import type { NetworkStatus } from "./skate";
 
 /** The app's chains. Anvil first when enabled: the mock connector talks to chains[0]'s RPC. */
@@ -31,7 +31,8 @@ const allChains = [...chains, ...readOnlyChains] as [Chain, ...Chain[]];
 /** Chain used for reads while no wallet is connected (or the wallet is on an unsupported chain). */
 export const defaultChainId = chains[0].id;
 
-const rpcUrl = (c: Chain) => (c.id === robinhoodTestnet.id && ROBINHOOD_RPC_URL) || c.rpcUrls.default.http[0];
+/** The build's RPC for a chain (VITE_ROBINHOOD_RPC_URL, testnet only). */
+const buildRpc = (c: Chain) => (c.id === robinhoodTestnet.id && ROBINHOOD_RPC_URL) || undefined;
 
 /** Remembers whether a dev wallet was connected, so it reconnects across reloads only then. */
 const flagStore = (key: string) => ({
@@ -135,7 +136,7 @@ const devKeyWallet = (): Wallet => {
           },
           async getClient({ chainId } = {}) {
             const chain = config.chains.find((c) => c.id === chainId) ?? config.chains[0];
-            return createWalletClient({ account, chain, transport: http(rpcUrl(chain)) });
+            return createWalletClient({ account, chain, transport: rpcTransport(chain, buildRpc(chain)) });
           },
         } as typeof base;
       }),
@@ -190,12 +191,7 @@ const connectors = connectorsForWallets(wallets, {
   projectId: WALLETCONNECT_PROJECT_ID || "00000000000000000000000000000000",
 }).map(deferSdk);
 
-const transports = Object.fromEntries(
-  allChains.map((c) => [
-    c.id,
-    http(c.id === robinhoodTestnet.id && ROBINHOOD_RPC_URL ? ROBINHOOD_RPC_URL : undefined, { batch: true }),
-  ]),
-);
+const transports = Object.fromEntries(allChains.map((c) => [c.id, rpcTransport(c, buildRpc(c), { batch: true })]));
 
 export const wagmiConfig = createConfig({
   chains: allChains,
