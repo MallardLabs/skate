@@ -19,7 +19,7 @@ import { parseUnits, type Hash } from "viem";
 import { cn } from "../../lib/cn";
 import { friendlyError } from "../../lib/errors";
 import { cleanDecimal, fmtLev, fmtToken, fmtUsd } from "../../lib/format";
-import { authorizeNonceFor, openTx, reduceTx, repayTx, spenderFor, supplyTx } from "../../lib/positionTx";
+import { authorizeNonceFor, openTx, planShownIncrease, reduceTx, repayTx, spenderFor, supplyTx, type ShownAdd } from "../../lib/positionTx";
 import { canAdd, feeOptions, hasPosition, increaseOptions, isYieldMarket, priceDigits, type PositionView } from "../../lib/skate";
 import { useTxRunner } from "../../lib/tx";
 import { useDebounced } from "../../lib/useDebounced";
@@ -137,6 +137,10 @@ export function LeverageTab({ view, metrics, onBusy, onShare }: TabProps) {
     const t = target;
     const up = t > current;
     if (up && !grows) return;
+    // What the user approved: the build refuses a higher fee or a plan that moved (A:F-03, B:L-13).
+    const shown: ShownAdd | null =
+      ready && "borrowAssets" in p.args ? { feeBps: tradeFeeBps, borrowAssets: p.args.borrowAssets, leverage: p.preview.metrics.leverage } : null;
+    if (up && !shown) return;
     setTitle(label);
     setResult(null);
     void runner
@@ -152,7 +156,7 @@ export function LeverageTab({ view, metrics, onBusy, onShare }: TabProps) {
         build: async (authorization) => {
           const f = await freshState(ctx);
           if (up) {
-            const fp = await planIncrease({
+            const fp = await planShownIncrease(shown!, {
               ...f,
               targetLeverage: t,
               ...increaseOptions(snap),
@@ -337,7 +341,7 @@ export function AddTab({ view, metrics, onBusy, onShare }: TabProps) {
           ...fees,
           quoter: ctx.quoter!,
         });
-        return { tag, preview: fp.preview };
+        return { tag, preview: fp.preview, borrowAssets: fp.args.borrowAssets };
       }
       const collateral = position.collateral + add;
       const debt = position.debt;
@@ -374,6 +378,10 @@ export function AddTab({ view, metrics, onBusy, onShare }: TabProps) {
     const user = ctx.address;
     const keep = mode === "keep";
     const amt = raw;
+    // What the user approved: the build refuses a higher fee or a plan that moved (A:F-03, B:L-13).
+    const shown: ShownAdd | null =
+      ready && p.borrowAssets !== undefined ? { feeBps: tradeFeeBps, borrowAssets: p.borrowAssets, leverage: p.preview.metrics.leverage } : null;
+    if (keep && !shown) return;
     setTitle(label);
     setResult(null);
     void runner
@@ -393,7 +401,7 @@ export function AddTab({ view, metrics, onBusy, onShare }: TabProps) {
         build: async (authorization) => {
           if (!keep) return supplyTx(ctx.deployment!, market, ctx.holder, amt);
           const f = await freshState(ctx);
-          const fp = await planIncrease({
+          const fp = await planShownIncrease(shown!, {
             ...f,
             addCollateral: amt,
             targetLeverage: keepLev,

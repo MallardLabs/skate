@@ -309,6 +309,15 @@ export const keepForSameWallet =
     return same ? prev : undefined;
   };
 
+/**
+ * Whether `holder` is where new money goes on `d`: the current version's account (deployed or not), or the wallet on a
+ * deployment without accounts. A wallet or an older account that holds something (anyone can put dust there) never is.
+ */
+export function isCurrentHolder(d: SkateDeployment, holder: Holder): boolean {
+  if (!d.accounts) return holder.kind === "wallet";
+  return holder.kind === "account" && !holder.previous && (holder.version ?? d.accounts.version) === d.accounts.version;
+}
+
 /** Whether `holder` is one of `wallet`'s: its account on any version, or the wallet itself. */
 export const belongsTo = (d: SkateDeployment, wallet: Address, holder: Holder) =>
   holdersOf(d, wallet).some((r) => r.address.toLowerCase() === holder.address.toLowerCase());

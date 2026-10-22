@@ -7,6 +7,7 @@ import {
   buildOpenBundle,
   buildRepayBundle,
   encodeMulticall,
+  planIncrease,
   type Call,
   type DecreasePlan,
   type Holder,
@@ -50,6 +51,54 @@ export function reduceTx(d: SkateDeployment, market: SkateMarket, h: Holder, pla
 export function repayTx(d: SkateDeployment, market: SkateMarket, h: Holder, args: RepayArgs, authorization?: SignedAuthorization): TxRequest {
   if (h.kind === "account") return accountRepayTx({ deployment: d, market, account: h }, args);
   return bundleTx(d, buildRepayBundle({ deployment: d, market, user: h.address }, { ...args, authorization }));
+}
+
+/** What the preview showed when the user pressed the button: an add refuses to send anything else. */
+export interface ShownAdd {
+  /** skate9's fee the preview was planned with, in bps. */
+  feeBps: number;
+  /** USDG the add borrows (a chunk order's in total). */
+  borrowAssets: bigint;
+  /** Where the position lands. */
+  leverage: number;
+}
+
+export const FEE_ROSE = "skate9's fee went up. Check the new preview.";
+export const PLAN_MOVED = "Prices moved. Check the new preview.";
+
+/** How far a fresh plan may land from the preview before an add is refused, in bps of its borrow and its leverage. */
+export const PREVIEW_TOLERANCE_BPS = 100;
+
+/**
+ * The fee an add is planned with and signs as its cap (maxFeeBps): today's, refused when it's above the one the
+ * preview showed. A scheduled increase that lands after this still makes the account revert (FeeAboveMax).
+ */
+export function addFeeBps(shown: Pick<ShownAdd, "feeBps">, freshBps: number): number {
+  if (freshBps > shown.feeBps) throw new Error(FEE_ROSE);
+  return freshBps;
+}
+
+/**
+ * Refuse an add whose fresh plan borrows, or lands at a leverage, more than PREVIEW_TOLERANCE_BPS off the preview the
+ * user approved: a position or price read wrong at send time (a lying or lagging RPC) would otherwise size the borrow
+ * on it unseen.
+ */
+export function assertMatchesPreview(shown: ShownAdd, fresh: Pick<ShownAdd, "borrowAssets" | "leverage">): void {
+  const tol = BigInt(PREVIEW_TOLERANCE_BPS);
+  const base = shown.borrowAssets > 1_000_000n ? shown.borrowAssets : 1_000_000n;
+  const borrowOff = fresh.borrowAssets > shown.borrowAssets ? fresh.borrowAssets - shown.borrowAssets : shown.borrowAssets - fresh.borrowAssets;
+  const levOff = Math.abs(fresh.leverage - shown.leverage) / Math.max(shown.leverage, 1);
+  if (borrowOff * 10_000n > base * tol || !(levOff * 10_000 <= PREVIEW_TOLERANCE_BPS)) throw new Error(PLAN_MOVED);
+}
+
+/**
+ * Re-plan an increase at send time and hold it to the preview: today's fee as its cap (refused above the one shown),
+ * and refused when the fresh plan moved past PREVIEW_TOLERANCE_BPS.
+ */
+export async function planShownIncrease(shown: ShownAdd, p: Parameters<typeof planIncrease>[0]): Promise<IncreasePlan> {
+  const plan = await planIncrease({ ...p, tradeFeeBps: addFeeBps(shown, p.tradeFeeBps ?? 0) });
+  assertMatchesPreview(shown, { borrowAssets: plan.args.borrowAssets, leverage: plan.preview.metrics.leverage });
+  return plan;
 }
 
 /** Plain collateral top-up, no borrow and no swap. */
