@@ -2,6 +2,7 @@
 //   link:<token>       LinkRequest. One-time (deleted when used), expires after LINK_TTL_S.
 //   sub:<chatId>       Subscription, mirrored in the key's metadata so one list() call reads every subscription.
 //   rl:<ip>:<window>   Link requests from one IP in a rate-limit window; expires with the window.
+//   nonce:<id>         A spent server nonce (nonce.ts); expires with it.
 // Writes happen only on link, start/stop, and when a position crosses its threshold, so KV usage stays small.
 import { getAddress, isAddress, type Address } from 'viem';
 import type { AlertThreshold } from '../types';
@@ -38,7 +39,12 @@ export async function createLink(kv: AlertsKv, req: LinkRequest, nowMs: number):
   return { token, expiresAt: nowMs + LINK_TTL_S * 1000 };
 }
 
-/** The link behind `token`, once: it is deleted on use. Null for unknown, expired, used or malformed tokens. */
+/**
+ * The link behind `token`, once: it is deleted on use. Null for unknown, expired, used or malformed tokens.
+ * Best-effort single use: KV has no compare-and-set, so two /start messages racing within KV's propagation delay can
+ * both read the link before either deletes it. Strict single use would need a Durable Object; it isn't worth one here,
+ * as a token is a 24-byte secret only the wallet that signed for it gets, and its holder could ask for more links anyway.
+ */
 export async function consumeLink(kv: AlertsKv, token: string): Promise<LinkRequest | null> {
   if (!TOKEN_RE.test(token)) return null;
   const key = `link:${token}`;
@@ -46,6 +52,17 @@ export async function consumeLink(kv: AlertsKv, token: string): Promise<LinkRequ
   if (raw === null) return null;
   await kv.delete(key);
   return toLink(parse(raw));
+}
+
+/**
+ * Marks a server nonce spent; false when it already was. Best effort like consumeLink: two requests racing within KV's
+ * propagation delay can both spend it. Kept until the nonce expires (KV's minimum TTL is 60 s).
+ */
+export async function spendNonce(kv: AlertsKv, id: string, ttlS: number): Promise<boolean> {
+  const key = `nonce:${id}`;
+  if ((await kv.get(key)) !== null) return false;
+  await kv.put(key, '1', { expirationTtl: Math.max(60, Math.ceil(ttlS)) });
+  return true;
 }
 
 const subKey = (chatId: number) => `sub:${chatId}`;

@@ -45,10 +45,17 @@ export const ALERTS_CHAIN_ID = 46630;
 
 export const PORTFOLIO_URL = 'https://skate.mallard.workers.dev/portfolio';
 
+/** The app's host, which signed alert requests name as their domain; a local dev server's host is accepted too. */
+export const ALERTS_DOMAIN = new URL(PORTFOLIO_URL).host;
+export const isAlertsDomain = (domain: string) => domain === ALERTS_DOMAIN || /^(localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(domain);
+
+/** Signed request bodies: room for a contract wallet's ERC-6492 signature, refused past this before they're read. */
+export const SIGNED_BODY_MAX_BYTES = 8 * 1024;
+
 /** One-time link tokens expire after 15 minutes. */
 export const LINK_TTL_S = 15 * 60;
 
-/** Per IP, at most this many link requests per window. */
+/** Per IP and route, at most this many signed requests per window (before any signature check or KV use). */
 export const LINK_RATE_LIMIT = 10;
 export const LINK_RATE_WINDOW_S = 10 * 60;
 
