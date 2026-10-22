@@ -1,7 +1,7 @@
 import { authorizationTypedData, morphoAbi, tokenAbi, type SignedAuthorization, type SkateDeployment, type TxRequest } from "@skate/sdk";
 import { useCallback, useRef, useState } from "react";
-import { maxUint256, parseSignature, type Address, type Hash, type Hex, type PublicClient } from "viem";
-import { useConfig } from "wagmi";
+import { BaseError, ExecutionRevertedError, maxUint256, parseSignature, type Address, type Hash, type Hex, type PublicClient } from "viem";
+import { useConfig, type Config } from "wagmi";
 import {
   getAccount,
   sendTransaction,
@@ -82,8 +82,10 @@ export interface TxIo {
   approve: (token: Address, spender: Address, amount: bigint) => Promise<Hash>;
   send: (tx: TxRequest, gas: bigint) => Promise<Hash>;
   sign: (typed: ReturnType<typeof authorizationTypedData>) => Promise<Hex>;
-  /** One wait for the receipt; it may time out or fail like any RPC read. */
-  receipt: (hash: Hash) => Promise<{ status: "success" | "reverted" }>;
+  /** One wait for the receipt, reverted or not; it may time out or fail like any RPC read. */
+  receipt: (hash: Hash) => Promise<{ status: "success" | "reverted"; blockNumber: bigint }>;
+  /** Why a transaction that landed in `blockNumber` reverted: its call replayed, and the error that gave (if any). */
+  revertReason?: (hash: Hash, blockNumber: bigint) => Promise<unknown>;
   sleep: (ms: number) => Promise<void>;
 }
 
@@ -155,21 +157,25 @@ export async function runJob(
           ? "move"
           : "submit";
 
-  /** Wait for `hash` on step `id`: through timeouts and RPC errors, until a receipt (or CONFIRM_FOR_MS) says. */
+  /**
+   * Wait for `hash` on step `id`: through timeouts and RPC errors, until a receipt (or CONFIRM_FOR_MS) says. A receipt
+   * that says it reverted fails the step at once, with the reason a replay of its call gives.
+   */
   const confirm = async (id: TxStep["id"], hash: Hash) => {
     const since = Date.now();
     for (let attempt = 0; ; attempt++) {
+      let r: Awaited<ReturnType<TxIo["receipt"]>>;
       try {
-        const r = await io.receipt(hash);
-        if (r.status !== "success") throw new Error("Transaction reverted.");
-        return;
-      } catch (e) {
-        if (e instanceof Error && e.message === "Transaction reverted.") throw e;
+        r = await io.receipt(hash);
+      } catch {
         if (Date.now() - since > CONFIRM_FOR_MS) throw new Error("Not confirmed yet. Check the explorer before trying again.");
         patch(id, { status: "pending", hash, slow: true });
         hooks.onPending?.();
         await io.sleep(Math.min(2_000 * 2 ** attempt, 15_000));
+        continue;
       }
+      if (r.status === "success") return;
+      throw (await io.revertReason?.(hash, r.blockNumber).catch(() => undefined)) ?? new Error("Transaction reverted.");
     }
   };
 
@@ -267,6 +273,40 @@ export async function runJob(
   }
 }
 
+/**
+ * The runner's wallet (wagmi's actions on `config`) and chain (`client`, the read chain's public client). Receipts
+ * come from viem's own action, which returns a reverted receipt as one: wagmi's replays the call and throws, which
+ * would read as a slow receipt and leave the step waiting.
+ */
+export function makeIo(
+  config: Config,
+  chainIdNum: number,
+  client: Pick<PublicClient, "waitForTransactionReceipt" | "getTransaction" | "call">,
+): TxIo {
+  type ChainId = (typeof config)["chains"][number]["id"];
+  const chainId = chainIdNum as ChainId;
+  return {
+    chainId: () => getAccount(config).chainId,
+    switchChain: async (id) => void (await switchChain(config, { chainId: id as ChainId })),
+    approve: (token, spender, amount) => writeContract(config, { address: token, abi: tokenAbi, functionName: "approve", args: [spender, amount], chainId }),
+    send: (tx, gas) => sendTransaction(config, { to: tx.to, data: tx.data, gas, chainId }),
+    sign: (typed) => signTypedData(config, typed),
+    receipt: (hash) => client.waitForTransactionReceipt({ hash, timeout: 60_000 }),
+    // On the state it ran on (the block before its own); only a revert counts as the reason, not a failed read.
+    revertReason: async (hash, blockNumber) => {
+      const tx = await client.getTransaction({ hash });
+      if (!tx.to) return undefined;
+      try {
+        await client.call({ account: tx.from, to: tx.to, data: tx.input, value: tx.value, gas: tx.gas, blockNumber: blockNumber - 1n });
+        return undefined;
+      } catch (e) {
+        return e instanceof BaseError && e.walk((x) => x instanceof ExecutionRevertedError) ? e : undefined;
+      }
+    },
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  };
+}
+
 /** Runs approve → [sign] → send, tracking each step's status for the stepper. */
 export function useTxRunner(onSuccess?: () => void) {
   const config = useConfig();
@@ -290,19 +330,8 @@ export function useTxRunner(onSuccess?: () => void) {
       busy.current = true;
       setRunning(true);
       setSteps(planSteps(job));
-      type ChainId = (typeof config)["chains"][number]["id"];
-      const chainId = job.chainId as ChainId;
-      const io: TxIo = {
-        chainId: () => getAccount(config).chainId,
-        switchChain: async (id) => void (await switchChain(config, { chainId: id as ChainId })),
-        approve: (token, spender, amount) => writeContract(config, { address: token, abi: tokenAbi, functionName: "approve", args: [spender, amount], chainId }),
-        send: (tx, gas) => sendTransaction(config, { to: tx.to, data: tx.data, gas, chainId }),
-        sign: (typed) => signTypedData(config, typed),
-        receipt: (hash) => waitForTransactionReceipt(config, { hash, chainId, timeout: 60_000 }),
-        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-      };
       try {
-        const hash = await runJob(job, io, patch, { onPending: () => void refresh() });
+        const hash = await runJob(job, makeIo(config, job.chainId, job.client), patch, { onPending: () => void refresh() });
         if (hash) onSuccess?.();
         return hash;
       } finally {

@@ -1,15 +1,16 @@
 /**
  * The transaction runner, with the wallet and the RPC stood in:
  * - once a hash exists, a slow or failed receipt read never shows the trade as failed or lets it be sent again; it
- *   says "Sent, waiting for confirmation" and keeps asking (B:L-19);
+ *   says "Sent, waiting for confirmation" and keeps asking (B:L-19); a receipt that says it reverted fails the step at
+ *   once, with the reason a replay of the call gives;
  * - Morpho signatures use the nonce and the chain's clock read right before signing, skip an authorization that's
  *   already there, and are signed again once if a move finds them used (B:L-16, 10-19:SIG-3);
  * - the adapter step says what it allows (B:L-20, A:H677).
  */
 import { accountAbi, deployments, type TxRequest } from "@skate/sdk";
-import { encodeErrorResult, getAddress, WaitForTransactionReceiptTimeoutError, type Hash, type Hex } from "viem";
+import { createPublicClient, custom, encodeErrorResult, getAddress, WaitForTransactionReceiptTimeoutError, type CallParameters, type Hash, type Hex } from "viem";
 import { describe, expect, it } from "vitest";
-import { planSteps, runJob, type TxIo, type TxJob, type TxStep } from "./tx";
+import { makeIo, planSteps, runJob, type TxIo, type TxJob, type TxStep } from "./tx";
 
 const d = deployments[46630]!;
 const user = getAddress("0x48b8dEC6329b6514a56BF98aC2188602D4709cF7");
@@ -60,7 +61,7 @@ function setup(w: Partial<World> = {}) {
       calls.receiptReads++;
       const r = world.receipts.shift() ?? "success";
       if (r instanceof Error) throw r;
-      return { status: r };
+      return { status: r, blockNumber: 100n };
     },
     sleep: async () => {
       calls.slept++;
@@ -124,6 +125,70 @@ describe("a sent transaction is never shown as failed by a receipt read (B:L-19)
     const { hash, steps } = await run(job(client), io);
     expect(hash).toBeNull();
     expect(steps.at(-1)).toMatchObject({ status: "error", hash: HASH });
+  });
+
+  it("fails at once on a revert the chain reports, with its reason, through the app's own receipt reads", async () => {
+    // The chain's client as viem gives it: a reverted receipt comes back as one, and a replay of the call says why.
+    const reason = encodeErrorResult({ abi: accountAbi, errorName: "FeeAboveMax", args: [20n, 10n] });
+    const reads = { receipt: 0, replayedAt: [] as (bigint | undefined)[] };
+    // viem's own call over a node that reverts it, so the error has the shape a real replay gives.
+    const node = createPublicClient({
+      transport: custom(
+        {
+          request: async ({ method }) => {
+            if (method !== "eth_call") throw new Error(method);
+            throw Object.assign(new Error("execution reverted"), { code: 3, data: reason });
+          },
+        },
+        { retryCount: 0 },
+      ),
+    });
+    const chain = {
+      chain: { id: 46630 },
+      waitForTransactionReceipt: async () => {
+        reads.receipt++;
+        return { status: "reverted", blockNumber: 100n, transactionHash: HASH };
+      },
+      getTransaction: async () => ({ hash: HASH, from: user, to: account, input: TX.data, value: 0n, gas: 300_000n, type: "eip1559", blockNumber: 100n }),
+      call: (args: CallParameters) => {
+        reads.replayedAt.push(args.blockNumber);
+        return node.call(args);
+      },
+    };
+    const { client, io } = setup();
+    const real = makeIo({ getClient: () => chain } as never, 46630, chain as never);
+    let slept = 0;
+    const wired: TxIo = {
+      ...io,
+      receipt: real.receipt,
+      revertReason: real.revertReason,
+      sleep: async () => {
+        // A step that keeps waiting on a reverted transaction: stop the loop here.
+        if (++slept > 3) throw new Error("still waiting");
+      },
+    };
+    const { hash, steps, seen } = await run(job(client), wired);
+    expect(hash).toBeNull();
+    expect(reads.receipt).toBe(1);
+    expect(seen.some((s) => s.some((x) => x.slow))).toBe(false);
+    expect(steps.at(-1)).toMatchObject({ status: "error", hash: HASH, error: "skate9's fee went up. Check the new preview." });
+    // Replayed on the state it ran on: the block before its own.
+    expect(reads.replayedAt).toEqual([99n]);
+  });
+
+  it("says it reverted when a replay can't say why", async () => {
+    const chain = {
+      waitForTransactionReceipt: async () => ({ status: "reverted", blockNumber: 100n, transactionHash: HASH }),
+      getTransaction: async () => ({ hash: HASH, from: user, to: account, input: TX.data, value: 0n, gas: 300_000n }),
+      // The archive state is gone: a failed read, not a revert.
+      call: async () => {
+        throw new Error("missing trie node");
+      },
+    };
+    const { client, io } = setup();
+    const real = makeIo({ getClient: () => chain } as never, 46630, chain as never);
+    const { steps } = await run(job(client), { ...io, receipt: real.receipt, revertReason: real.revertReason });
+    expect(steps.at(-1)).toMatchObject({ status: "error", error: "Transaction reverted." });
   });
 
   it("says so the step is waiting on a sent transaction", () => {
