@@ -102,7 +102,7 @@ describe("account ABIs by version", () => {
 
   it("knows v9's errors and the factory's new views", () => {
     const names = (abi: readonly unknown[]) => (abi as { name?: string }[]).map((x) => x.name);
-    for (const e of ["NotAuthorized", "SessionClosed", "BadDelay", "NotKeeper", "PriceBehind", "LtvTooHigh"]) {
+    for (const e of ["NotAuthorized", "SessionClosed", "BadDelay", "NotKeeper", "PriceBehind", "LtvTooHigh", "RefundHeld"]) {
       expect(names(accountAbi), e).toContain(e);
     }
     for (const f of ["sessionClosed", "guardCount", "guardAt", "checkFiller", "moveTerms", "saleTerms", "feeTerms", "namesSuccessor"]) {

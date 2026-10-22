@@ -294,6 +294,8 @@ export const accountAbi = parseAbi([
   `function openChunked(${OPEN_PARAMS} first, ${CHUNK_PARAMS} rest) returns (uint256 collateralBought)`,
   `function migrate(${MP} mp, address source, SignedAuthorization allow, SignedAuthorization revoke, uint16 maxFeeBps)`,
   `function liveOrders() view returns (bytes32[] ids, ${ORDER}[] orders)`,
+  // A refund the owner couldn't receive (a frozen address) stays in the account, free for a sweep.
+  "event RefundHeld(address indexed token, uint256 amount)",
   ...ACCOUNT_SHARED,
 ]);
 
