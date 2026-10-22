@@ -7,7 +7,7 @@ import type { FeedKey, KeeperAction, KeeperAlign, KeeperRunSummary } from '../ty
 import { keeperStore } from '../state';
 import { readFeeds, shortError, signingClient, signingTransport } from './chain';
 import { FEED_ABI, FEED_KEYS, feedMarketOpen, MARKET_MAKER_ABI, marketMaker, refreshSeconds, syrupApy, testnetFeeds } from './config';
-import { accruedRound, ANCHOR_WINDOW_S, decideUpdate } from './decide';
+import { accruedRound, ANCHOR_WINDOW_S, decideUpdate, jumpBps, MAX_WINDOW_MOVE_BPS } from './decide';
 import { alertOperator, type OpsAlert } from './ops';
 import { keeperSender, receiptWait, type Sender } from './send';
 
@@ -135,9 +135,12 @@ export async function runKeeper(env: Env, opts: { deadline?: number } = {}): Pro
       results.push({ feed: f.key, action: 'failed', error: f.error ?? 'feed read failed' });
       continue;
     }
-    // The window's anchor: where the testnet feed stood when it began, a new one every ANCHOR_WINDOW_S.
+    // The window's anchor: where the testnet feed stood when it began, a new one every ANCHOR_WINDOW_S. The keeper never
+    // copies an answer further from it than MAX_WINDOW_MOVE_BPS, so one that far was set by hand (a move it refused,
+    // found real): a new window starts there.
     let anchor = anchors[f.key];
-    if (f.testnet.answer > 0n && (!anchor || nowMs - anchor.at >= ANCHOR_WINDOW_S * 1000)) {
+    const setByHand = !!anchor && f.testnet.answer > 0n && jumpBps(BigInt(anchor.answer), f.testnet.answer) > MAX_WINDOW_MOVE_BPS;
+    if (f.testnet.answer > 0n && (!anchor || nowMs - anchor.at >= ANCHOR_WINDOW_S * 1000 || setByHand)) {
       anchors[f.key] = anchor = { answer: f.testnet.answer.toString(), at: nowMs };
       anchorsChanged = true;
     }

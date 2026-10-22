@@ -157,3 +157,35 @@ describe('mainnet rounds the price keeper copies (A:F-11, B:L-58)', () => {
     expect(errors.mock.calls.some((c) => String(c[0]).includes("NVDA moved 22% this window"))).toBe(true);
   });
 });
+
+describe('a feed the operator set by hand', () => {
+  const FEED = '0x00000000000000000000000000000000000fee02';
+  const CBBTC_MAINNET = lc(MAINNET_FEEDS.CBBTC!);
+  const env = (kv: ReturnType<typeof fakeKv>) => ({
+    KEEPER_PK,
+    TESTNET_RPC_URL: PRIMARY,
+    MAINNET_RPC_URL: MAINNET,
+    FEED_NVDA: '',
+    FEED_MSTR: '',
+    FEED_CBBTC: FEED,
+    FEED_SYRUPUSDG: '',
+    FEED_USDG: '',
+    KEEPER: asKv(kv),
+  });
+
+  it('starts a new window at the answer set by hand, so the keeper refreshes it and copies the moves after it', async () => {
+    const s = fakeState(testDeployment());
+    const kv = fakeKv();
+    // The window began at 100,000 an hour ago; mainnet moved 25%, the keeper refused it, and the operator set it.
+    await kv.put('keeper:anchors:v1', JSON.stringify({ CBBTC: { answer: String(100_000n * 10n ** 8n), at: Date.now() - 3_600_000 } }));
+    s.rounds.set(CBBTC_MAINNET, { answer: 125_000n * 10n ** 8n, updatedAt: s.now - 30n });
+    s.rounds.set(lc(FEED), { answer: 125_000n * 10n ** 8n, updatedAt: s.now - 400n });
+    vi.stubGlobal('fetch', fakeFetch(s, { [PRIMARY]: {}, [MAINNET]: {} }));
+    const first = await runKeeper(env(kv));
+    expect(first.results.find((r) => r.feed === 'CBBTC')).toMatchObject({ action: 'updated', reason: 'refresh' });
+    s.sent.length = 0;
+    s.rounds.set(CBBTC_MAINNET, { answer: 126_250n * 10n ** 8n, updatedAt: s.now - 5n });
+    await runKeeper(env(kv));
+    expect(s.sent.map((t) => t.args[0])).toEqual([126_250n * 10n ** 8n]);
+  });
+});
