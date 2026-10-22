@@ -5,6 +5,8 @@
   "account_id": "df8279c833d38dca96f9a091ca3a9219",
   "compatibility_date": "2026-10-01",
   "workers_dev": true,
+  // No per-version preview URLs: an old build must not stay reachable after a deploy.
+  "preview_urls": false,
   "assets": {
     "directory": "./dist",
     // TanStack Router is client-side: unknown paths serve index.html.
