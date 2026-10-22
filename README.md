@@ -200,7 +200,7 @@ pnpm exec wrangler kv namespace create skate-alerts    # paste the id into the c
 pnpm exec wrangler secret put TELEGRAM_BOT_TOKEN       # from @BotFather
 pnpm exec wrangler secret put TELEGRAM_WEBHOOK_SECRET  # any random string, e.g. `openssl rand -hex 32`
 # set "TELEGRAM_BOT_USERNAME" in wrangler.jsonc, deploy, then point Telegram at the worker:
-curl "https://api.telegram.org/bot<token>/setWebhook"   -d url=https://skate-worker.mallard.workers.dev/v1/alerts/telegram/webhook   -d secret_token=<webhook secret> -d 'allowed_updates=["message"]'
+curl "https://api.telegram.org/bot<token>/setWebhook"   -d url=https://skate-worker.mallard.workers.dev/v1/alerts/telegram/webhook   -d secret_token=<webhook secret> -d 'allowed_updates=["message","my_chat_member"]'
 ```
 
 `GET /v1/alerts/config` returns `{ telegram: false }` until the binding, both secrets and the username are all set.

@@ -1,9 +1,6 @@
 import type { Env } from '../env';
 import type { AlertThreshold } from '../types';
 
-/** The alerts' cron trigger. Must match the second entry of `triggers.crons` in wrangler.jsonc character for character. */
-export const ALERTS_CRON = '*/5 * * * *';
-
 /** The alerts run every this many minutes. */
 export const ALERTS_EVERY_MIN = 5;
 
