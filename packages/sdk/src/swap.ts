@@ -138,23 +138,58 @@ export const isVaultPool = (pool: PoolKey): boolean => pool.tickSpacing === 0;
 
 /**
  * A sale the vault can't pay right now. Spark's vault pays out only the USDG it holds idle (the rest is deployed), and
- * redeeming past that reverts "SparkVault/insufficient-liquidity". Closing by repaying from the wallet needs no sale.
+ * redeeming past that reverts "SparkVault/insufficient-liquidity". Closing by repaying from the wallet needs no sale;
+ * a smaller sale, up to `maxShares` (worth `maxAssets`), still goes through.
  */
 export class VaultLiquidityError extends Error {
   constructor(
     public readonly idle: bigint,
     public readonly needed: bigint,
+    /** The largest sale the vault can pay now (see readVaultSaleCapacity), in its shares. */
+    public readonly maxShares = 0n,
+    /** What `maxShares` sells for, in the loan token. */
+    public readonly maxAssets = 0n,
   ) {
     super("The vault is short of USDG right now. Close by repaying from your wallet.");
     this.name = "VaultLiquidityError";
   }
 }
 
+/** How far below the vault's idle USDG a sale is sized, so the share rate and other withdrawals can move first. */
+export const VAULT_SALE_HEADROOM_BPS = 10;
+
+export interface VaultSaleCapacity {
+  /** The loan token the vault holds idle. */
+  idle: bigint;
+  /** The most of the vault's shares a sale can sell now. */
+  shares: bigint;
+  /** What `shares` sells for. */
+  assets: bigint;
+}
+
+/**
+ * The largest sale of `vault`'s shares it can pay right now: shares worth its idle `loanToken` less headroom
+ * (convertToShares rounds down). Not maxRedeem: an account's shares sit in Morpho, so maxRedeem(account) is 0.
+ */
+export async function readVaultSaleCapacity(
+  client: PublicClient,
+  loanToken: Address,
+  vault: Address,
+  /** The vault's idle `loanToken`, when already read. */
+  idle?: bigint,
+): Promise<VaultSaleCapacity> {
+  const held = idle ?? (await client.readContract({ address: loanToken, abi: tokenAbi, functionName: "balanceOf", args: [vault] }));
+  const assets = held - (held * BigInt(VAULT_SALE_HEADROOM_BPS) + BPS - 1n) / BPS;
+  if (assets <= 0n) return { idle: held, shares: 0n, assets: 0n };
+  const shares = await client.readContract({ address: vault, abi: vaultAbi, functionName: "convertToShares", args: [assets] });
+  return { idle: held, shares, assets };
+}
+
 /**
  * Quotes for buying and selling a vault's shares at its own rate, as SkateVaultRouter deposits and redeems: the vault is
  * whichever of the pool's currencies isn't `loanToken`. Buying shares is previewDeposit (exact in) or previewMint (exact
  * out). Selling them is convertToAssets (what previewRedeem returns) or previewWithdraw, after checking the vault holds
- * that much idle: a sale it can't pay throws VaultLiquidityError rather than a revert.
+ * that much idle: a sale it can't pay throws VaultLiquidityError rather than a revert, carrying the largest sale it can.
  */
 export function vaultQuoter(client: PublicClient, loanToken: Address): Quoter {
   const vaultOf = (pool: PoolKey) => (lower(pool.currency0) === lower(loanToken) ? pool.currency1 : pool.currency0);
@@ -163,7 +198,9 @@ export function vaultQuoter(client: PublicClient, loanToken: Address): Quoter {
   const idle = (vault: Address) => client.readContract({ address: loanToken, abi: tokenAbi, functionName: "balanceOf", args: [vault] });
   const paid = async (vault: Address, assets: bigint) => {
     const held = await idle(vault);
-    if (held < assets) throw new VaultLiquidityError(held, assets);
+    if (held >= assets) return;
+    const most = await readVaultSaleCapacity(client, loanToken, vault, held);
+    throw new VaultLiquidityError(held, assets, most.shares, most.assets);
   };
   return {
     quote: async (pool, tokenIn, amountIn) => {
