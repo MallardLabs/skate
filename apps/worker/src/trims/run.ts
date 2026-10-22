@@ -85,6 +85,8 @@ const SYNCED_KEY = 'trims:synced:v1';
 /** An account asked to sync its trims isn't asked again for this long. */
 const SYNC_EVERY_MS = 24 * 3_600_000;
 const MAX_SYNCS = 5;
+/** Actions kept in the saved summary (its counts cover them all). */
+const SUMMARY_ACTIONS = 50;
 /** Accounts from this version on can be asked to sync their trims (syncTrims). */
 const SYNC_FROM_VERSION = 7;
 /** Multicall calldata per eth_call: a few hundred reads to a subrequest. */
@@ -365,7 +367,7 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   // When every page fits in a run, the start needn't move.
   const next = stoppedAt === null && pages <= ROTATION_PAGES ? 0 : nextStart(first, stoppedAt, pages);
   if (next !== (saved ?? 0)) await store.put(START_KEY, next).catch((err) => console.error('[trims] cursor not saved:', shortError(err)));
-  summary.actions = actions.map(({ full: _full, ...a }) => a);
+  summary.actions = actions.slice(0, SUMMARY_ACTIONS).map(({ full: _full, ...a }) => a);
   for (const a of actions) summary.counts[a.action]++;
   if (actions.length) {
     console.log(

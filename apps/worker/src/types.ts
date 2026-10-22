@@ -212,6 +212,7 @@ export interface TrimsRunSummary {
   startedAt: number;
   durationMs: number;
   counts: { trimmed: number; short: number; failed: number; synced: number };
+  /** The run's trims and syncs, the first 50 (the counts cover all). */
   actions: TrimsRunAction[];
   /** The keeper's USDG (whole units), and the part kept for the rate keeper's repays; null when unreadable. */
   keeperUsdg: number | null;

@@ -367,3 +367,19 @@ describe('syncs that would change something (B:L-4)', () => {
     expect(sends(s)).toEqual([]);
   });
 });
+
+describe('the saved summary stays small (B:L-2)', () => {
+  it('keeps the first 50 actions and counts them all', async () => {
+    const s = fakeState(testDeployment());
+    for (let i = 0; i < 60; i++) {
+      const a = acct(0x40000 + i);
+      addAccount(s, a);
+      setPosition(s, 'NVDA', a, 100n * 10n ** 18n, 7_550n);
+      allowTrims(s, 'NVDA', a);
+    }
+    s.usdg.set(lc(KEEPER), 0n);
+    const summary = await run(s);
+    expect(summary.counts.short).toBe(60);
+    expect(summary.actions).toHaveLength(50);
+  });
+});
