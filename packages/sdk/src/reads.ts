@@ -164,14 +164,25 @@ const marketTuple = (r: readonly bigint[]): MarketState => ({
   fee: r[5]!,
 });
 
+/** Promise.all that waits for every promise to settle before rejecting with the first failure. */
+async function settleAll<const T extends readonly unknown[]>(promises: T): Promise<{ -readonly [K in keyof T]: Awaited<T[K]> }> {
+  const results = await Promise.allSettled(promises);
+  const failed = results.find((r) => r.status === "rejected");
+  if (failed) throw failed.reason;
+  return results.map((r) => (r as PromiseFulfilledResult<unknown>).value) as { -readonly [K in keyof T]: Awaited<T[K]> };
+}
+
 export async function readMarketSnapshot(
   client: PublicClient,
   d: SkateDeployment,
   market: SkateMarket,
 ): Promise<MarketSnapshot> {
+  // The block first: when the RPC is down, that's the one read that fails, and nothing else starts.
+  const block = await client.getBlock();
+  // Then the rest at once. A rejection waits for every sibling to settle, so none is left retrying behind a failed
+  // snapshot when the caller tries again. The trims, the price guard and the open check may fail alone.
   // A vault market has no feed and no pool: its oracle reads the vault, and it trades at the vault's rate.
-  const [block, raw, oraclePrice, feed, sqrtPriceX96, tradeFeeBps, trims, openCheck, guard] = await Promise.all([
-    client.getBlock(),
+  const [raw, oraclePrice, feed, sqrtPriceX96, tradeFeeBps, trims, openCheck, guard] = await settleAll([
     client.readContract({ address: d.morpho, abi: morphoAbi, functionName: "market", args: [market.id] }),
     client.readContract({ address: market.params.oracle, abi: oracleAbi, functionName: "price" }),
     market.vault
