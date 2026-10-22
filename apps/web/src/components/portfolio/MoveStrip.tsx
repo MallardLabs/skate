@@ -27,8 +27,9 @@ export function MoveStrip({ view }: { view: PositionView }) {
   // Only markets skate9 lists (a fee or trims): the dev-only lab market stays where it is. A delisted market can't be
   // moved in (the account refuses), only closed where it is.
   const listed = (view.snap.tradeFeeBps > 0 || !!view.snap.trims) && view.snap.openCheck !== "unlisted";
-  const fromOld = view.holder.kind === "account" && !!view.holder.previous;
-  if ((view.holder.kind !== "wallet" && !fromOld) || !account || !listed || !deployment || !client || !address) return null;
+  // From the wallet, or from the previous version's account (one that was deployed: only that one can let go).
+  const fromOld = view.role === "previous" && view.holder.kind === "account" && view.holder.deployed;
+  if ((view.role !== "wallet" && !fromOld) || !account || !listed || !deployment || !client || !address) return null;
   const source = view.holder.address;
 
   const move = async () => {
@@ -107,8 +108,15 @@ export function TrimNote({ view }: { view: PositionView }) {
   const activity = useActivity();
   const today = useMemo(() => {
     const since = Date.now() / 1000 - 86_400;
-    return (activity.data ?? []).filter((i) => i.kind === "trim" && i.market?.symbol === view.market.symbol && (i.timestamp ?? 0) >= since);
-  }, [activity.data, view.market.symbol]);
+    const holder = view.holder.address.toLowerCase();
+    return (activity.data ?? []).filter(
+      (i) =>
+        i.kind === "trim" &&
+        i.market?.symbol === view.market.symbol &&
+        (!i.holder || i.holder.toLowerCase() === holder) &&
+        (i.timestamp ?? 0) >= since,
+    );
+  }, [activity.data, view.market.symbol, view.holder.address]);
   if (today.length === 0) return null;
   // The fee is what the collateral taken was worth beyond the debt repaid (at today's price).
   const dec = view.market.collateral.decimals;

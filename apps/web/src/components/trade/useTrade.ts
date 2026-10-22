@@ -23,13 +23,14 @@ import { EARN_REF_LEV } from "../../lib/earn";
 import { fmtLev } from "../../lib/format";
 import { authorizeNonceFor, openTx, spenderFor } from "../../lib/positionTx";
 import {
+  belongsTo,
   hasPosition,
   isYieldMarket,
   increaseOptions,
   tradeFeeBpsFor,
   useHolder,
+  useMarketViews,
   useNetwork,
-  usePositions,
   useQuoter,
   useRefreshSkate,
   useSkateClient,
@@ -125,14 +126,15 @@ export function useTrade(market: SkateMarket) {
   const client = useSkateClient(chainId);
   const snaps = useSnapshots();
   const snap = snaps.data?.[market.symbol];
-  const positions = usePositions();
-  const view = positions.data?.find((p) => p.market.symbol === market.symbol);
+  const views = useMarketViews(market.symbol);
+  // New money always goes to the current holder (the skate9 account, or the wallet on a deployment without accounts),
+  // whoever else holds this market: anyone can put dust in the wallet or an old account.
+  const primary = useHolder();
+  const holder = primary.data;
+  const view = views.data?.current.holder.address === holder?.address ? views.data?.current : undefined;
   const existing = view?.position;
   const position = existing ?? ZERO;
-  // New money goes where this market's position lives: the skate9 account, or the wallet for an older position.
-  const primary = useHolder();
-  const holder = view?.holder ?? primary.data;
-  // skate9's fee on each trade: charged by the current account version only.
+  // skate9's fee on each trade: the current account version's.
   const tradeFeeBps = snap ? tradeFeeBpsFor(snap, holder) : 0;
   const wallet = useWalletState(market, holder);
   const quoter = useQuoter();
@@ -209,8 +211,8 @@ export function useTrade(market: SkateMarket) {
   const orderLive = useHasLiveOrder(holder?.kind === "account" ? market.id : undefined);
   // Chunks need a skate9 account (the keeper fills the rest through it).
   const chunkable = holder?.kind === "account" && !orderLive;
-  // This market's position is still held by the wallet (from before accounts): it has to move to get chunks.
-  const walletHeld = holder?.kind === "wallet" && !!deployment?.accounts && !!existing && hasPosition(existing);
+  // Another holder of this market (the wallet, an older account): a separate position, moved or closed in Portfolio.
+  const elsewhere = views.data?.others[0] ?? null;
   const chunkQuery = useQuery({
     queryKey: ["chunks", chainId, market.symbol, settled, snap?.timestamp.toString(), position.collateral.toString(), position.borrowShares.toString()],
     enabled: chunkable && !!snap && !!quoter && BigInt(settled.amountRaw) > 0n,
@@ -274,7 +276,7 @@ export function useTrade(market: SkateMarket) {
   else if (route === "now" && plan.isError && !plan.isFetching) disabledReason = "Can't open right now";
   else if (!planCurrent) disabledReason = "Calculating…";
   else if (liquidityShort) disabledReason = "Not enough liquidity";
-  else if (wallet.isPending) disabledReason = "Loading…";
+  else if (wallet.isPending || (!!address && !views.data)) disabledReason = "Loading…";
 
   // When chunks can take a trade that's too big for one, that's an offer, not a problem.
   const problem = plan.isError && amountRaw > 0n && route === "now" ? planProblem(plan.error, lev, market.symbol) : null;
@@ -283,6 +285,8 @@ export function useTrade(market: SkateMarket) {
   const loop = isYieldMarket(market.symbol);
   const submit = () => {
     if (!address || !client || !deployment || !wallet.data || !quoter || !planData || !holder || disabledReason) return false;
+    // Never a holder left over from the last wallet (A:H674).
+    if (!belongsTo(deployment, address as Address, holder) || views.isPlaceholderData) return false;
     const h = holder;
     const w = wallet.data;
     const met = planData.preview.metrics;
@@ -357,9 +361,9 @@ export function useTrade(market: SkateMarket) {
     market,
     chainId,
     deployment,
-    /** Who takes this trade: the skate9 account, or the wallet for an older position. */
+    /** Who takes this trade: the current skate9 account (the wallet on a deployment without accounts). */
     holder,
-    /** skate9's fee on this trade, in bps (0 for the wallet or an older account). */
+    /** skate9's fee on this trade, in bps (0 for the wallet). */
     tradeFeeBps,
     snap,
     snapsError: snaps.isError && !snap,
@@ -396,7 +400,8 @@ export function useTrade(market: SkateMarket) {
     setRoute: setRoutePick,
     /** One trade's plan, for the route row's "Now" side. */
     single: singleData,
-    walletHeld,
+    /** Another holder's position in this market, kept apart from this trade (moved or closed in Portfolio). */
+    elsewhere,
     /** This market already has a chunk order filling, so only one trade is offered. */
     orderLive,
     problem,

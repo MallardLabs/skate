@@ -1,21 +1,27 @@
 import {
+  accountFactoryAbi,
   deployments,
   FEED_STALE_AFTER_S,
+  holdersOf,
+  positionMetrics,
   readHolder,
+  readHoldings,
   readMarketSnapshot,
-  readPosition,
-  readPreviousAccount,
   readWallet,
   marketQuoter,
   tokenAbi,
   type Holder,
+  type HolderRef,
+  type HolderRole,
+  type Holding,
+  type MarketHoldings,
   type MarketSnapshot,
   type SkateDeployment,
   type SkateMarket,
   type UserPosition,
   type WalletState,
 } from "@skate/sdk";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type Query } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 import type { Address, PublicClient } from "viem";
 import { useAccount, usePublicClient } from "wagmi";
@@ -189,75 +195,181 @@ export interface PositionView {
   market: SkateMarket;
   snap: MarketSnapshot;
   position: UserPosition;
-  /**
-   * Who holds it on Morpho: the skate9 account, the wallet's account on the previous skate9 version (`previous`, to be
-   * moved), or the wallet for positions opened before accounts.
-   */
+  /** Who holds it on Morpho, ready for the transaction builders (an account carries its version). */
   holder: Holder;
+  /**
+   * Which of the wallet's holders: its current skate9 account (where new money goes), its account on the previous
+   * version (to be moved), one on an older version, or the wallet itself (positions from before accounts, or anything
+   * someone supplied to it).
+   */
+  role: HolderRole;
+  /** The holder's address, account version (null for the wallet) and factory. */
+  ref: HolderRef;
+  /**
+   * skate9's fee on this holder's trades here, in bps, from its own factory: 0 for the wallet. Null for accounts before
+   * v7, which charged a share of interest instead of a fee per trade.
+   */
+  tradeFeeBps: number | null;
+  /** One per market and holder, and the Portfolio's `?m` link: the market's symbol for the current holder. */
+  key: string;
+}
+
+/** One market's views: the current holder's, always, and every other holder with something there. */
+export interface MarketViews {
+  market: SkateMarket;
+  snap: MarketSnapshot;
+  /** Where new money goes: the current account (the wallet without accounts), even when empty. */
+  current: PositionView;
+  /** Every other holder with collateral or debt here: each gets its own row, with Move and Close. */
+  others: PositionView[];
+  /** Holders whose reads failed: what they hold here is unknown. */
+  unreadable: HolderRef[];
+}
+
+/** A non-current holder's part of the key: its role, or its version for an older account. */
+const keyPart = (r: HolderRef) => (r.role === "older" ? `v${r.version}` : r.role);
+
+/** readHoldings' answer as views, keyed per holder. */
+export function toViews(hs: readonly MarketHoldings[]): MarketViews[] {
+  return hs.map(({ market, snap, current, others, unreadable }) => {
+    const view = (h: Holding, isCurrent: boolean): PositionView => ({
+      market,
+      snap,
+      position: h.position,
+      holder: h.holder,
+      role: h.ref.role,
+      ref: h.ref,
+      tradeFeeBps: h.tradeFeeBps,
+      key: isCurrent ? market.symbol : `${market.symbol}:${keyPart(h.ref)}`,
+    });
+    return { market, snap, current: view(current, true), others: others.map((h) => view(h, false)), unreadable };
+  });
+}
+
+/** Every view with collateral or debt, the current holder's first in each market. */
+export const openViews = (ms: readonly MarketViews[]): PositionView[] =>
+  ms.flatMap((m) => [m.current, ...m.others]).filter((v) => hasPosition(v.position));
+
+/** Where a holder is, in words: "your wallet", "your old skate9 account". */
+export const placeOf = (role: HolderRole) =>
+  role === "wallet"
+    ? "your wallet"
+    : role === "previous"
+      ? "your old skate9 account"
+      : role === "older"
+        ? "an older skate9 account"
+        : "your skate9 account";
+
+/** Only the current holder takes new money: the others are moved first (or closed where they are). */
+export const canAdd = (v: Pick<PositionView, "key" | "market">) => v.key === v.market.symbol;
+
+/**
+ * Whether the app can reduce, close or repay a view's position: the wallet's (through the bundles), the current
+ * account's, and any account from v7 on that was deployed. An account before v7 has no ABI here, and one that was never
+ * deployed holds only what someone supplied to its address (the builders refuse it): those get no actions.
+ */
+export function exitsHere(v: Pick<PositionView, "holder" | "key" | "market" | "ref">): boolean {
+  if (v.holder.kind === "wallet" || canAdd(v)) return true;
+  return v.holder.deployed && v.ref.version !== null && v.ref.version >= 7;
+}
+
+/** Planner options for a view's holder: its fee, and the account version that rounds it. */
+export const feeOptions = (v: Pick<PositionView, "tradeFeeBps" | "ref">, tradeFeeBps = v.tradeFeeBps ?? 0) => ({
+  tradeFeeBps,
+  ...(v.ref.version !== null && { accountVersion: v.ref.version }),
+});
+
+const healthOf = (v: PositionView) => positionMetrics(v.market, v.position, v.snap.oraclePrice).healthFactor;
+
+/**
+ * One view per market for the liquidation watcher: the holder closest to liquidation (the current one when none owes
+ * anything), so a position in the wallet or an older account alerts as the account's would. A market with a holder
+ * that couldn't be read is left out, so its alert state stays as it was.
+ */
+export function watchViews(ms: readonly MarketViews[]): PositionView[] {
+  const out: PositionView[] = [];
+  for (const m of ms) {
+    if (m.unreadable.length) continue;
+    const owing = [m.current, ...m.others].filter((v) => v.position.debt > 0n);
+    out.push(owing.length ? owing.reduce((a, b) => (healthOf(b) < healthOf(a) ? b : a)) : m.current);
+  }
+  return out;
 }
 
 /**
- * skate9's fee on each trade of a position held by `holder`, in bps: the current account version charges the market's
- * fee; the wallet and the previous version's account charge none. No holder yet (not connected) counts as the account
+ * The positions query's placeholder: the last answer while a new one loads, but only for the same wallet on the same
+ * chain. After a wallet switch the last views (and the holders a trade would go to) are the old wallet's, so nothing
+ * shows until the new ones load.
+ */
+export const keepForSameWallet =
+  (chainId: number, address: string | undefined) =>
+  <T>(prev: T | undefined, prevQuery: Query<T, Error, T, readonly unknown[]> | undefined): T | undefined => {
+    const [, chain, , user] = prevQuery?.queryKey ?? [];
+    const same = chain === chainId && typeof user === "string" && !!address && user.toLowerCase() === address.toLowerCase();
+    return same ? prev : undefined;
+  };
+
+/** Whether `holder` is one of `wallet`'s: its account on any version, or the wallet itself. */
+export const belongsTo = (d: SkateDeployment, wallet: Address, holder: Holder) =>
+  holdersOf(d, wallet).some((r) => r.address.toLowerCase() === holder.address.toLowerCase());
+
+/**
+ * skate9's fee on a trade for the holder new money goes to, in bps: the current account version charges the market's
+ * fee; the wallet (on a deployment without accounts) charges none. No holder yet (not connected) counts as the account
  * a first trade would open.
  */
 export const tradeFeeBpsFor = (snap: Pick<MarketSnapshot, "tradeFeeBps">, holder: Holder | undefined): number =>
   holder?.kind === "wallet" || (holder?.kind === "account" && holder.previous) ? 0 : snap.tradeFeeBps;
 
-/** The wallet's account on the previous skate9 version, when it has one (its positions are moved to the new one). */
-export function usePreviousAccount() {
-  const { chainId, deployment, address } = useNetwork();
-  const client = useSkateClient(chainId);
-  return useQuery({
-    queryKey: [...skateKeys.holder(chainId, address), "previous"],
-    enabled: !!deployment?.previousAccounts && !!client && !!address,
-    staleTime: 60_000,
-    queryFn: () => readPreviousAccount(client!, deployment!, address as Address),
-  });
+/**
+ * The fee `view`'s holder pays now, read fresh before a build: the current account's from the fresh snapshot, an
+ * older account's from its own factory (0 for accounts before v7, which charged a share of interest instead), and 0
+ * for the wallet.
+ */
+export async function freshFeeBps(
+  client: Pick<PublicClient, "readContract">,
+  view: Pick<PositionView, "ref" | "key" | "market">,
+  fresh: Pick<MarketSnapshot, "tradeFeeBps">,
+): Promise<number> {
+  if (view.ref.role === "wallet") return 0;
+  if (canAdd(view)) return fresh.tradeFeeBps;
+  if (!view.ref.factory || view.ref.version === null || view.ref.version < 7) return 0;
+  const bps = await client.readContract({ address: view.ref.factory, abi: accountFactoryAbi, functionName: "feeBps", args: [view.market.id] });
+  return Number(bps);
 }
 
 /**
- * The connected user's position in every market (including empty ones), one per market: the account's, unless only
- * the wallet's account on the previous skate9 version holds one there (to be moved), or only the wallet (a position
- * from before accounts, still managed with the old bundles).
+ * The connected wallet's positions in every market: the current account's view of each market (empty or not), plus a
+ * view for every other holder with something there. One multicall per refresh.
  */
-export function usePositions() {
+export function useHoldings<T = MarketViews[]>(select?: (ms: MarketViews[]) => T) {
   const { chainId, deployment, address } = useNetwork();
   const client = useSkateClient(chainId);
   const snaps = useSnapshots();
-  const holder = useHolder();
-  const previous = usePreviousAccount();
-  const prev = previous.data ?? null;
   return useQuery({
-    queryKey: [...skateKeys.positions(chainId, address), snaps.dataUpdatedAt, holder.data?.address, holder.data?.kind === "account" && holder.data.deployed, prev],
-    enabled: !!deployment && !!client && !!address && !!snaps.data && !!holder.data && (!deployment.previousAccounts || previous.isFetched),
-    placeholderData: (prev) => prev,
-    queryFn: async (): Promise<PositionView[]> => {
-      const data = snaps.data!;
-      const h = holder.data!;
-      const wallet: Holder = { kind: "wallet", address: address as Address };
-      return Promise.all(
-        deployment!.markets.map(async (market): Promise<PositionView> => {
-          const snap = data[market.symbol]!;
-          if (h.kind === "wallet") {
-            return { market, snap, holder: h, position: await readPosition(client!, deployment!, snap, h.address) };
-          }
-          const old: Holder | null = prev ? { kind: "account", address: prev, deployed: true, previous: true } : null;
-          const [inAccount, inWallet, inOld] = await Promise.all([
-            h.deployed ? readPosition(client!, deployment!, snap, h.address) : Promise.resolve(EMPTY),
-            readPosition(client!, deployment!, snap, wallet.address),
-            old ? readPosition(client!, deployment!, snap, old.address) : Promise.resolve(EMPTY),
-          ]);
-          if (!hasPosition(inAccount) && old && hasPosition(inOld)) return { market, snap, holder: old, position: inOld };
-          if (!hasPosition(inAccount) && hasPosition(inWallet)) return { market, snap, holder: wallet, position: inWallet };
-          return { market, snap, holder: h, position: inAccount };
-        }),
-      );
+    queryKey: [...skateKeys.positions(chainId, address), snaps.dataUpdatedAt],
+    enabled: !!deployment && !!client && !!address && !!snaps.data,
+    placeholderData: keepForSameWallet(chainId, address),
+    select,
+    queryFn: async (): Promise<MarketViews[]> => {
+      const list = deployment!.markets.map((m) => snaps.data![m.symbol]).filter((s): s is MarketSnapshot => !!s);
+      return toViews(await readHoldings(client!, deployment!, address as Address, list));
     },
   });
 }
 
-const EMPTY: UserPosition = { collateral: 0n, borrowShares: 0n, debt: 0n };
+/** Every non-empty position, one per holder: Portfolio's rows. */
+export const usePositionRows = () => useHoldings(openViews);
+
+/** One view per market, the holder closest to liquidation: the liquidation watcher's. */
+export const usePositions = () => useHoldings(watchViews);
+
+/** One market's views: the current holder's (where a trade goes) and the other holders there. */
+export function useMarketViews(symbol: string) {
+  const select = useCallback((ms: MarketViews[]) => ms.find((m) => m.market.symbol === symbol) ?? null, [symbol]);
+  return useHoldings(select);
+}
+
 
 /** Balances, and allowances to whoever pulls the tokens: the account, or GeneralAdapter1 for a wallet-held position. */
 export function useWalletState(market: SkateMarket | undefined, holder?: Holder) {

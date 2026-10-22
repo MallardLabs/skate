@@ -1,33 +1,49 @@
-import { readMarketSnapshot, readPosition, type Holder, type SkateMarket } from "@skate/sdk";
+import { readMarketSnapshot, readPosition } from "@skate/sdk";
 import type { Address } from "viem";
 import { cn } from "../../lib/cn";
-import { tradeFeeBpsFor, useNetwork, useQuoter, useRefreshSkate, useSkateClient, useWalletState } from "../../lib/skate";
+import {
+  belongsTo,
+  feeOptions,
+  freshFeeBps,
+  useNetwork,
+  useQuoter,
+  useRefreshSkate,
+  useSkateClient,
+  useWalletState,
+  type PositionView,
+} from "../../lib/skate";
 import type { TxStep } from "../../lib/tx";
 import { ProgressRing, TxSteps } from "../TxProgress";
 
 /**
- * Everything a manage action needs: chain, client, who holds the position (the skate9 account, or the wallet for an
- * older position), wallet state with allowances to the right spender, quoter and a refresh for after it lands.
+ * Everything a manage action needs: chain, client, the view and who holds its position (the skate9 account, an older
+ * one, or the wallet), wallet state with allowances to the right spender, quoter and a refresh for after it lands.
+ * `mine` is false while the view could still be the last wallet's (A:H674): nothing is sent then.
  */
-export function useActionContext(market: SkateMarket, holder: Holder) {
+export function useActionContext(view: PositionView) {
   const { chainId, deployment, address } = useNetwork();
   const client = useSkateClient(chainId);
-  const wallet = useWalletState(market, holder);
+  const holder = view.holder;
+  const wallet = useWalletState(view.market, holder);
   const quoter = useQuoter();
   const refresh = useRefreshSkate();
-  return { chainId, deployment, address: address as Address | undefined, holder, client, wallet: wallet.data, quoter, refresh };
+  const mine = !!deployment && !!address && belongsTo(deployment, address as Address, holder);
+  return { chainId, deployment, address: address as Address | undefined, view, holder, mine, client, wallet: wallet.data, quoter, refresh };
 }
 
 export type ActionContext = ReturnType<typeof useActionContext>;
 
 /**
  * Re-read the market and the position right before building, so the transaction is planned on fresh numbers, with
- * skate9's fee on each trade for whoever holds the position.
+ * skate9's fee on each trade as the holder's own factory charges it now, and its account version.
  */
-export async function freshState(ctx: ActionContext, market: SkateMarket) {
-  const snap = await readMarketSnapshot(ctx.client!, ctx.deployment!, market);
-  const position = await readPosition(ctx.client!, ctx.deployment!, snap, ctx.holder.address);
-  return { snap, position, tradeFeeBps: tradeFeeBpsFor(snap, ctx.holder) };
+export async function freshState(ctx: ActionContext) {
+  const snap = await readMarketSnapshot(ctx.client!, ctx.deployment!, ctx.view.market);
+  const [position, fee] = await Promise.all([
+    readPosition(ctx.client!, ctx.deployment!, snap, ctx.holder.address),
+    freshFeeBps(ctx.client!, ctx.view, snap),
+  ]);
+  return { snap, position, ...feeOptions(ctx.view, fee) };
 }
 
 export const round2 = (v: number) => Math.round(v * 100) / 100;

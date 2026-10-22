@@ -7,7 +7,7 @@ import { cn } from "../../lib/cn";
 import { heldFor, netApy } from "../../lib/earn";
 import { fmtLev, fmtPrice, fmtUsd } from "../../lib/format";
 import { pnlFrom, type PnlStatus, type PnlTone } from "../../lib/pnl";
-import { isYieldMarket, type PositionView } from "../../lib/skate";
+import { canAdd, isYieldMarket, placeOf, type PositionView } from "../../lib/skate";
 import { useNativeYield } from "../../lib/yields";
 import { fmtApy } from "../earn/fmt";
 import type { ShareData } from "../ShareSheet";
@@ -57,8 +57,9 @@ function LoopRateNotice({ symbol, borrowApy, leverage, trail }: { symbol: string
 
 /**
  * One open position: symbol, leverage, equity, P&L and liquidation, with the manage panel underneath when expanded.
- * A yield loop shows its net APY and what it has earned instead. Memoised: dragging a slider in one row doesn't
- * re-render the others.
+ * A yield loop shows its net APY and what it has earned instead. A position held anywhere but the current skate9
+ * account (the wallet, an older account) is its own row, which says where it is. Memoised: dragging a slider in one
+ * row doesn't re-render the others.
  */
 export const PositionRow = memo(function PositionRow({
   view,
@@ -82,13 +83,16 @@ export const PositionRow = memo(function PositionRow({
   pnlStatus: PnlStatus;
   basisUsd: number | null;
   openedAt?: number;
-  onToggle: (symbol: string, forceOpen?: boolean) => void;
-  onBusy: (symbol: string, busy: boolean) => void;
-  onClosed: (symbol: string, hash: Hash, chainId: number) => void;
+  /** Called with the row's key (view.key). */
+  onToggle: (key: string, forceOpen?: boolean) => void;
+  onBusy: (key: string, busy: boolean) => void;
+  onClosed: (key: string, hash: Hash, chainId: number) => void;
   onShare: (data: ShareData) => void;
 }) {
   const { market, snap, position } = view;
   const sym = market.symbol;
+  const key = view.key;
+  const current = canAdd(view);
   const loop = isYieldMarket(sym);
   const panelId = useId();
   const [tab, setTab] = useState<ManageTab>("leverage");
@@ -99,13 +103,13 @@ export const PositionRow = memo(function PositionRow({
   // A loop's oracle is the issuer's exchange rate, so only its health says it's close, never a price distance.
   const danger = loop ? isLoopDanger(metrics.healthFactor) : isDanger(metrics.healthFactor, dist);
 
-  const toggle = () => !locked && onToggle(sym);
+  const toggle = () => !locked && onToggle(key);
   const reduceRisk = () => {
     setTab("leverage");
-    if (!open) onToggle(sym, true);
+    if (!open) onToggle(key, true);
   };
-  const reportBusy = useCallback((b: boolean) => onBusy(sym, b), [onBusy, sym]);
-  const reportClosed = useCallback((h: Hash, c: number) => onClosed(sym, h, c), [onClosed, sym]);
+  const reportBusy = useCallback((b: boolean) => onBusy(key, b), [onBusy, key]);
+  const reportClosed = useCallback((h: Hash, c: number) => onClosed(key, h, c), [onClosed, key]);
   const pnlUsd = pnl?.usd ?? null;
   const pnlPct = pnl?.pct ?? null;
   const share = useCallback(
@@ -168,7 +172,7 @@ export const PositionRow = memo(function PositionRow({
   return (
     <article
       role="article"
-      aria-label={`${sym} position`}
+      aria-label={current ? `${sym} position` : `${sym} position in ${placeOf(view.role)}`}
       className={cn("rounded-[24px] border bg-panel px-4 py-4 sm:px-5 sm:py-[18px]", danger ? "border-down/30" : "border-line")}
     >
       {/* The chevron is the accessible control; the whole head is a mouse shortcut for it. */}
@@ -181,6 +185,7 @@ export const PositionRow = memo(function PositionRow({
           </div>
           <p className="num mt-[3px] truncate text-[13px] leading-[17px] font-medium text-ink-3">
             {(loop ? fmtUnits : fmtAmount)(position.collateral, market.collateral.decimals)} {sym}
+            {!current && <span className="ml-2">In {placeOf(view.role)}</span>}
           </p>
         </div>
 
@@ -252,7 +257,7 @@ export const PositionRow = memo(function PositionRow({
       ) : (
         loop && <LoopRateNotice symbol={sym} borrowApy={snap.borrowApy} leverage={metrics.leverage} trail={reduceButton} />
       )}
-      <OrderStrip symbol={sym} />
+      {current && <OrderStrip symbol={sym} />}
       <MoveStrip view={view} />
       <TrimNote view={view} />
 

@@ -4,6 +4,7 @@ import { AnimatePresence, m } from "motion/react";
 import { useRef, useState, type ReactNode, type Ref, type SVGProps } from "react";
 import { cn } from "../../lib/cn";
 import { fmtLev, fmtPct, fmtPrice, fmtToken, fmtUsd } from "../../lib/format";
+import { placeOf, type PositionView } from "../../lib/skate";
 import { introAnimate } from "../intro/engine";
 import { useIntroEffect, useIntroStage } from "../intro/hooks";
 import { rise, T } from "../intro/timeline";
@@ -73,19 +74,8 @@ export function TradeForm({
 
       {t.snapsError && <Notice tone="danger" icon={CircleAlert} lead="Couldn't reach the network. Retrying." />}
       {t.snap && <FrozenPriceNotice snap={t.snap} mode="open" />}
-      {t.walletHeld ? (
-        <Notice
-          icon={ArrowRightLeft}
-          lead="This position is in your wallet"
-          body="Move it to your skate9 account to use chunks and trims."
-          trail={
-            <Link to="/portfolio" search={{ m: sym }} className="flex items-center gap-1 text-[13px] leading-snug font-semibold text-ink hover:underline">
-              Move
-              <ArrowRight width={14} height={14} aria-hidden className="text-ink-2" />
-            </Link>
-          }
-        />
-      ) : existingLev !== undefined && (
+      {t.elsewhere && <ElsewhereNotice view={t.elsewhere} />}
+      {existingLev !== undefined && (
         <Notice
           icon={Layers}
           lead={`Adds to your ${Number(existingLev.toFixed(1))}× ${sym} position`}
@@ -161,6 +151,26 @@ export function TradeForm({
         />
       </div>
     </div>
+  );
+}
+
+/**
+ * Another holder (the wallet, an older account) has its own position in this market: this trade doesn't touch it, and
+ * Portfolio moves or closes it.
+ */
+export function ElsewhereNotice({ view }: { view: PositionView }) {
+  return (
+    <Notice
+      icon={ArrowRightLeft}
+      lead={`You also hold ${view.market.symbol} in ${placeOf(view.role)}`}
+      body="This trade goes to your skate9 account."
+      trail={
+        <Link to="/portfolio" search={{ m: view.key }} className="flex items-center gap-1 text-[13px] leading-snug font-semibold text-ink hover:underline">
+          Manage
+          <ArrowRight width={14} height={14} aria-hidden className="text-ink-2" />
+        </Link>
+      }
+    />
   );
 }
 

@@ -1,13 +1,15 @@
-import { collateralValue, readOraclePrices, toHuman, type ActivityItem, type PositionState, type SkateMarket } from "@skate/sdk";
+import { collateralValue, positionLeg, readOraclePrices, toHuman, type ActivityItem, type SkateMarket } from "@skate/sdk";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
+import type { Address } from "viem";
 import { useActivity } from "./activity";
 import { useNetwork, useSkateClient } from "./skate";
 
 /*
- * Unrealized P&L for open positions. Nothing on-chain records an entry price, so the cost basis is rebuilt from the
- * user's Morpho history: every action since the position was last empty, each valued at the Morpho oracle price of
- * its own block.
+ * Unrealized P&L for open positions, one per holder (the account, the wallet, an older account). Nothing on-chain
+ * records an entry price, so the cost basis is rebuilt from the user's Morpho history: the holder's actions since its
+ * position was last empty (following a move back to where it came from), each valued at the Morpho oracle price of its
+ * own block.
  *
  *   costBasis = Σ (collateralDelta × price − debtDelta)
  *
@@ -20,20 +22,6 @@ import { useNetwork, useSkateClient } from "./skate";
  * Swaps fill near the oracle, so the swap fee paid on each action isn't counted as a loss; interest is.
  */
 
-const isEmpty = (s: PositionState) => s.collateral === 0n && s.borrowShares === 0n;
-
-/** The current position's actions in one market (oldest first): everything after the last time it was emptied. */
-export function currentLeg(activity: readonly ActivityItem[], market: SkateMarket): ActivityItem[] {
-  const id = market.id.toLowerCase();
-  const leg: ActivityItem[] = [];
-  // Activity is newest first: walk back until the action that last left the position empty.
-  for (const i of activity) {
-    if (i.market?.id.toLowerCase() !== id) continue;
-    if (i.after && isEmpty(i.after)) break;
-    leg.push(i);
-  }
-  return leg.reverse();
-}
 
 const signedValue = (collateral: bigint, price: bigint) =>
   collateral < 0n ? -collateralValue(-collateral, price) : collateralValue(collateral, price);
@@ -66,16 +54,24 @@ const blocksOf = (leg: readonly ActivityItem[]) => [
   ...new Set(leg.filter((i) => i.kind !== "liquidation" && i.kind !== "trim" && i.kind !== "move" && i.kind !== "fee").map((i) => i.blockNumber)),
 ];
 
+/** One open position to price: `key` names it in the result, `holder` is whose position it is. */
+export interface BasisInput {
+  key: string;
+  market: SkateMarket;
+  holder: Address;
+  collateral: bigint;
+}
+
 /**
- * Cost basis per market symbol for the given open positions. One query per market prices its blocks with
+ * Cost basis per position (by `key`) for the given open positions. One query per position prices its blocks with
  * readOraclePrices: rebuilt from the oracle's feed logs, since the public RPC keeps only minutes of archive state.
  * Each historical price is cached forever under its own chain/market/block key, so a new action only prices its own
- * block. A block nothing can price makes the market "unavailable".
+ * block. A block nothing can price makes the position "unavailable".
  *
  * `collateral` is each position's current on-chain collateral: if the replayed history doesn't end there yet, the
  * activity read is behind and the basis waits rather than showing a wrong number.
  */
-export function useCostBasis(open: readonly { market: SkateMarket; collateral: bigint }[]): Record<string, PositionBasis> {
+export function useCostBasis(open: readonly BasisInput[]): Record<string, PositionBasis> {
   const { chainId, deployment } = useNetwork();
   const client = useSkateClient(chainId);
   const qc = useQueryClient();
@@ -84,8 +80,8 @@ export function useCostBasis(open: readonly { market: SkateMarket; collateral: b
   const legs = useMemo(
     () =>
       activity.data
-        ? open.map(({ market, collateral }) => {
-            const leg = currentLeg(activity.data, market);
+        ? open.map(({ market, holder, collateral }) => {
+            const leg = positionLeg(activity.data, market, holder);
             const last = leg.at(-1);
             return { market, leg, blocks: blocksOf(leg), synced: !!last?.after && last.after.collateral === collateral };
           })
@@ -126,8 +122,7 @@ export function useCostBasis(open: readonly { market: SkateMarket; collateral: b
   });
 
   const out: Record<string, PositionBasis> = {};
-  for (const [idx, { market }] of open.entries()) {
-    const sym = market.symbol;
+  for (const [idx, { key: sym, market }] of open.entries()) {
     if (!legs) {
       out[sym] = { status: activity.isError ? "unavailable" : "loading", basisUsd: null };
       continue;
