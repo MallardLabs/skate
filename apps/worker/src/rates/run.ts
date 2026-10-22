@@ -7,7 +7,7 @@ import { shortError } from '../keeper/chain';
 import { keeperAccount, normalizePrivateKey, signingSender } from '../keeper/run';
 import type { RateMove, RatesRunSummary } from '../types';
 import { readRates, ratesDeployment } from './chain';
-import { ERC20_ABI, MORPHO_RATES_ABI, rampUtilization, rateTargets, type RateTargets } from './config';
+import { ERC20_ABI, MORPHO_RATES_ABI, rampUtilization, rateTargets, targetFor, type RateTargets } from './config';
 import { decideRateMove } from './decide';
 
 const LAST_RUN_KEY = 'rates:lastRun:v1';
@@ -72,7 +72,9 @@ export async function runRates(env: Env, opts: { deployment?: SkateDeployment | 
   }
   let usdgLeft = snap.keeperUsdg;
   let allowance = snap.keeperAllowance;
-  const moves: RateMove[] = [];
+  const moves: RateMove[] = snap.failed
+    .filter((symbol) => targetFor(targets!, symbol) !== null)
+    .map((market) => ({ market, action: 'failed', error: 'market unreadable' }));
 
   const confirmed = async (hash: Hex) => {
     const receipt = await client.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });

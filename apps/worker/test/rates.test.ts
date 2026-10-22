@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { signingClient } from '../src/keeper/chain';
+import { readRates } from '../src/rates/chain';
 import { RATE_LIMITS, rampUtilization, rateTargets, targetFor } from '../src/rates/config';
 import {
   apyToRate,
@@ -12,6 +14,7 @@ import {
   type RateInput,
 } from '../src/rates/decide';
 import { formatRates, runRates } from '../src/rates/run';
+import { fakeFetch, fakeState, KEEPER, PRIMARY, testDeployment } from './keeper-fake-chain';
 
 const YEAR = 365 * 24 * 60 * 60;
 const apr = (x: number) => x / YEAR;
@@ -295,5 +298,18 @@ describe('runRates', () => {
     expect(line).toBe(
       '[rates] 0xabc 9ms: cbBTC borrow 62500 USDG 4.08% → 5.50% 0xdef | NVDA hold at 7.00% (on target) | MSTR FAILED (boom)',
     );
+  });
+});
+
+describe('readRates with a market that fails (B:L-30)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('leaves that market out and reads the rest', async () => {
+    const s = fakeState(testDeployment());
+    s.revertPrice.add('MSTR');
+    vi.stubGlobal('fetch', fakeFetch(s, { [PRIMARY]: {} }));
+    const snap = await readRates(signingClient({ TESTNET_RPC_URL: PRIMARY }), s.d, { cbBTC: 0.05, MSTR: 0.07 }, KEEPER);
+    expect(snap.markets.map((m) => m.market.symbol)).toEqual(s.d.markets.map((m) => m.symbol).filter((x) => x !== 'MSTR'));
+    expect(snap.failed).toEqual(['MSTR']);
   });
 });
