@@ -291,10 +291,26 @@ describe("readActivity", () => {
     log(d.morpho, "WithdrawCollateral", tx, block, { caller: by, onBehalf: holder, receiver: by, assets: E18 }),
   ];
 
+  // The app's cost basis walks a market's activity whatever its holder: an earlier account's position in the same
+  // market would mix into the current one's until it follows each holder's leg, so they're read only when asked.
+  it("reads the wallet's earlier accounts only when asked", async () => {
+    const { client, stats } = fakeClient([...open(PREV, 1, B + 1_000n), ...open(ACCOUNT, 2, B + 2_000n)]);
+    const items = await readActivity(client, d, USER, { account: ACCOUNT });
+    expect(items.map((i) => [i.kind, i.holder])).toEqual([["open", ACCOUNT]]);
+    expect(stats.getCode).toBe(0);
+    const all = await readActivity(client, d, USER, { account: ACCOUNT, earlierAccounts: true });
+    expect(all.map((i) => [i.kind, i.holder])).toEqual([
+      ["open", ACCOUNT],
+      ["open", PREV],
+    ]);
+    const given = await readActivity(client, d, USER, { account: ACCOUNT, earlierAccounts: [PREV] });
+    expect(given.map((i) => i.holder)).toEqual([ACCOUNT, PREV]);
+  });
+
   // A position opened on the v7.1 account and moved into the current one keeps the history from before the move.
   it("scans the wallet's previous account, so a moved position keeps its history", async () => {
     const { client } = fakeClient([...open(PREV, 1, B + 1_000n), ...move(PREV, ACCOUNT, 2, B + 3_000n)]);
-    const items = await readActivity(client, d, USER, { account: ACCOUNT });
+    const items = await readActivity(client, d, USER, { account: ACCOUNT, earlierAccounts: true });
     expect(items.map((i) => [i.kind, i.holder])).toEqual([
       ["move", ACCOUNT],
       ["open", PREV],
@@ -310,7 +326,7 @@ describe("readActivity", () => {
       ...move(OLDER, PREV, 2, B + 2_000n),
       ...move(PREV, ACCOUNT, 3, B + 3_000n),
     ]);
-    const items = await readActivity(client, older, USER, { account: ACCOUNT });
+    const items = await readActivity(client, older, USER, { account: ACCOUNT, earlierAccounts: true });
     expect(items.map((i) => [i.kind, i.holder])).toEqual([
       ["move", ACCOUNT],
       ["move", PREV],
@@ -348,10 +364,10 @@ describe("readActivity", () => {
   it("asks once for what doesn't change between reads", async () => {
     const older = { ...d, olderAccounts: [olderVersion] } as SkateDeployment;
     const { client, stats } = fakeClient([...open(PREV, 1, B + 1_000n)], [PREV, ACCOUNT]);
-    await readActivity(client, older, USER, { account: ACCOUNT });
+    await readActivity(client, older, USER, { account: ACCOUNT, earlierAccounts: true });
     expect(stats.getCode).toBe(2);
     expect(stats.feeRecipient).toBe(2); // the current version's and the previous one's: no account on the older one
-    await readActivity(client, older, USER, { account: ACCOUNT });
+    await readActivity(client, older, USER, { account: ACCOUNT, earlierAccounts: true });
     expect(stats.getCode).toBe(3); // the older version again, not the previous account
     expect(stats.feeRecipient).toBe(2);
   });
@@ -361,7 +377,7 @@ describe("readActivity", () => {
   it("asks for one address and one value per indexed arg in each log query", async () => {
     const older = { ...d, olderAccounts: [olderVersion] } as SkateDeployment;
     const { client, stats } = fakeClient([...open(OLDER, 1, B + 1_000n), ...move(OLDER, PREV, 2, B + 2_000n)]);
-    const items = await readActivity(client, older, USER, { account: ACCOUNT });
+    const items = await readActivity(client, older, USER, { account: ACCOUNT, earlierAccounts: true });
     expect(items.map((i) => [i.kind, i.holder, i.from])).toEqual([
       ["move", PREV, OLDER],
       ["open", OLDER, undefined],

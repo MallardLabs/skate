@@ -364,9 +364,10 @@ async function readPreLiquidations(client: PublicClient, accountFactory: Address
 }
 
 /**
- * Fetch and build a user's activity, newest first: the wallet's own positions, its skate9 account's (`account`), and
- * its accounts on earlier skate9 versions (`earlierAccounts`, looked up when omitted), so a position moved in keeps its
- * history. Scans from the deployment block in LOG_RANGE chunks. Authorization entries are kept only for Skate's
+ * Fetch and build a user's activity, newest first: the wallet's own positions, its skate9 account's (`account`), and,
+ * when asked, its accounts on earlier skate9 versions (`earlierAccounts`: true looks them up, or name them), so a
+ * position moved in keeps its history. Several holders can hold the same market: take one position's actions with
+ * positionLeg. Scans from the deployment block in LOG_RANGE chunks. Authorization entries are kept only for Skate's
  * adapter. Borrows an account sends to skate9's fee recipient count as fees, and an account's repayments and
  * withdrawals by any PreLiquidation contract (the market's trimmer now or before) as trims. Block timestamps are
  * cached per client.
@@ -375,13 +376,14 @@ export async function readActivity(
   client: PublicClient,
   d: SkateDeployment,
   user: Address,
-  opts: { fromBlock?: bigint; toBlock?: bigint; account?: Address; earlierAccounts?: Address[] } = {},
+  opts: { fromBlock?: bigint; toBlock?: bigint; account?: Address; earlierAccounts?: boolean | Address[] } = {},
 ): Promise<ActivityItem[]> {
   const [toBlock, found] = await Promise.all([
     opts.toBlock ?? client.getBlockNumber(),
-    opts.earlierAccounts ? null : readEarlierAccounts(client, d, user),
+    opts.earlierAccounts === true ? readEarlierAccounts(client, d, user) : null,
   ]);
-  const earlier = opts.earlierAccounts ?? found!.map((a) => a.address);
+  const named = Array.isArray(opts.earlierAccounts) ? opts.earlierAccounts : [];
+  const earlier = found ? found.map((a) => a.address) : named;
   const fromBlock = opts.fromBlock ?? BigInt(d.deployedAtBlock);
   const ranges: [bigint, bigint][] = [];
   for (let start = fromBlock; start <= toBlock; start += LOG_RANGE) {
@@ -407,7 +409,7 @@ export async function readActivity(
   // skate9's fee recipient on the versions of the accounts read: an account's borrows to it are fees (before v7).
   const factories = [
     ...(opts.account && d.accounts ? [d.accounts.factory] : []),
-    ...(found ?? earlierVersions(d)).map((a) => a.factory),
+    ...(found ?? (named.length ? earlierVersions(d) : [])).map((a) => a.factory),
   ];
   const [raw, feeRecipients] = await Promise.all([
     Promise.all(
