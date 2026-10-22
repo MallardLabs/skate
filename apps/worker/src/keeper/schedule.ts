@@ -1,8 +1,9 @@
 // The minute's keeper chain. Every step shares the keeper's key, so they run one after another, each in its own catch:
 // nothing one does can stop or fail the next. A KV lease keeps two minutes' chains from running at once (their sends
 // would race for nonces), and a deadline keeps a chain from running into the next minute: no step starts after it, and
-// each step's own budgets and receipt waits end by it.
-import { alertsDue } from '../alerts/config';
+// each step's own budgets and receipt waits end by it. On an alerts minute the fills and rates end early enough to leave
+// the alerts their budget, and alerts a minute missed (skipped for the lease, or out of time) run the minute after.
+import { ALERTS_EVERY_MIN, ALERTS_RUN_BUDGET_MS, alertsDue } from '../alerts/config';
 import { runAlerts } from '../alerts/run';
 import { runChunks } from '../chunks/run';
 import type { Env } from '../env';
@@ -18,6 +19,10 @@ const LEASE_KEY = 'keeper:lease:v1';
 export const LEASE_TTL_S = 90;
 /** No step starts this long after the chain began, and each step's budgets end by then. */
 export const CHAIN_DEADLINE_MS = 50_000;
+/** What an alerts run needs before the deadline: its send budget, and a few seconds for its reads before it. */
+export const ALERTS_RESERVE_MS = ALERTS_RUN_BUDGET_MS + 5_000;
+/** The cron minute (scheduledTime, unix ms) of the last chain that started the alerts. */
+const ALERTS_AT_KEY = 'keeper:alertsAt:v1';
 
 export interface Lease {
   release(): Promise<void>;
@@ -39,6 +44,16 @@ export async function takeLease(store: KeeperStore, id: string, nowMs = Date.now
   };
 }
 
+/**
+ * Whether the chain for the cron minute `scheduledTime` ends with the alerts: every ALERTS_EVERY_MIN minutes, and any
+ * minute once their last run is more than that ago (a chain skipped them), so a busy minute delays them one, not five.
+ */
+export async function alertsDueAt(store: KeeperStore, scheduledTime: number): Promise<boolean> {
+  if (alertsDue(scheduledTime)) return true;
+  const last = await store.get<number>(ALERTS_AT_KEY).catch(() => null);
+  return typeof last === 'number' && scheduledTime - last > ALERTS_EVERY_MIN * 60_000;
+}
+
 /** The minute's chain: price feeds, vault rates, trims, chunk fills, rates, and every few minutes the alerts. */
 export async function runChain(env: Env, scheduledTime: number): Promise<void> {
   const store = keeperStore(env);
@@ -55,16 +70,28 @@ export async function runChain(env: Env, scheduledTime: number): Promise<void> {
   }
   const deadline = Date.now() + CHAIN_DEADLINE_MS;
   try {
+    const alerts = await alertsDueAt(store, scheduledTime);
+    // Fills and rates can wait a minute; the alerts are what users hear in a sharp drop, when the trims are busiest.
+    const later = alerts ? deadline - ALERTS_RESERVE_MS : deadline;
     await step('keeper', () => runKeeper(env, { deadline }), deadline);
     // Testnet vault markets follow their mainnet vault's savings rate.
     await step('vaults', () => runVaultRates(env, { deadline }), deadline);
     // Gentle trims for positions sliding toward liquidation, before anything that could hold them up.
     await step('trims', () => runTrims(env, { deadline }), deadline);
     // Chunk orders fill once the pools are pulled back to the oracle.
-    await step('chunks', () => runChunks(env, { deadline }), deadline);
-    await step('rates', () => runRates(env, { deadline }), deadline);
+    await step('chunks', () => runChunks(env, { deadline: later }), later);
+    await step('rates', () => runRates(env, { deadline: later }), later);
     // Last, so they never share the RPC with the keeper's sends.
-    if (alertsDue(scheduledTime)) await step('alerts', () => runAlerts(env, scheduledTime), deadline);
+    if (alerts) {
+      await step(
+        'alerts',
+        async () => {
+          await store.put(ALERTS_AT_KEY, scheduledTime, 86_400).catch((err) => console.error('[alerts] run time not saved:', shortError(err)));
+          return runAlerts(env, scheduledTime);
+        },
+        deadline,
+      );
+    }
   } finally {
     await lease?.release().catch((err) => console.error('[keeper] lease not released:', shortError(err)));
   }
