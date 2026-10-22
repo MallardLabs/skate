@@ -1,6 +1,17 @@
+import type { Address, Hex, PublicClient } from "viem";
 import { describe, expect, it } from "vitest";
-import { buildActivity, type MorphoEvent, type MorphoLog } from "../src/activity";
-import type { SkateMarket } from "../src/deployments";
+import { predictAccount } from "../src/account";
+import {
+  applyFees,
+  buildActivity,
+  foldChunks,
+  positionLeg,
+  readActivity,
+  type ChunkEvent,
+  type MorphoEvent,
+  type MorphoLog,
+} from "../src/activity";
+import { getDeployment, getMarket, type SkateDeployment, type SkateMarket } from "../src/deployments";
 
 const ID = "0xe8909407ec7fd0f4fdfa0882d41d4f656e5258d2ddcfe44c55ac5692dc36e782" as const;
 const OTHER = "0x857e2aa49c06e23d87f4f7f44d05547f16e5b12af999d3a7b299c437621c05f9" as const;
@@ -84,5 +95,212 @@ describe("buildActivity", () => {
       ...txLogs({ event: "SupplyCollateral", id: ID, assets: E18 }, { event: "Borrow", id: ID, assets: USDG, shares: SH }),
     ].reverse();
     expect(buildActivity(logs, [market]).map((i) => i.kind)).toEqual(["open", "increase"]);
+  });
+});
+
+describe("foldChunks", () => {
+  const ACCOUNT = "0x00000000000000000000000000000000000000c2" as Address;
+  const usdc = { ...market, loan: { address: "0x00000000000000000000000000000000000000d5" } } as unknown as SkateMarket;
+
+  // A chunk order's fills land at different prices: a cost basis has to price each at its own block, so the entry
+  // they fold into keeps each fill's block and deltas next to the totals.
+  it("keeps each folded fill's block and deltas on the order's entry", () => {
+    const fill = (k: number) =>
+      txLogs(
+        { event: "SupplyCollateral", id: ID, assets: BigInt(k) * E18 },
+        { event: "Borrow", id: ID, assets: 100n * BigInt(k) * USDG, shares: 100n * BigInt(k) * SH },
+      ).map((l) => ({ ...l, holder: ACCOUNT }));
+    const [first, second, third] = [fill(1), fill(2), fill(3)];
+    const items = buildActivity([...first, ...second, ...third], [usdc]);
+    applyFees(items, [{ id: ID, token: usdc.loan.address, amount: 7n, txHash: second[0]!.txHash }]);
+    const ev = (kind: ChunkEvent["kind"], l: MorphoLog, extra: Partial<ChunkEvent> = {}): ChunkEvent => ({
+      kind,
+      id: ID,
+      txHash: l.txHash,
+      blockNumber: l.blockNumber,
+      logIndex: 10,
+      account: ACCOUNT,
+      ...extra,
+    });
+    const events = [
+      ev("placed", first[0]!, { chunks: 3, logIndex: 9 }),
+      ev("filled", first[0]!, { chunk: 1, amountIn: 1n, collateral: E18 }),
+      ev("filled", second[0]!, { chunk: 2, amountIn: 2n, collateral: 2n * E18 }),
+      ev("filled", third[0]!, { chunk: 3, amountIn: 3n, collateral: 3n * E18 }),
+      ev("ended", third[0]!, { logIndex: 11 }),
+    ];
+    const [order, ...rest] = foldChunks(items, events);
+    expect(rest).toEqual([]);
+    expect(order!.blockNumber).toBe(first[0]!.blockNumber);
+    expect(order!.collateralDelta).toBe(6n * E18);
+    expect(order!.debtDelta).toBe(600n * USDG);
+    expect(order!.fee).toBe(7n);
+    expect(order!.chunks!.parts).toHaveLength(3);
+    expect(order!.chunks!.ended).toBe(true);
+    expect(order!.chunks!.fills).toEqual([
+      { blockNumber: second[0]!.blockNumber, collateralDelta: 2n * E18, debtDelta: 200n * USDG, fee: 7n, feeCollateral: 0n },
+      { blockNumber: third[0]!.blockNumber, collateralDelta: 3n * E18, debtDelta: 300n * USDG, fee: 0n, feeCollateral: 0n },
+    ]);
+  });
+});
+
+describe("readActivity", () => {
+  const d = getDeployment(46630);
+  const nvda = getMarket(d, "NVDA");
+  const USER = "0x00000000000000000000000000000000000000a1" as Address;
+  const ACCOUNT = "0x00000000000000000000000000000000000000c2" as Address;
+  const PREV = predictAccount(d.previousAccounts!, USER); // the wallet's v7.1 account
+  // A version before that, whose accounts may still hold positions.
+  const olderVersion = {
+    factory: "0x00000000000000000000000000000000000000f6" as Address,
+    implementation: "0x00000000000000000000000000000000000000f7" as Address,
+    version: 7,
+  } as NonNullable<SkateDeployment["accounts"]>;
+  const OLDER = predictAccount(olderVersion, USER);
+  const PL_FACTORY = "0x00000000000000000000000000000000000000f1" as Address;
+  const OLD_PL = "0x00000000000000000000000000000000000000d1" as Address; // a PreLiquidation since rotated out
+  const CUR_PL = "0x00000000000000000000000000000000000000d2" as Address; // today's preLiquidationOf
+  const STRANGER = "0x00000000000000000000000000000000000000e9" as Address;
+  const FEE_RECIPIENT = "0x00000000000000000000000000000000000000fe" as Address;
+  const B = BigInt(d.deployedAtBlock);
+  const hash = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex;
+
+  interface Log {
+    address: string;
+    eventName: string;
+    args: Record<string, unknown>;
+    transactionHash: Hex;
+    blockNumber: bigint;
+    logIndex: number;
+  }
+  interface LogQuery {
+    address: Address;
+    event: { name: string };
+    args?: Record<string, unknown>;
+    fromBlock: bigint;
+    toBlock: bigint;
+  }
+
+  /** A client serving `logs` to getLogs (by address, event and indexed args), counting getBlock calls. */
+  function fakeClient(logs: Log[]) {
+    const stats = { getBlock: 0 };
+    const client = {
+      getBlockNumber: async () => B + 100_000n,
+      getBlock: async ({ blockNumber }: { blockNumber: bigint }) => {
+        stats.getBlock++;
+        return { timestamp: 1_700_000_000n + blockNumber };
+      },
+      getCode: async ({ address }: { address: Address }) => ([PREV, OLDER, ACCOUNT].includes(address) ? "0x6080" : undefined),
+      readContract: async ({ address, functionName, args = [] }: { address: Address; functionName: string; args?: unknown[] }) => {
+        if (functionName === "feeRecipient") return FEE_RECIPIENT;
+        if (functionName === "preLiquidationOf") return CUR_PL;
+        if (functionName === "PRE_LIQUIDATION_FACTORY") return PL_FACTORY;
+        if (functionName === "isPreLiquidation" && address === PL_FACTORY) return [OLD_PL, CUR_PL].includes(args[0] as Address);
+        throw new Error(`unexpected read ${functionName}`);
+      },
+      getLogs: async ({ address, event, args = {}, fromBlock, toBlock }: LogQuery) =>
+        logs.filter(
+          (l) =>
+            l.address === address.toLowerCase() &&
+            l.eventName === event.name &&
+            l.blockNumber >= fromBlock &&
+            l.blockNumber <= toBlock &&
+            Object.entries(args).every(([k, v]) => String(l.args[k]).toLowerCase() === String(v).toLowerCase()),
+        ),
+    } as unknown as PublicClient;
+    return { client, stats };
+  }
+
+  let logIndex = 0;
+  const log = (address: Address, eventName: string, tx: number, blockNumber: bigint, args: Record<string, unknown>): Log => ({
+    address: address.toLowerCase(),
+    eventName,
+    args: { id: nvda.id, ...args },
+    transactionHash: hash(tx),
+    blockNumber,
+    logIndex: logIndex++,
+  });
+  const COLL = 30n * E18;
+  const DEBT = 2_000n * USDG;
+  const open = (holder: Address, tx: number, block: bigint) => [
+    log(d.morpho, "SupplyCollateral", tx, block, { caller: holder, onBehalf: holder, assets: COLL }),
+    log(d.morpho, "Borrow", tx, block, { caller: holder, onBehalf: holder, receiver: holder, assets: DEBT, shares: DEBT * 10n ** 6n }),
+  ];
+  // SkateAccount.migrate: the new account repays and withdraws the old one's position and opens it on itself.
+  const move = (from: Address, to: Address, tx: number, block: bigint) => [
+    log(d.morpho, "Repay", tx, block, { caller: to, onBehalf: from, assets: DEBT, shares: DEBT * 10n ** 6n }),
+    log(d.morpho, "WithdrawCollateral", tx, block, { caller: to, onBehalf: from, receiver: to, assets: COLL }),
+    ...open(to, tx, block),
+  ];
+  const trim = (holder: Address, by: Address, tx: number, block: bigint) => [
+    log(d.morpho, "Repay", tx, block, { caller: by, onBehalf: holder, assets: 100n * USDG, shares: 100n * USDG * 10n ** 6n }),
+    log(d.morpho, "WithdrawCollateral", tx, block, { caller: by, onBehalf: holder, receiver: by, assets: E18 }),
+  ];
+
+  // A position opened on the v7.1 account and moved into the current one keeps the history from before the move.
+  it("scans the wallet's previous account, so a moved position keeps its history", async () => {
+    const { client } = fakeClient([...open(PREV, 1, B + 1_000n), ...move(PREV, ACCOUNT, 2, B + 3_000n)]);
+    const items = await readActivity(client, d, USER, { account: ACCOUNT });
+    expect(items.map((i) => [i.kind, i.holder])).toEqual([
+      ["move", ACCOUNT],
+      ["open", PREV],
+    ]);
+    expect(items[0]!.from).toBe(PREV);
+    expect(positionLeg(items, nvda, ACCOUNT).map((i) => i.blockNumber)).toEqual([B + 1_000n, B + 3_000n]);
+  });
+
+  it("scans accounts on factories older than the previous one", async () => {
+    const older = { ...d, olderAccounts: [olderVersion] } as SkateDeployment;
+    const { client } = fakeClient([
+      ...open(OLDER, 1, B + 1_000n),
+      ...move(OLDER, PREV, 2, B + 2_000n),
+      ...move(PREV, ACCOUNT, 3, B + 3_000n),
+    ]);
+    const items = await readActivity(client, older, USER, { account: ACCOUNT });
+    expect(items.map((i) => [i.kind, i.holder])).toEqual([
+      ["move", ACCOUNT],
+      ["move", PREV],
+      ["open", OLDER],
+    ]);
+    expect(positionLeg(items, nvda, ACCOUNT)).toHaveLength(3);
+  });
+
+  it("counts a trim through any PreLiquidation, not only the market's current one", async () => {
+    const { client } = fakeClient([
+      ...open(ACCOUNT, 1, B + 1_000n),
+      ...trim(ACCOUNT, OLD_PL, 2, B + 2_000n),
+      ...trim(ACCOUNT, CUR_PL, 3, B + 3_000n),
+      ...trim(ACCOUNT, STRANGER, 4, B + 4_000n),
+    ]);
+    const items = await readActivity(client, d, USER, { account: ACCOUNT });
+    expect(items.map((i) => i.kind)).toEqual(["decrease", "trim", "trim", "open"]);
+  });
+
+  // Anyone can supply collateral on anyone's behalf: a wei on the wallet mustn't hide the account position's history.
+  it("leaves another holder's dust deposit out of a position's leg", async () => {
+    const { client } = fakeClient([
+      ...open(ACCOUNT, 1, B + 1_000n),
+      log(d.morpho, "SupplyCollateral", 2, B + 2_000n, { caller: STRANGER, onBehalf: USER, assets: 1n }),
+    ]);
+    const items = await readActivity(client, d, USER, { account: ACCOUNT });
+    expect(items[0]!.holder).toBe(USER);
+    const leg = positionLeg(items, nvda, ACCOUNT);
+    expect(leg.map((i) => i.kind)).toEqual(["open"]);
+    expect(leg.at(-1)!.after!.collateral).toBe(COLL);
+  });
+
+  it("asks for each block's timestamp once", async () => {
+    const logs = [...open(ACCOUNT, 1, B + 1_000n)];
+    const { client, stats } = fakeClient(logs);
+    await readActivity(client, d, USER, { account: ACCOUNT });
+    expect(stats.getBlock).toBe(1);
+    for (let k = 0; k < 5; k++) {
+      logs.push(log(d.morpho, "SupplyCollateral", 10 + k, B + 2_000n + BigInt(k), { caller: STRANGER, onBehalf: ACCOUNT, assets: 1n }));
+    }
+    const items = await readActivity(client, d, USER, { account: ACCOUNT });
+    expect(stats.getBlock).toBe(6);
+    await readActivity(client, d, USER, { account: ACCOUNT });
+    expect(stats.getBlock).toBe(6);
+    expect(items.at(-1)!.timestamp).toBe(1_700_000_000 + Number(B + 1_000n));
   });
 });
