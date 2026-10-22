@@ -12,7 +12,7 @@ import { ShareSheet, type ShareData } from "../components/ShareSheet";
 import { Notice } from "../components/ui";
 import { useViewNetwork } from "../lib/network";
 import { pnlFrom, useCostBasis, type PnlStatus } from "../lib/pnl";
-import { isYieldMarket, sortMarkets, useNetwork, usePositionRows } from "../lib/skate";
+import { isYieldMarket, sortMarkets, useHoldings, useNetwork, usePositionRows, type MarketViews } from "../lib/skate";
 import { useTitle } from "../lib/useTitle";
 
 /**
@@ -25,6 +25,8 @@ export const Route = createFileRoute("/portfolio")({
 });
 
 type Closed = { symbol: string; hash?: Hash; chainId: number };
+
+const somethingUnread = (ms: MarketViews[]) => ms.some((m) => m.unreadable.length > 0);
 
 /** Longs first, then Earn's yield loops. A group with no positions isn't shown. */
 const GROUPS = [
@@ -43,6 +45,8 @@ function Portfolio() {
   const navigate = Route.useNavigate();
   const { status, isConnected } = useNetwork();
   const positions = usePositionRows();
+  // A holder whose read failed this round: its rows may be missing until the next one.
+  const partial = useHoldings(somethingUnread).data === true;
   const [closed, setClosed] = useState<Closed | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [share, setShare] = useState<{ open: boolean; data: ShareData | null }>({ open: false, data: null });
@@ -179,6 +183,9 @@ function Portfolio() {
       <h1 className="sr-only">Portfolio</h1>
       {closed && isConnected && <ClosedNotice {...closed} className="mb-5" />}
       {isConnected && status.kind === "ok" && <PermissionsStrip className="mb-5" />}
+      {isConnected && status.kind === "ok" && partial && (
+        <Notice icon={TriangleAlert} lead="Couldn't read all your positions. Retrying…" className="mb-5" />
+      )}
       {body}
       <ShareSheet open={share.open} onClose={closeShare} data={share.data} />
     </div>
