@@ -6,6 +6,7 @@ import { encode } from "uqr";
 import { useAccount, useConnect } from "wagmi";
 import { closeConnect, connectError, useConnectOpen, useWalletList, type WalletEntry } from "../lib/connect";
 import { cn } from "../lib/cn";
+import { useViewNetwork } from "../lib/network";
 import { lockScroll } from "../lib/scrollLock";
 import { defaultChainId } from "../lib/wagmi";
 import { Mark } from "./brand";
@@ -30,6 +31,8 @@ export function ConnectDrawer() {
   const phone = useIsPhone();
   const { isConnected } = useAccount();
   const { connectAsync } = useConnect();
+  // The mainnet view only reads: connect on whatever chain the wallet is on rather than moving it to testnet.
+  const mainnet = useViewNetwork() === "mainnet";
   const [view, setView] = useState<View>({ kind: "list" });
   const attempt = useRef(0);
   const panel = useRef<HTMLDivElement>(null);
@@ -83,7 +86,7 @@ export function ConnectDrawer() {
           if (attempt.current === run) setView({ kind: "connecting", wallet, uri });
         });
       }
-      await connectAsync({ connector: wallet.connector, chainId: defaultChainId });
+      await connectAsync({ connector: wallet.connector, ...(!mainnet && { chainId: defaultChainId }) });
     } catch (e) {
       if (attempt.current === run) setView({ kind: "connecting", wallet, error: connectError(e) });
     }

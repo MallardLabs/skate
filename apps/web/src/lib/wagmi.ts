@@ -8,15 +8,25 @@ import {
   trustWallet,
   walletConnectWallet,
 } from "@rainbow-me/rainbowkit/wallets";
-import { localAnvil, robinhoodTestnet } from "@skate/sdk";
+import { localAnvil, robinhoodMainnet, robinhoodTestnet } from "@skate/sdk";
 import { createWalletClient, type Chain } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { createConfig, createConnector, http, type CreateConnectorFn } from "wagmi";
 import { mock } from "wagmi/connectors";
 import { ANVIL_ACCOUNT, DEV_WALLET_PK, ENABLE_ANVIL, ROBINHOOD_RPC_URL, WALLETCONNECT_PROJECT_ID } from "./env";
+import type { ViewNetwork } from "./network";
+import type { NetworkStatus } from "./skate";
 
-/** Anvil first when enabled: the mock connector talks to chains[0]'s RPC. */
+/** The app's chains. Anvil first when enabled: the mock connector talks to chains[0]'s RPC. */
 export const chains = (ENABLE_ANVIL ? [localAnvil, robinhoodTestnet] : [robinhoodTestnet]) as [Chain, ...Chain[]];
+
+/**
+ * Chains wagmi knows but the app never reads or sends on: mainnet, which the mainnet view reads through its own client
+ * (lib/mainnet.ts). Knowing it, a wallet there isn't "unsupported" to RainbowKit; the testnet app still treats it as
+ * the wrong network (useNetwork looks at `chains` only).
+ */
+const readOnlyChains: Chain[] = [robinhoodMainnet];
+const allChains = [...chains, ...readOnlyChains] as [Chain, ...Chain[]];
 
 /** Chain used for reads while no wallet is connected (or the wallet is on an unsupported chain). */
 export const defaultChainId = chains[0].id;
@@ -181,14 +191,14 @@ const connectors = connectorsForWallets(wallets, {
 }).map(deferSdk);
 
 const transports = Object.fromEntries(
-  chains.map((c) => [
+  allChains.map((c) => [
     c.id,
     http(c.id === robinhoodTestnet.id && ROBINHOOD_RPC_URL ? ROBINHOOD_RPC_URL : undefined, { batch: true }),
   ]),
 );
 
 export const wagmiConfig = createConfig({
-  chains,
+  chains: allChains,
   connectors,
   transports,
   pollingInterval: 2_000,
@@ -201,16 +211,31 @@ declare module "wagmi" {
   }
 }
 
+const explorer = (chainId: number) => allChains.find((x) => x.id === chainId)?.blockExplorers?.default.url ?? null;
+
 export function explorerTxUrl(chainId: number, hash: string): string | null {
-  const c = chains.find((x) => x.id === chainId);
-  const base = c?.blockExplorers?.default.url;
+  const base = explorer(chainId);
   return base ? `${base}/tx/${hash}` : null;
 }
 
 export function explorerAddressUrl(chainId: number, address: string): string | null {
-  const c = chains.find((x) => x.id === chainId);
-  const base = c?.blockExplorers?.default.url;
+  const base = explorer(chainId);
   return base ? `${base}/address/${address}` : null;
 }
 
-export const chainName = (chainId: number) => chains.find((c) => c.id === chainId)?.name ?? `Chain ${chainId}`;
+export const explorerHomeUrl = explorer;
+
+export const chainName = (chainId: number) => allChains.find((c) => c.id === chainId)?.name ?? `Chain ${chainId}`;
+
+/**
+ * What the header does about the wallet's chain in each view. The mainnet view is read-only, so any chain is fine
+ * there and its explorer is mainnet's; the testnet app asks a wallet on a chain it doesn't run on to switch.
+ */
+export function walletChainPlan(
+  view: ViewNetwork,
+  status: NetworkStatus["kind"],
+  readChainId: number,
+): { switchTo: number | null; explorerChainId: number } {
+  if (view === "mainnet") return { switchTo: null, explorerChainId: robinhoodMainnet.id };
+  return { switchTo: status === "unsupported" ? defaultChainId : null, explorerChainId: readChainId };
+}

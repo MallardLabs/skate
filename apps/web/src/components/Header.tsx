@@ -11,7 +11,7 @@ import { useIntroDone } from "../lib/intro";
 import { useViewNetwork } from "../lib/network";
 import { useNetwork } from "../lib/skate";
 import { setTheme, useTheme, type ThemePref } from "../lib/theme";
-import { chains, defaultChainId } from "../lib/wagmi";
+import { explorerHomeUrl, walletChainPlan } from "../lib/wagmi";
 import { AlertsButton } from "./AlertsButton";
 import { NetworkSwitch } from "./NetworkSwitch";
 import { Logo } from "./brand";
@@ -26,8 +26,6 @@ const NAV = [
   { label: "Portfolio", to: "/portfolio", match: (p: string) => p.startsWith("/portfolio") },
   { label: "Activity", to: "/activity", match: (p: string) => p.startsWith("/activity") },
 ] as const;
-
-const explorerUrl = (chainId: number) => chains.find((c) => c.id === chainId)?.blockExplorers?.default.url ?? null;
 
 function NavPill({ id, className, ref, introAt }: { id: string; className?: string; ref?: Ref<HTMLElement>; introAt: number }) {
   const path = useRouterState({ select: (s) => s.location.pathname });
@@ -162,7 +160,9 @@ function WalletButton() {
   const [open, setOpen] = useState(false);
   const { disconnect } = useDisconnect();
   const { switchChain } = useSwitchChain();
-  const { chainId } = useNetwork();
+  const { chainId, status } = useNetwork();
+  // The mainnet view is read-only: a wallet on any chain is fine there, and its explorer is mainnet's.
+  const plan = walletChainPlan(useViewNetwork(), status.kind, chainId);
   const [copied, setCopied] = useState(false);
   const close = () => setOpen(false);
   return (
@@ -178,12 +178,12 @@ function WalletButton() {
               <MoreMenu />
             </>
           );
-        if (chain.unsupported)
+        if (plan.switchTo !== null)
           return (
             <>
               <button
                 type="button"
-                onClick={() => switchChain({ chainId: defaultChainId as never })}
+                onClick={() => switchChain({ chainId: plan.switchTo as never })}
                 className="flex h-11 items-center rounded-full border border-down/30 bg-down/8 px-4 text-sm font-semibold whitespace-nowrap text-down transition-colors hover:bg-down/14"
               >
                 Switch network
@@ -191,7 +191,7 @@ function WalletButton() {
               <MoreMenu />
             </>
           );
-        const explorer = explorerUrl(chainId);
+        const explorer = explorerHomeUrl(plan.explorerChainId);
         return (
           <div className="relative">
             <button
@@ -253,13 +253,14 @@ function WalletButton() {
 
 function MoreMenu() {
   const [open, setOpen] = useState(false);
-  const { chainId } = useNetwork();
+  const { chainId, status } = useNetwork();
+  const plan = walletChainPlan(useViewNetwork(), status.kind, chainId);
   const close = () => setOpen(false);
   return (
     <div className="relative">
       <IconButton icon={Ellipsis} label="More" aria-haspopup="menu" aria-expanded={open} active={open} onClick={() => setOpen(!open)} className="size-11" />
       <Popover open={open} onClose={close} className="w-[248px]">
-        <AppMenuItems close={close} explorer={explorerUrl(chainId)} />
+        <AppMenuItems close={close} explorer={explorerHomeUrl(plan.explorerChainId)} />
         <div className="my-1 h-px bg-line" />
         <LegalLinks close={close} />
       </Popover>
