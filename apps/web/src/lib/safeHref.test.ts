@@ -30,7 +30,11 @@ describe("safeHref (A:H667)", () => {
     }
   });
 
-  it("treats a protocol-relative URL as external", () => {
-    expect(safeHref("//evil.example/x", { relative: true })).toBeNull();
+  it("treats a protocol-relative URL as external, with slashes or backslashes", () => {
+    // Browsers read a backslash as a slash in http(s) URLs: each of these is https://evil.example/ on an https page.
+    for (const h of ["//evil.example/x", "\\\\evil.example", "/\\evil.example", "\\/evil.example", " \\/evil.example"]) {
+      expect(new URL(h, "https://skate.example/privacy").host, h).toBe("evil.example");
+      expect(safeHref(h, { relative: true }), h).toBeNull();
+    }
   });
 });

@@ -15,8 +15,9 @@ export function safeHref(href: string, { relative = false }: { relative?: boolea
       return null;
     }
   }
-  // A scheme is letters, digits, + - . up to the first ':' before any / ? #; "//host" borrows the page's scheme.
+  // A scheme is letters, digits, + - . up to the first ':' before any / ? #; "//host" borrows the page's scheme, and
+  // browsers read "\" as "/" there, so any two of them lead to another host.
   const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(h);
-  if (!relative || hasScheme || h.startsWith("//") || h.startsWith("\\\\") || h.startsWith("/\\")) return null;
+  if (!relative || hasScheme || /^[\\/]{2}/.test(h)) return null;
   return h;
 }
