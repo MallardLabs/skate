@@ -79,7 +79,9 @@ describe("account ABIs by version", () => {
     expect(accountAbiFor(9)).toBe(accountAbi);
     expect(accountAbiFor(8)).toBe(accountAbiV8);
     expect(accountAbiFor(7.1)).toBe(accountAbiV71);
-    expect(() => accountAbiFor(7)).toThrow(/version 7/);
+    // v7 has v7.1's ABI, and the deploy scripts record 7.1 as 7 (uint256 versions).
+    expect(accountAbiFor(7)).toBe(accountAbiV71);
+    expect(() => accountAbiFor(6)).toThrow(/version 6/);
     for (const name of ["open", "openChunked"]) {
       const s = [accountAbi, accountAbiV8, accountAbiV71].map((abi) => selector(abi, name));
       expect(new Set(s).size, name).toBe(3);
@@ -164,6 +166,16 @@ describe("opens by holder version", () => {
     expect((decodeFunctionData({ abi: accountAbiV8, data: tx.data }).args![0] as { depositCollateral: bigint }).depositCollateral).toBe(5n);
   });
 
+  it("lets collateral into a v7.1 account recorded as version 7", () => {
+    const d = { ...deploymentAt(9), previousAccounts: { factory: ZERO, implementation: ZERO, version: 7 } };
+    const previous: AccountHolder = { kind: "account", address: ACCOUNT, deployed: true, previous: true };
+    const add = { ...openArgs, equityCollateral: 5n, equityLoan: 0n, borrowAssets: 0n, minCollateralOut: 0n };
+    const tx = accountOpenTx({ deployment: d, market, account: previous }, add, 0);
+    const { functionName, args } = decodeFunctionData({ abi: accountAbiV71, data: tx.data });
+    expect(functionName).toBe("open");
+    expect((args![0] as { depositCollateral: bigint }).depositCollateral).toBe(5n);
+  });
+
   it("needs the ceiling on a v9 buy", () => {
     const d = deploymentAt(9);
     const account: AccountHolder = { kind: "account", address: ACCOUNT, deployed: true, version: 9 };
@@ -215,6 +227,17 @@ describe("chunk orders by version", () => {
     // v7.1 caps no fill's fee: the live fee applies, which the most a factory charges never undercuts.
     expect(decodeLiveOrders(7.1, raw[7.1], d)[0]).toMatchObject({ loanLeft: 9n, maxLtv: base.maxLtv, feeBps: 100 });
     expect(() => decodeLiveOrders(9, raw[8], d)).toThrow();
+  });
+
+  it("reads a v7.1 account recorded as version 7", async () => {
+    const d = deploymentAt(9);
+    expect(decodeLiveOrders(7, raw[7.1], d)[0]).toMatchObject({ loanLeft: 9n, feeBps: 100 });
+    const client = {
+      getCode: async () => "0x60" as Hex,
+      readContract: async (a: { abi: typeof accountAbiV71; functionName: "liveOrders" }) =>
+        decodeFunctionResult({ abi: a.abi, functionName: a.functionName, data: raw[7.1] }),
+    };
+    expect(await readOrders(client as never, d, ACCOUNT, 7)).toHaveLength(1);
   });
 
   it("skips markets the deployment doesn't list", () => {

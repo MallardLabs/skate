@@ -234,7 +234,7 @@ const SIGNED_AUTHORIZATION = [
   "struct SignedAuthorization { MorphoAuthorization authorization; MorphoSignature signature; }",
 ] as const;
 
-/** What every account version from v7.1 on shares: same signatures, same selectors. */
+/** What every account version from v7 on shares: same signatures, same selectors. */
 const ACCOUNT_SHARED = [
   `function reduce((${MP} market, uint256 repayShares, uint256 collateralToSell, uint256 minLoanOut, uint16 maxOracleDeviationBps, bool withdrawRest, uint256 deadline, ${SWAP} swap) p) returns (uint256 assetsRepaid)`,
   `function repay((${MP} market, uint256 pull, uint256 repayShares, uint256 withdrawCollateral) p) returns (uint256 assetsRepaid)`,
@@ -309,7 +309,10 @@ export const accountAbiV8 = parseAbi([
   ...ACCOUNT_SHARED,
 ]);
 
-/** SkateAccount v7.1 (git 2cad18e): no fee cap on opens or moves, orders without a fee. */
+/**
+ * SkateAccount v7.1 (git 2cad18e): no fee cap on opens or moves, orders without a fee. v7 (0xECcC…7C49) has the same
+ * ABI, and the deploy scripts, which keep versions as whole numbers, record 7.1 as 7.
+ */
 export const accountAbiV71 = parseAbi([
   ...SIGNED_AUTHORIZATION,
   `function open(${OPEN_PARAMS_V71} p) returns (uint256 collateralBought)`,
@@ -319,11 +322,11 @@ export const accountAbiV71 = parseAbi([
   ...ACCOUNT_SHARED,
 ]);
 
-/** The ABI of a version's accounts. Versions before 7.1 have none here: their positions are only read through Morpho. */
+/** The ABI of a version's accounts. Versions before 7 have none here: their positions are only read through Morpho. */
 export function accountAbiFor(version: AccountVersion): typeof accountAbi | typeof accountAbiV8 | typeof accountAbiV71 {
   if (version >= 9) return accountAbi;
   if (version >= 8) return accountAbiV8;
-  if (version >= 7.1) return accountAbiV71;
+  if (version >= 7) return accountAbiV71;
   throw new Error(`No account ABI for version ${version}`);
 }
 

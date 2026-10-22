@@ -212,8 +212,8 @@ export interface ChunkRest {
 }
 
 /**
- * open (or openChunked, with `rest`) calldata for a `version` account: v7.1 has no fee cap, v9 adds the LTV ceiling,
- * which a v9 buy must carry (under the market's LLTV).
+ * open (or openChunked, with `rest`) calldata for a `version` account: v7 and v7.1 have no fee cap, v9 adds the LTV
+ * ceiling, which a v9 buy must carry (under the market's LLTV).
  */
 export function encodeOpen(
   version: AccountVersion,
@@ -249,7 +249,8 @@ export function encodeOpen(
       ? encodeFunctionData({ abi: accountAbiV8, functionName: "openChunked", args: [p, rest] })
       : encodeFunctionData({ abi: accountAbiV8, functionName: "open", args: [p] });
   }
-  if (version >= 7.1) {
+  // v7 and v7.1 (which the deploy scripts record as 7).
+  if (version >= 7) {
     return rest
       ? encodeFunctionData({ abi: accountAbiV71, functionName: "openChunked", args: [base, rest] })
       : encodeFunctionData({ abi: accountAbiV71, functionName: "open", args: [base] });
