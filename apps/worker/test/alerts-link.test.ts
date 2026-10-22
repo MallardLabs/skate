@@ -161,6 +161,72 @@ describe('POST /v1/alerts/telegram/link', () => {
   });
 });
 
+describe('signed requests: fields', () => {
+  let ip = 0;
+  /** Each from its own IP, clear of the rate limit. The status and error. */
+  const send = async (body: unknown, path = '/v1/alerts/telegram/link') => {
+    const res = await post(path, body, { 'cf-connecting-ip': `10.0.0.${++ip}` });
+    return { status: res.status, error: ((await res.json()) as { error: string }).error };
+  };
+  const raw = async (text: string) => {
+    const headers = { 'content-type': 'application/json', 'content-length': String(text.length), 'cf-connecting-ip': `10.0.1.${++ip}` };
+    return (await call('/v1/alerts/telegram/link', { method: 'POST', body: text, headers })).status;
+  };
+
+  it('refuses a bad address, level or body with 400, before any KV use', async () => {
+    const good = await signedLink();
+    const badAddress = { status: 400, error: 'address must be a valid 0x address' };
+    expect(await send({ ...good, address: '0x123' })).toEqual(badAddress);
+    expect(await send({ ...good, address: '0x48B8dEC6329b6514a56BF98aC2188602D4709cF7' })).toEqual(badAddress); // bad checksum
+    expect(await send({ ...good, address: undefined })).toEqual(badAddress);
+    const badLevel = { status: 400, error: 'threshold must be one of 1.25, 1.15, 1.05' };
+    expect(await send({ ...good, threshold: 1.2 })).toEqual(badLevel);
+    expect(await send({ ...good, threshold: '1.25' })).toEqual(badLevel);
+    expect(await send('nope')).toEqual(badAddress);
+    expect(await raw('{"address":')).toBe(400);
+    expect(await raw('null')).toBe(400);
+    expect(kv.ops).toEqual([]);
+  });
+
+  it('refuses a bad expiry or signature with 400, before any KV use', async () => {
+    const good = await signedLink();
+    const badExpiry = { status: 400, error: 'expires must be a unix time in seconds' };
+    expect(await send({ ...good, expires: String(good.expires) })).toEqual(badExpiry);
+    expect(await send({ ...good, expires: good.expires + 0.5 })).toEqual(badExpiry);
+    expect(await send({ ...good, expires: undefined })).toEqual(badExpiry);
+    const badSignature = { status: 400, error: 'signature must be a 0x hex string' };
+    expect(await send({ ...good, signature: undefined })).toEqual(badSignature);
+    expect(await send({ ...good, signature: 'nope' })).toEqual(badSignature);
+    expect(await send({ ...good, signature: 42 })).toEqual(badSignature);
+    // A contract wallet's signature may run to 3 KB, no further.
+    expect(await send({ ...good, signature: `0x${'11'.repeat(3 * 1024 + 1)}` })).toEqual(badSignature);
+    expect((await send({ ...good, signature: `0x${'11'.repeat(3 * 1024)}` })).status).toBe(401);
+    expect(kv.ops).toEqual([]);
+  });
+
+  it('refuses an expiry more than ten minutes and a minute of clock skew ahead with 400', async () => {
+    const nowS = 1_791_780_000;
+    vi.spyOn(Date, 'now').mockReturnValue(nowS * 1000);
+    const good = await signedLink();
+    expect(await send({ ...good, expires: nowS + LINK_SIGNATURE_MAX_S + 61 })).toEqual({ status: 400, error: 'expires must be at most 10 minutes ahead' });
+    expect(await send({ ...good, expires: nowS + 3_600 })).toEqual({ status: 400, error: 'expires must be at most 10 minutes ahead' });
+    // Just inside: on to the nonce, which wasn't issued for that expiry.
+    expect(await send({ ...good, expires: nowS + LINK_SIGNATURE_MAX_S + 60 })).toEqual({ status: 401, error: 'Request not recognized. Sign again.' });
+    expect(kv.ops).toEqual([]);
+  });
+
+  it('asks for a level on link and threshold, not on unlink', async () => {
+    const { threshold: _, ...noLevel } = await signedLink();
+    const badLevel = { status: 400, error: 'threshold must be one of 1.25, 1.15, 1.05' };
+    expect(await send(noLevel, '/v1/alerts/telegram/link')).toEqual(badLevel);
+    expect(await send(noLevel, '/v1/alerts/telegram/threshold')).toEqual(badLevel);
+    // Past the level check: this body was signed for "link", so the unlink signature doesn't match.
+    expect(await send(noLevel, '/v1/alerts/telegram/unlink')).toEqual({ status: 401, error: 'Signature not accepted. Sign with the connected wallet.' });
+    expect(await send({ ...noLevel, address: '0x123' }, '/v1/alerts/telegram/unlink')).toEqual({ status: 400, error: 'address must be a valid 0x address' });
+    expect(kv.ops).toEqual([]);
+  });
+});
+
 describe('POST /v1/alerts/telegram/link: abuse', () => {
   it('refuses an oversized body from its Content-Length, before reading it', async () => {
     let pulled = 0;
