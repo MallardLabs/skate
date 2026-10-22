@@ -1,8 +1,10 @@
 // The minute's keeper chain. Every step shares the keeper's key, so they run one after another, each in its own catch:
 // nothing one does can stop or fail the next. A KV lease keeps two minutes' chains from running at once (their sends
 // would race for nonces), and a deadline keeps a chain from running into the next minute: no step starts after it, and
-// each step's own budgets and receipt waits end by it. On an alerts minute the fills and rates end early enough to leave
-// the alerts their budget, and alerts a minute missed (skipped for the lease, or out of time) run the minute after.
+// each step's own budgets and receipt waits end by it. A read already in flight isn't cut, so an RPC that hangs instead
+// of failing can carry a chain past its minute (A:H624); the lease then skips the next minute rather than overlap it.
+// On an alerts minute the fills and rates end early enough to leave the alerts their budget, and alerts a minute missed
+// (skipped for the lease, or out of time) run the minute after.
 import { ALERTS_EVERY_MIN, ALERTS_RUN_BUDGET_MS, alertsDue } from '../alerts/config';
 import { runAlerts } from '../alerts/run';
 import { runChunks } from '../chunks/run';
