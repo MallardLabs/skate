@@ -41,6 +41,7 @@ import {
   useQuoter,
   useRefreshSkate,
   useSkateClient,
+  useKeeperGate,
   useSnapshots,
   useTrimState,
   useWalletState,
@@ -203,6 +204,8 @@ export function useTrade(market: SkateMarket) {
   // The account's owner switched trims off on this market: an open keeps them off.
   const trimState = useTrimState(holder?.kind === "account" && holder.deployed ? holder.address : undefined, market, !!snap?.trims);
   const trimsOff = !!trimState.data?.off;
+  // What the keeper holds: chunk fills out of a session market's hours, and anything while the chain lags.
+  const gate = useKeeperGate(snap);
   const wallet = useWalletState(market, holder);
   const quoter = useQuoter();
   const refresh = useRefreshSkate();
@@ -425,6 +428,8 @@ export function useTrade(market: SkateMarket) {
     tradeFeeBps,
     /** Trims are switched off on this market: the summary doesn't show where they'd start. */
     trimsOff,
+    /** Why chunk fills would wait now, and a word for opens while the chain lags (null when nothing holds them). */
+    gate,
     snap,
     snapsError: snaps.isError && !snap,
     wallet: wallet.data,

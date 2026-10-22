@@ -27,8 +27,8 @@ import { useQuery, useQueryClient, type Query } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 import type { Address, PublicClient } from "viem";
 import { useAccount, usePublicClient } from "wagmi";
-import { ENABLE_LAB } from "./env";
-import { lastUsEquityClose } from "./hours";
+import { ENABLE_LAB, FUNDING_API_URL, FUNDING_FIXTURE } from "./env";
+import { chainLag, fillPause, lastUsEquityClose, readSequencer } from "./hours";
 import { withLab } from "./lab";
 import { chains, defaultChainId } from "./wagmi";
 
@@ -513,6 +513,55 @@ export function useTrimState(account: Address | undefined, market: SkateMarket, 
       return { trimmer: trimmer.toLowerCase() === ZERO_ADDRESS ? null : trimmer, off };
     },
   });
+}
+
+/** The keeper's sequencer state, from its status endpoint (null when it doesn't report one, or can't be reached). */
+function useSequencer() {
+  return useQuery({
+    queryKey: ["keeper-sequencer", FUNDING_API_URL],
+    enabled: !FUNDING_FIXTURE,
+    staleTime: 60_000,
+    refetchInterval: 120_000,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const res = await fetch(`${FUNDING_API_URL}/v1/keeper/status`, { signal: AbortSignal.any([signal, AbortSignal.timeout(6_000)]) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return readSequencer(await res.json());
+    },
+  });
+}
+
+/** Whether the current factory holds session markets' keeper fills now (v9's sessionClosed); null before v9. */
+function useSessionClosed() {
+  const { chainId, deployment } = useNetwork();
+  const client = useSkateClient(chainId);
+  const v9 = (deployment?.accounts?.version ?? 0) >= 9;
+  return useQuery({
+    queryKey: [...skateKeys.all(chainId), "sessionClosed"],
+    enabled: v9 && !!client,
+    staleTime: 60_000,
+    refetchInterval: 5 * 60_000,
+    queryFn: () => client!.readContract({ address: deployment!.accounts!.factory, abi: accountFactoryAbi, functionName: "sessionClosed" }),
+  });
+}
+
+/** What holds keeper fills: the sequencer as the keeper sees it, and v9's exchange session (null when unknown). */
+export function useKeeperState() {
+  const sequencer = useSequencer();
+  const session = useSessionClosed();
+  return { sequencer: sequencer.data ?? null, sessionClosed: session.data ?? null };
+}
+
+/**
+ * Why chunk fills on `snap`'s market wait right now (fillPause), and a word for opens while the chain lags (chainLag).
+ * Both null when nothing holds them.
+ */
+export function useKeeperGate(snap: Pick<MarketSnapshot, "guard"> | undefined) {
+  const { sequencer, sessionClosed } = useKeeperState();
+  return {
+    fills: fillPause({ session: !!snap?.guard?.session, sessionClosed, sequencer }),
+    opens: chainLag(sequencer),
+  };
 }
 
 /** Every non-empty position, one per holder: Portfolio's rows. */

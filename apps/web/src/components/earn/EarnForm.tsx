@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, ChevronDown, CircleAlert, Layers, Loader2, TriangleAlert } from "lucide-react";
+import { ArrowRight, ChevronDown, CircleAlert, Layers, Loader2, Timer, TriangleAlert } from "lucide-react";
 import type { ReactNode, Ref, SVGProps } from "react";
 import { cn } from "../../lib/cn";
 import { netApy } from "../../lib/earn";
@@ -65,6 +65,7 @@ export function EarnForm({
       {t.snapsError && <Notice tone="danger" icon={CircleAlert} lead="Couldn't reach the network. Retrying." />}
       {t.snap && <FrozenPriceNotice snap={t.snap} mode="open" />}
       {t.snap && <FeeRiseNotice snap={t.snap} />}
+      {t.gate.opens && <Notice icon={Timer} lead={t.gate.opens} />}
       {t.elsewhere && <ElsewhereNotice view={t.elsewhere} />}
       {existingLev !== undefined && (
         <Notice

@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, ArrowRightLeft, ChevronDown, ChevronRight, ChevronsUpDown, CircleAlert, Layers, Loader2, Settings as Gear, TriangleAlert, Zap } from "lucide-react";
+import { ArrowRight, ArrowRightLeft, ChevronDown, ChevronRight, ChevronsUpDown, CircleAlert, Layers, Loader2, Settings as Gear, Timer, TriangleAlert, Zap } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useRef, useState, type ReactNode, type Ref, type SVGProps } from "react";
 import { cn } from "../../lib/cn";
@@ -75,6 +75,7 @@ export function TradeForm({
       {t.snapsError && <Notice tone="danger" icon={CircleAlert} lead="Couldn't reach the network. Retrying." />}
       {t.snap && <FrozenPriceNotice snap={t.snap} mode="open" />}
       {t.snap && <FeeRiseNotice snap={t.snap} />}
+      {t.gate.opens && <Notice icon={Timer} lead={t.gate.opens} />}
       {t.elsewhere && <ElsewhereNotice view={t.elsewhere} />}
       {existingLev !== undefined && (
         <Notice
@@ -135,6 +136,12 @@ export function TradeForm({
       )}
 
       {t.chunk && t.plan && !t.problem && <RouteRow t={t} />}
+      {t.chunk && t.route === "chunks" && t.gate.fills && !t.problem && (
+        <p className="flex items-center gap-2 px-1 py-1.5 text-[13px] font-medium text-ink-3">
+          <Timer width={15} height={15} aria-hidden className="shrink-0 text-ink-3" />
+          {t.gate.fills}
+        </p>
+      )}
       {t.orderLive && t.amountRaw > 0n && (
         <p className="flex items-center gap-2 px-1 py-1.5 text-[13px] font-medium text-ink-3">
           <Layers width={15} height={15} aria-hidden className="shrink-0 text-ink-3" />

@@ -115,7 +115,7 @@ function OrderCard({ o, now, onCollapse, onDismiss }: { o: IslandOrder; now: num
     o.status === "filling"
       ? `${clock(Math.max(0, (o.doneAt ?? now) - now))} left`
       : o.status === "paused"
-        ? "Paused until the price moves"
+        ? (o.why ?? "Paused until the price moves")
         : o.status === "done"
           ? "Done"
           : `Stopped at ${o.filled} of ${o.total}`;
