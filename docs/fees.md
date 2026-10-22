@@ -2,22 +2,26 @@
 
 ## Current model (decided 2026-10-19): a fee on each trade
 
-skate9 charges **10 bps (0.1%) on longs and 1 bp on Earn** each time a position changes size. It replaces the 10% cut of interest from account v7 on.
+skate9 charges **10 bps (0.1%) on longs and 1 bp on Earn** each time a position changes size. It replaces the 10% cut of interest from account v7 on. Positions left in accounts v1 to v6 still pay that cut until those factories are retired: on testnet, v1 to v5 still list their markets at 10% (1% on Earn) as of 2026-10-21, and the retirement calls are being prepared.
 
 | Action | What the fee is on | How it's paid |
 |---|---|---|
 | Open, add, each chunk of a chunk order | The USDG put in (deposit plus borrow) | Taken before the swap and borrowed with the rest: the "last loop". The swap still buys the whole size the user picked, and the fee joins the debt, so leverage ends a touch above the target (about leverage × fee: 3× lands near 3.009×). |
-| Reduce or close by selling | What the sale brings back, or the oracle value of the collateral sold if that's more (so a swap route can't shrink it) | From the proceeds, which must cover the repayment and the fee. It is waived only if skate9's address can't receive it. Repaying from the wallet never needs a sale, so an exit never blocks on the fee. |
+| Reduce or close by selling | What the sale brings back, or the oracle value of the collateral sold if that's more (so a swap route can't shrink it) | From the proceeds, which must cover the repayment and the fee. It is waived only if skate9's address can't receive it. Repaying from the wallet never needs a sale, so an exit never blocks on the fee. When the oracle can't price the sale, the fee is taken in the asset instead, on all the collateral sold, before the route runs (account v9; v8 charged only what the route returned). |
 | Withdraw the asset (closing to the asset, repaying from the wallet and withdrawing) | The asset withdrawn | In the asset. |
 | Move a position in from the wallet | The position's collateral | In the asset, as if it had been opened here. A move the fee would tip past liquidation reverts. |
 | Move a position in from an older skate9 account, add collateral, repay from the wallet | Nothing | Free (a position from an older skate9 account already paid to open) |
 
 One thing the fee doesn't cover, by design: collateral bought elsewhere and deposited pays none on the deposit (it pays on the way out). A position opened elsewhere on Morpho pays when it moves in (decided 2026-10-19), so opening elsewhere doesn't skip the fee.
 
+Trims and liquidations pay no fee either, including a trim the owner runs on their own position. The trim contract takes collateral straight from Morpho, so the account never sees it. For the owner it's a wash at the oracle price (they pay the trim bonus to themselves); skate9 forgoes the fee on the trimmed slice. Charging it in the account would let trims be blocked, so they stay free.
+
+Every fee is rounded up to the token's smallest unit (account v9; v8 and older round down), so splitting a trade into dust can't skip it.
+
 If skate9's fee address can't receive a token (for example if it were frozen), the fee is waived and goes back to the user, on every action: opens, chunk fills, moves and exits (account v8; v7 opens failed instead). Change the recipient with `setFeeRecipient` if that ever happens, since nothing is collected meanwhile.
 
-**When the fee changes** (account v8): a lower fee applies from the next trade. A higher one only applies `FEE_DELAY` after it's set (7 days on mainnet, an hour on testnet), so every user sees it coming; until then the old fee stays in force. On top of that:
-- an open, and a move in from the wallet, name the highest fee they accept (`maxFeeBps`, the fee the app sized the trade with) and revert above it;
+**When the fee changes** (account v8): a lower fee applies from the next trade. A higher one only applies `FEE_DELAY` after it's set (7 days on mainnet, an hour on testnet), so every user sees it coming; until then the old fee stays in force. From account v9 a market's first fee waits `FEE_DELAY` too: v8 applied it at once, so collateral someone had put on a market before it was configured could pay it with no notice. To open a market at its fee, set it unlisted with the fee and list it once `FEE_DELAY` has passed. On top of that:
+- an open, and a move in from the wallet, name the highest fee they accept (`maxFeeBps`, the fee the app sized the trade with) and revert above it; from v9 an open also names the highest LTV it may leave the position at (`maxLtv`);
 - a chunk order's fills never pay more than its first chunk did (the order keeps that fee), and do pay less if it drops.
 
 Exits carry no cap: one would either block the exit or let anyone pass 0 and skip the fee. The delay protects them.
@@ -26,7 +30,7 @@ Nothing is ever left owed. Near the leverage cap the opening fee is still taken 
 
 **"% cheaper"** (decided 2026-10-19) is a year's cost on each side: interest plus the pool's and skate9's fees on opening and closing, against funding plus the perp's taker fees, spread over a year's hold. The cost panel also shows a 30-day hold, where the fees paid once weigh more ("Held 30 days: …").
 
-Code: `SkateAccount._buy`, `_payFee` and `_withdraw` (contracts/src/SkateAccount.sol), the fee in force per market in `SkateAccountFactory.feeBps` (at most `MAX_FEE_BPS`, 1%; `setMarket` schedules increases), and the planners in `packages/sdk/src/plan.ts` (`tradeFeeBps`, which also sets `maxFeeBps`).
+Code: `SkateAccount._buy`, `_payFee` and `_withdraw` (contracts/src/SkateAccount.sol), the fee in force per market in `SkateAccountFactory.feeBps` (at most `MAX_FEE_BPS`, 1%; `setMarket` schedules increases; v9 adds the `feeTerms` and `saleTerms` views), and the planners in `packages/sdk/src/plan.ts` (`tradeFeeBps`, which also sets `maxFeeBps`).
  The model and simulations are in `packages/sdk/src/feeRoutes.ts` and `pnpm --filter @skate/sdk fee-sim`.
 
 ### How the interest cut worked, to bring it back
