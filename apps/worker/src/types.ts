@@ -162,6 +162,44 @@ export interface KeeperStatusResponse {
   feeds: KeeperFeedStatus[];
   /** The rate keeper: each market's borrow rate against its target, and what the keeper does about it. */
   rates: RateKeeperStatus;
+  /** The trims step's last run; null before the first one (or without the KEEPER binding, after a restart). */
+  trims?: TrimsRunSummary | null;
+}
+
+/** One trim (or trim permission sync) in a run. */
+export interface TrimsRunAction {
+  /** The account, shortened (0x1234abcd). */
+  account: string;
+  symbol: string;
+  /** 'short': it waits for USDG past what the rate keeper keeps. 'synced': the account was asked to follow the listing. */
+  action: 'trimmed' | 'short' | 'failed' | 'synced';
+  /** USDG repaid. */
+  repaid?: number;
+  reason?: string;
+}
+
+/** The trims step's last run: what it did, what it could see, and what it couldn't. */
+export interface TrimsRunSummary {
+  /** Unix ms. */
+  startedAt: number;
+  durationMs: number;
+  counts: { trimmed: number; short: number; failed: number; synced: number };
+  actions: TrimsRunAction[];
+  /** The keeper's USDG (whole units), and the part kept for the rate keeper's repays; null when unreadable. */
+  keeperUsdg: number | null;
+  reserveUsdg: number;
+  /** The keeper's ETH; null when unreadable. */
+  keeperEth: number | null;
+  /** Borrowers the keeper knows of, each checked every run. */
+  borrowers: number;
+  /** Pages of every account read this run (the background rotation), of all of them. */
+  pages: { read: number; total: number };
+  /** Accounts each factory lists (null when it couldn't be read): the current one, the previous one, older ones. */
+  factories: { version: number; accounts: number | null }[];
+  /** Markets not trimmed this run, and why: snapshot failed, trims unknown, trim contract not pinned, price paused. */
+  skipped: { symbol: string; reason: string }[];
+  /** Set when the whole run was skipped or aborted. */
+  error?: string;
 }
 
 /**

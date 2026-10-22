@@ -1,6 +1,8 @@
 import { cached, type WaitUntil } from '../cache';
 import type { Env } from '../env';
-import type { KeeperFeedStatus, KeeperStatusResponse } from '../types';
+import { keeperStore } from '../state';
+import { SUMMARY_KEY } from '../trims/run';
+import type { KeeperFeedStatus, KeeperStatusResponse, TrimsRunSummary } from '../types';
 import { readFeeds, toReading } from './chain';
 import { feedMarketOpen, STALE_AFTER_S } from './config';
 import { isStale } from './decide';
@@ -11,12 +13,15 @@ import { getLastRun } from './run';
 const STATUS_TTL_S = 15;
 
 export async function keeperStatus(env: Env, ctx?: WaitUntil): Promise<KeeperStatusResponse> {
-  const [feeds, lastRun, rates] = await Promise.all([
+  const [feeds, lastRun, rates, trims] = await Promise.all([
     cached('keeper:status:v1', STATUS_TTL_S, () => readStatus(env), { ctx }),
     getLastRun(),
     rateStatus(env, ctx),
+    keeperStore(env)
+      .get<TrimsRunSummary>(SUMMARY_KEY)
+      .catch(() => null),
   ]);
-  return { updatedAt: Date.now(), lastRun, feeds, rates };
+  return { updatedAt: Date.now(), lastRun, feeds, rates, trims };
 }
 
 async function readStatus(env: Env): Promise<KeeperFeedStatus[]> {

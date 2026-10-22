@@ -44,6 +44,13 @@ export interface Env {
   /** Secret. Testnet keeper key: updater on every mock feed, and the rate keeper's borrower (SetupRateKeeper). */
   KEEPER_PK?: string;
   /**
+   * USDG (whole units) the trims step leaves in the keeper for the rate keeper's repays. Unset = what one run of the
+   * rate keeper could repay: per market in RATE_TARGETS, the keeper's debt there or a tenth of its supply, if less.
+   */
+  TRIMS_USDG_RESERVE?: string;
+  /** The operator's Telegram chat id for keeper alerts (short or failed trims, low balances), sent by the alert bot. */
+  KEEPER_ALERT_CHAT?: string;
+  /**
    * Keeper state that must outlive a run: chunk and trim scan cursors, chunk backoffs, the sequencer pause.
    * Unset = the best-effort cache (isolate memory + Cache API), which can forget between runs.
    */

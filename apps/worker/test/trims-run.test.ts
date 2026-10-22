@@ -182,7 +182,8 @@ describe('borrowers first, every account slowly (B:M-5, A:NV-07, 10-18:DOS-2)', 
     await run(s);
     expect(sends(s).filter((t) => t.fn === 'preLiquidate').map((t) => lc(t.args[0] as string))).toEqual([lc(last)]);
     const positionReads = s.calls.filter((c) => c.fn === 'position').length;
-    expect(positionReads).toBeLessThanOrEqual(s.d.markets.length * (4 * 250 + 1));
+    // Four pages of every account, the one known borrower, and the keeper's own positions.
+    expect(positionReads).toBeLessThanOrEqual(s.d.markets.length * (4 * 250 + 2));
   });
 
   it("indexes only the accounts a known factory made, and keeps the index in KEEPER KV", async () => {
@@ -202,5 +203,155 @@ describe('borrowers first, every account slowly (B:M-5, A:NV-07, 10-18:DOS-2)', 
     const kv = fakeKv();
     await run(s, { KEEPER: kv });
     expect(JSON.parse(kv.store.get('trims:startPage:v1')?.value ?? 'null')).toBe(2);
+  });
+});
+
+describe('USDG for the rate keeper, and the riskiest trims first (A:F-14, B:L-3)', () => {
+  it('keeps TRIMS_USDG_RESERVE out of reach, and says the trim is short', async () => {
+    const s = inBand();
+    s.usdg.set(lc(KEEPER), 2_000n * 10n ** 6n);
+    const summary = await run(s, { TRIMS_USDG_RESERVE: '1000' });
+    expect(sends(s).filter((t) => t.fn === 'preLiquidate')).toEqual([]);
+    expect(summary).toMatchObject({ counts: { short: 1, trimmed: 0 }, keeperUsdg: 2_000, reserveUsdg: 1_000 });
+  });
+
+  it("keeps back what one run of the rate keeper's repays could need", async () => {
+    const s = inBand();
+    // The keeper owes 500,000 USDG on cbBTC, whose 10% of supply is 1,000,000: one run may repay 500,000.
+    const cb = marketOf(s, 'cbBTC');
+    s.positions.set(`${lc(cb.id)}:${lc(KEEPER)}`, [0n, 500_000n * 10n ** 6n * 10n ** 6n, 10n ** 10n]);
+    s.usdg.set(lc(KEEPER), 501_000n * 10n ** 6n);
+    const summary = await run(s, { RATE_TARGETS: '{"cbBTC":0.05}' });
+    expect(summary).toMatchObject({ reserveUsdg: 500_000, counts: { short: 1 } });
+    expect(sends(s).filter((t) => t.fn === 'preLiquidate')).toEqual([]);
+  });
+
+  it('trims the position closest to liquidation first when USDG runs short', async () => {
+    const s = fakeState(testDeployment());
+    const far = '0xfa00000000000000000000000000000000000001' as Address;
+    const near = '0xee00000000000000000000000000000000000002' as Address;
+    for (const [a, ltv] of [[far, 7_500n], [near, 7_680n]] as const) {
+      addAccount(s, a);
+      setPosition(s, 'NVDA', a, 100n * 10n ** 18n, ltv);
+      allowTrims(s, 'NVDA', a);
+    }
+    s.usdg.set(lc(KEEPER), 3_000n * 10n ** 6n);
+    const summary = await run(s);
+    expect(sends(s).filter((t) => t.fn === 'preLiquidate').map((t) => lc(t.args[0] as string))).toEqual([lc(near)]);
+    expect(summary.actions.find((a) => a.action === 'short')?.account.toLowerCase()).toBe(far.slice(0, 10));
+  });
+});
+
+describe("each run's summary, in KEEPER KV and to the operator (B:L-2)", () => {
+  /** The fake chain, plus Telegram's sendMessage, whose texts it collects. */
+  function withTelegram(s: FakeState) {
+    const texts: string[] = [];
+    const chain = fakeFetch(s, { [PRIMARY]: {} });
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (!url.startsWith('https://api.telegram.org/')) return chain(input, init);
+      texts.push(JSON.parse(String(init?.body)).text);
+      return new Response(JSON.stringify({ ok: true }), { headers: { 'content-type': 'application/json' } });
+    });
+    return texts;
+  }
+  const OPS = { KEEPER_ALERT_CHAT: '-1001234', TELEGRAM_BOT_TOKEN: '123:abc', TESTNET_RPC_URL: PRIMARY };
+
+  it('keeps counts, balances, borrowers, pages, factories and markets left out', async () => {
+    const s = inBand();
+    s.revertPrice.add('syrupUSDG');
+    const kv = fakeKv();
+    await run(s, { KEEPER: kv });
+    const saved = JSON.parse(kv.store.get('trims:summary:v1')!.value);
+    expect(saved).toMatchObject({
+      counts: { trimmed: 1, short: 0, failed: 0, synced: 0 },
+      keeperUsdg: 1_000_000,
+      keeperEth: 0.01,
+      borrowers: 1,
+      pages: { read: 1, total: 1 },
+      skipped: [{ symbol: 'syrupUSDG', reason: 'snapshot failed' }],
+    });
+    expect(saved.factories).toEqual([
+      { version: 8, accounts: 1 },
+      { version: 7.1, accounts: 0 },
+      { version: 7, accounts: 0 },
+      { version: 6, accounts: 0 },
+      { version: 5, accounts: 0 },
+    ]);
+  });
+
+  it('tells the operator about a short trim, a previous factory with no accounts and a failed snapshot, once an hour', async () => {
+    const s = inBand();
+    s.usdg.set(lc(KEEPER), 100n * 10n ** 6n);
+    s.revertPrice.add('MSTR');
+    const texts = withTelegram(s);
+    const kv = fakeKv();
+    await runTrims({ KEEPER_PK, ...OPS, KEEPER: asKv(kv) } as never, { deployment: s.d });
+    expect(texts).toEqual([
+      expect.stringContaining('1 trim short of USDG'),
+      expect.stringContaining('previous factory (v7.1) lists no accounts'),
+      expect.stringContaining("couldn't read MSTR"),
+    ]);
+    await runTrims({ KEEPER_PK, ...OPS, KEEPER: asKv(kv) } as never, { deployment: s.d });
+    expect(texts).toHaveLength(3);
+  });
+
+  it('tells the operator when the keeper runs low on ETH', async () => {
+    const s = inBand();
+    s.eth.set(lc(KEEPER), 10n ** 15n);
+    const texts = withTelegram(s);
+    await runTrims({ KEEPER_PK, ...OPS, KEEPER: asKv(fakeKv()) } as never, { deployment: s.d });
+    expect(texts).toContainEqual(expect.stringContaining('Keeper ETH is low: 0.001 ETH'));
+  });
+});
+
+describe('trims kept in step with the listing (B:L-4)', () => {
+  it("syncs an account inside the band that hasn't authorized the trim contract, then trims it", async () => {
+    const s = fakeState(testDeployment());
+    addAccount(s, A);
+    setPosition(s, 'NVDA', A, 100n * 10n ** 18n, 7_550n);
+    const kv = fakeKv();
+    const first = await run(s, { KEEPER: kv });
+    expect(sends(s).map((t) => `${t.fn} ${t.to}`)).toEqual([`syncTrims ${lc(A)}`]);
+    expect(first.counts.synced).toBe(1);
+    s.sent.length = 0;
+    await run(s, { KEEPER: kv });
+    expect(sends(s).map((t) => t.fn)).toEqual(['approve', 'preLiquidate']);
+  });
+
+  it("doesn't sync an account that switched trims off", async () => {
+    const s = fakeState(testDeployment());
+    addAccount(s, A);
+    setPosition(s, 'NVDA', A, 100n * 10n ** 18n, 7_550n);
+    s.trimsOff.add(`${lc(A)}:${lc(marketOf(s, 'NVDA').id)}`);
+    await run(s);
+    expect(sends(s)).toEqual([]);
+  });
+
+  it('syncs a borrower still authorizing a trim contract its factory no longer lists', async () => {
+    const s = inBand();
+    setPosition(s, 'NVDA', A, 100n * 10n ** 18n, 5_000n);
+    s.factories.get(lc(s.d.accounts!.factory))!.trimmerFor = { NVDA: '0x0000000000000000000000000000000000000000' };
+    await run(s);
+    expect(sends(s).map((t) => `${t.fn} ${t.to}`)).toEqual([`syncTrims ${lc(A)}`]);
+  });
+});
+
+describe("a vault short of idle USDG (A:H625, 10-19:DOS-3)", () => {
+  it('redeems what the vault can pay now, and keeps the rest for later runs', async () => {
+    const s = inBand();
+    s.vaultShares = 100n * 10n ** 6n;
+    s.maxRedeem = 60n * 10n ** 6n;
+    await run(s);
+    const redeem = sends(s).find((t) => t.fn === 'redeem')!;
+    expect(redeem.args).toEqual([60n * 10n ** 6n, KEEPER, KEEPER]);
+  });
+
+  it('sends nothing when the vault can pay nothing', async () => {
+    const s = inBand();
+    s.vaultShares = 100n * 10n ** 6n;
+    s.maxRedeem = 0n;
+    await run(s);
+    expect(sends(s).filter((t) => t.fn === 'redeem')).toEqual([]);
   });
 });
