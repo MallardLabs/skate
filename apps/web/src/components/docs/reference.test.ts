@@ -7,6 +7,16 @@ import { MAINNET_FEEDS, MAINNET_USDG_FEED, MAINNET_VAULTS, RATE_TARGETS, testnet
 
 // B:L-56: the docs' address tables mirror the deployment file and the worker. Nothing here may drift from them.
 
+/** The worker's `export const <name> ... = { key: '0x…', … }` entries, by key. */
+function workerAddresses(name: string): Record<string, string> {
+  const body = new RegExp(`export const ${name}\\b[^=]*=\\s*\\{([\\s\\S]*?)\\n\\};`).exec(workerKeeperConfig)?.[1];
+  if (!body) throw new Error(`${name} not found in the worker's keeper config`);
+  return Object.fromEntries([...body.matchAll(/(\w+):\s*'(0x[0-9a-fA-F]{40})'/g)].map((m) => [m[1]!, m[2]!]));
+}
+
+/** The worker's feed keys, as the docs name the markets. */
+const DOCS_KEY: Record<string, string> = { CBBTC: "cbBTC", SYRUPUSDG: "syrupUSDG" };
+
 describe("docs reference data", () => {
   it("keeps no address literals in the docs components", () => {
     expect(advanced.match(/0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g) ?? []).toEqual([]);
@@ -17,9 +27,18 @@ describe("docs reference data", () => {
     expect(testnetExtras(4663)).toBeUndefined();
   });
 
-  it("shows the mainnet feeds and vaults the worker copies", () => {
-    const addresses = [...Object.values(MAINNET_FEEDS).map((f) => f.address), MAINNET_USDG_FEED, ...Object.values(MAINNET_VAULTS).map((v) => v.address)];
-    for (const a of addresses) expect(workerKeeperConfig, a).toContain(a);
+  it("shows each market the mainnet feed the worker copies onto it, and every one it copies", () => {
+    const { USDG, ...feeds } = workerAddresses("MAINNET_FEEDS");
+    const worker = Object.fromEntries(Object.entries(feeds).map(([k, a]) => [DOCS_KEY[k] ?? k, a]));
+    expect(Object.keys(worker).length).toBeGreaterThan(0);
+    expect(Object.fromEntries(Object.entries(MAINNET_FEEDS).map(([k, f]) => [k, f.address]))).toEqual(worker);
+    expect(MAINNET_USDG_FEED).toBe(USDG);
+  });
+
+  it("shows the mainnet vaults the worker copies, by market", () => {
+    const worker = workerAddresses("MAINNET_VAULTS");
+    expect(Object.keys(worker).length).toBeGreaterThan(0);
+    expect(Object.fromEntries(Object.entries(MAINNET_VAULTS).map(([k, v]) => [k, v.address]))).toEqual(worker);
   });
 
   it("falls back to the worker's own rate targets", () => {
