@@ -23,6 +23,8 @@ export interface DecideInput {
   refreshSeconds: bigint;
   /** The testnet answer when this ANCHOR_WINDOW_S window began (the keeper keeps it in KV); absent = no window bound. */
   anchor?: bigint;
+  /** The newest mainnet round's updatedAt the testnet feed took (the keeper keeps it in KV): an older one is not copied. */
+  lastMainnetAt?: bigint;
 }
 
 /**
@@ -64,10 +66,11 @@ export function clampPublishedAt(mainnetUpdatedAt: bigint, testnetBlockTimestamp
  * - Closed: never refresh. Only push a changed answer, stamped with mainnet's own publish time (clamped), so the
  *   feed goes genuinely stale ~30 min after the close.
  * - Either way: skip a mainnet round older than MAINNET_MAX_AGE_S, an answer more than MAX_JUMP_BPS from the testnet
- *   round or more than MAX_WINDOW_MOVE_BPS from the window's anchor, and a publish time older than the testnet
- *   round's (the feed never goes back in time). A real move that big needs a manual setAnswer.
+ *   round or more than MAX_WINDOW_MOVE_BPS from the window's anchor, a mainnet round older than one the feed already
+ *   took (providers that lag can agree on a round behind it), and a publish time older than the testnet round's (the
+ *   feed never goes back in time). A real move that big needs a manual setAnswer.
  */
-export function decideUpdate({ mainnet, testnet, testnetBlockTimestamp, marketOpen, refreshSeconds, anchor }: DecideInput): Decision {
+export function decideUpdate({ mainnet, testnet, testnetBlockTimestamp, marketOpen, refreshSeconds, anchor, lastMainnetAt }: DecideInput): Decision {
   if (mainnet.decimals !== testnet.decimals) {
     return { update: false, reason: `decimals mismatch (mainnet ${mainnet.decimals}, testnet ${testnet.decimals})` };
   }
@@ -77,6 +80,7 @@ export function decideUpdate({ mainnet, testnet, testnetBlockTimestamp, marketOp
   if (mainnetAge > MAINNET_MAX_AGE_S) {
     return { update: false, reason: `mainnet round is stale (${Number(mainnetAge / 60n)} min old)` };
   }
+  if (lastMainnetAt !== undefined && mainnet.updatedAt < lastMainnetAt) return { update: false, reason: 'older than the mainnet round copied' };
   // A testnet feed with no round yet takes any answer.
   if (testnet.answer > 0n && testnet.updatedAt > 0n) {
     const diff = mainnet.answer > testnet.answer ? mainnet.answer - testnet.answer : testnet.answer - mainnet.answer;

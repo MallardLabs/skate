@@ -189,3 +189,39 @@ describe('a feed the operator set by hand', () => {
     expect(s.sent.map((t) => t.args[0])).toEqual([126_250n * 10n ** 8n]);
   });
 });
+
+describe('mainnet rounds never go back (A:H635)', () => {
+  const FEED = '0x00000000000000000000000000000000000fee03';
+  const MAINNET_3 = 'https://mainnet-3.rpc.invalid';
+  const CBBTC_MAINNET = lc(MAINNET_FEEDS.CBBTC!);
+  const env = (mainnet: string, kv: ReturnType<typeof fakeKv>) => ({
+    KEEPER_PK,
+    TESTNET_RPC_URL: PRIMARY,
+    MAINNET_RPC_URL: mainnet,
+    FEED_NVDA: '',
+    FEED_MSTR: '',
+    FEED_CBBTC: FEED,
+    FEED_SYRUPUSDG: '',
+    FEED_USDG: '',
+    KEEPER: asKv(kv),
+  });
+
+  it('skips an agreed round older than the one it copied, though the market is open', async () => {
+    const s = fakeState(testDeployment());
+    const kv = fakeKv();
+    s.rounds.set(CBBTC_MAINNET, { answer: 101_000n * 10n ** 8n, updatedAt: s.now - 30n });
+    s.rounds.set(lc(FEED), { answer: 100_000n * 10n ** 8n, updatedAt: s.now - 600n });
+    vi.stubGlobal('fetch', fakeFetch(s, { [PRIMARY]: {}, [MAINNET]: {}, [MAINNET_2]: {} }));
+    await runKeeper(env(`${MAINNET},${MAINNET_2}`, kv));
+    expect(s.sent.map((t) => t.args[0])).toEqual([101_000n * 10n ** 8n]);
+    s.sent.length = 0;
+    // Then two of three providers, served by a lagging node, agree on the round before.
+    const lagging = {
+      liar: (fn: string, to: string) => (fn === 'latestRoundData' && to === CBBTC_MAINNET ? { value: [1n, 100_500n * 10n ** 8n, s.now - 300n, s.now - 300n, 1n] } : undefined),
+    };
+    vi.stubGlobal('fetch', fakeFetch(s, { [PRIMARY]: {}, [MAINNET]: {}, [MAINNET_2]: lagging, [MAINNET_3]: lagging }));
+    const summary = await runKeeper(env(`${MAINNET},${MAINNET_2},${MAINNET_3}`, kv));
+    expect(s.sent).toEqual([]);
+    expect(summary.results.find((r) => r.feed === 'CBBTC')).toMatchObject({ action: 'skipped', reason: 'older than the mainnet round copied' });
+  });
+});

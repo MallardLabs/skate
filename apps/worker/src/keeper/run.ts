@@ -7,15 +7,18 @@ import type { FeedKey, KeeperAction, KeeperAlign, KeeperRunSummary } from '../ty
 import { keeperStore } from '../state';
 import { readFeeds, shortError, signingClient, signingTransport } from './chain';
 import { FEED_ABI, FEED_KEYS, feedMarketOpen, MARKET_MAKER_ABI, marketMaker, refreshSeconds, syrupApy, testnetFeeds } from './config';
-import { accruedRound, ANCHOR_WINDOW_S, decideUpdate, jumpBps, MAX_WINDOW_MOVE_BPS } from './decide';
+import { accruedRound, ANCHOR_WINDOW_S, decideUpdate, jumpBps, MAX_WINDOW_MOVE_BPS, type RoundData } from './decide';
 import { alertOperator, type OpsAlert } from './ops';
 import { keeperSender, receiptWait, type Sender } from './send';
 
 const LAST_RUN_KEY = 'keeper:lastRun:v1';
 const RECEIPT_TIMEOUT_MS = 20_000;
-/** Each feed's testnet answer when its current ANCHOR_WINDOW_S window began, and when that was (unix ms). */
+/**
+ * Each feed's testnet answer when its current ANCHOR_WINDOW_S window began, and when that was (unix ms); and the newest
+ * mainnet round the feed took (`mainnetAt`, its updatedAt in unix seconds), which no older round may replace.
+ */
 const ANCHORS_KEY = 'keeper:anchors:v1';
-type Anchors = Partial<Record<FeedKey, { answer: string; at: number }>>;
+type Anchors = Partial<Record<FeedKey, { answer: string; at: number; mainnetAt?: number }>>;
 
 /** Isolate-local copy; the Cache API copy lets other isolates (e.g. the one serving /v1/keeper/status) see it. */
 let lastRun: KeeperRunSummary | null = null;
@@ -141,9 +144,17 @@ export async function runKeeper(env: Env, opts: { deadline?: number } = {}): Pro
     let anchor = anchors[f.key];
     const setByHand = !!anchor && f.testnet.answer > 0n && jumpBps(BigInt(anchor.answer), f.testnet.answer) > MAX_WINDOW_MOVE_BPS;
     if (f.testnet.answer > 0n && (!anchor || nowMs - anchor.at >= ANCHOR_WINDOW_S * 1000 || setByHand)) {
-      anchors[f.key] = anchor = { answer: f.testnet.answer.toString(), at: nowMs };
+      anchors[f.key] = anchor = { ...anchor, answer: f.testnet.answer.toString(), at: nowMs };
       anchorsChanged = true;
     }
+    // A mainnet round the feed took (copied, or already holding its answer): no older round replaces it. An accrued
+    // round is the keeper's own, not mainnet's.
+    const took = (round: RoundData, answer: string) => {
+      const a = anchors[f.key];
+      if (accrued || (a?.mainnetAt !== undefined && a.mainnetAt >= Number(round.updatedAt))) return;
+      anchors[f.key] = { ...(a ?? { answer, at: nowMs }), mainnetAt: Number(round.updatedAt) };
+      anchorsChanged = true;
+    };
     const decision = decideUpdate({
       mainnet: source,
       testnet: f.testnet,
@@ -151,8 +162,10 @@ export async function runKeeper(env: Env, opts: { deadline?: number } = {}): Pro
       marketOpen: feedMarketOpen(f.key, nowMs),
       refreshSeconds: refresh,
       ...(anchor && { anchor: BigInt(anchor.answer) }),
+      ...(!accrued && anchor?.mainnetAt !== undefined && { lastMainnetAt: BigInt(anchor.mainnetAt) }),
     });
     if (!decision.update) {
+      if (source.answer === f.testnet.answer && source.decimals === f.testnet.decimals) took(source, f.testnet.answer.toString());
       results.push({ feed: f.key, action: 'skipped', reason: decision.reason });
       if (decision.moveBps !== undefined) {
         const pct = Math.round(Number(decision.moveBps) / 100);
@@ -164,6 +177,7 @@ export async function runKeeper(env: Env, opts: { deadline?: number } = {}): Pro
     try {
       const data = encodeFunctionData({ abi: FEED_ABI, functionName: 'setAnswer', args: [decision.answer, decision.publishedAt] });
       const hash = await send(f.testnetAddress, data, 'feed');
+      took(source, decision.answer.toString());
       sent.push({ index: results.length, hash });
       results.push({
         feed: f.key,

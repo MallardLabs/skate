@@ -192,6 +192,17 @@ describe('decideUpdate over time (A:F-11, B:L-58, A:H635)', () => {
     // A testnet round stamped ahead of the block read (a lagging RPC): nothing goes back in time.
     expect(decide(round(PRICE + 1n, BLOCK - 10n), round(PRICE, BLOCK + 5n))).toMatchObject({ update: false, reason: 'older than the testnet round' });
   });
+
+  it('never copies a mainnet round older than the newest one the feed took, though the market is open', () => {
+    // R2 (BLOCK - 60) was copied, stamped with the block's time; then two lagging providers agree on R1 again.
+    const testnet = round(PRICE + 500n, BLOCK - 30n);
+    const r1 = round(PRICE, BLOCK - 600n);
+    const input = { testnet, testnetBlockTimestamp: BLOCK, marketOpen: true, refreshSeconds: 300n, lastMainnetAt: BLOCK - 60n };
+    expect(decideUpdate({ ...input, mainnet: r1 })).toEqual({ update: false, reason: 'older than the mainnet round copied' });
+    // R2 itself, or a newer round, goes on as before.
+    expect(decideUpdate({ ...input, mainnet: round(PRICE + 500n, BLOCK - 60n) })).toEqual({ update: false, reason: 'fresh' });
+    expect(decideUpdate({ ...input, mainnet: round(PRICE + 900n, BLOCK - 5n) })).toMatchObject({ update: true, answer: PRICE + 900n });
+  });
 });
 
 describe('syrupUSDG feed', () => {
