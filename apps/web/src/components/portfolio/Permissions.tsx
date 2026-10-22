@@ -35,7 +35,8 @@ export function PermissionsStrip({ className }: { className?: string }) {
   const { deployment } = useNetwork();
   const permissions = usePermissions();
   const holdings = useHoldings();
-  if (!deployment || !permissions.data || !holdings.data || holdings.isPlaceholderData) return null;
+  // A refresh serves the same wallet's last positions meanwhile (never another wallet's): the offers stay up.
+  if (!deployment || !permissions.data || !holdings.data) return null;
   const offers = permissionOffers(permissions.data, holdings.data, deployment);
   if (!offers.length) return null;
   return (

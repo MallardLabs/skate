@@ -18,7 +18,7 @@ import {
 import { decodeFunctionData, getAddress, type Hex } from "viem";
 import { describe, expect, it } from "vitest";
 import { increaseOptions, isCurrentHolder } from "../../lib/skate";
-import { buildAdd, type AddOrder } from "./useTrade";
+import { buildAdd, maySend, type AddOrder } from "./useTrade";
 import { d, EMPTY, nvda, quoter, snapAt } from "./world.testkit";
 
 const owner = getAddress("0x48b8dEC6329b6514a56BF98aC2188602D4709cF7");
@@ -162,5 +162,23 @@ describe("new money goes only to the current account (A:F-04, B:L-18, A:H676)", 
     await expect(buildAdd(order({ market: sp, holder: wallet }), reads({ ...snapAt(1), market: sp }))).rejects.toThrow(
       "Open on the current account. Move this position first.",
     );
+  });
+});
+
+describe("a refresh never blocks a trade (A:H674)", () => {
+  const other = getAddress("0x00000000000000000000000000000000000000b0");
+  const views = (holder: Holder, isPlaceholderData: boolean) => ({ data: { current: { holder } } as never, isPlaceholderData });
+
+  it("sends while the same wallet's positions refresh behind the form", () => {
+    // Every snapshot refresh refetches the positions, serving the last answer as a placeholder meanwhile.
+    expect(maySend(d, owner, account, views(account, true))).toBe(true);
+    expect(maySend(d, owner, account, views(account, false))).toBe(true);
+  });
+
+  it("refuses a holder or positions left from another wallet, and any holder but the current one", () => {
+    expect(maySend(d, other, account, views(account, false))).toBe(false);
+    const theirs: AccountHolder = { ...account, address: predictAccount(d.accounts!, other) };
+    expect(maySend(d, owner, account, views(theirs, true))).toBe(false);
+    expect(maySend(d, owner, { kind: "wallet", address: owner }, views(account, false))).toBe(false);
   });
 });

@@ -45,6 +45,7 @@ import {
   useSnapshots,
   useTrimState,
   useWalletState,
+  type MarketViews,
 } from "../../lib/skate";
 import { useTxRunner } from "../../lib/tx";
 import { saveOrderMeta, useHasLiveOrder, type OrderMeta } from "../../lib/orders";
@@ -161,6 +162,16 @@ export async function buildAdd(o: AddOrder, reads: AddReads, authorization?: Sig
   }
   const plan = await planShownIncrease(o.shown, p);
   return { tx: openTx(d, market, h, plan, authorization), meta: null };
+}
+
+/**
+ * Whether an add may go to `holder` for `wallet`: never a holder or positions left from the last wallet (A:H674), and
+ * only the current holder. The positions behind the form may be the same wallet's last answer while a refresh loads
+ * (every snapshot refresh): that's fine, the build reads the position fresh.
+ */
+export function maySend(d: SkateDeployment, wallet: Address, holder: Holder, views: { data?: MarketViews | null }): boolean {
+  const shown = views.data?.current.holder;
+  return belongsTo(d, wallet, holder) && isCurrentHolder(d, holder) && (!shown || belongsTo(d, wallet, shown));
 }
 
 export interface PlanProblem {
@@ -356,7 +367,7 @@ export function useTrade(market: SkateMarket) {
   const submit = () => {
     if (!address || !client || !deployment || !wallet.data || !quoter || !planData || !holder || disabledReason) return false;
     // Never a holder left over from the last wallet (A:H674), and only the one new money goes to.
-    if (!belongsTo(deployment, address as Address, holder) || views.isPlaceholderData || !isCurrentHolder(deployment, holder)) return false;
+    if (!maySend(deployment, address as Address, holder, views)) return false;
     const h = holder;
     const w = wallet.data;
     const met = planData.preview.metrics;
