@@ -1,4 +1,4 @@
-import { parseAbi, type Address, type Hex, type PublicClient } from "viem";
+import { parseAbi, type AbiEvent, type Address, type Hex, type PublicClient } from "viem";
 import { accountAbi, accountFactoryAbi, morphoAbi } from "./abis";
 import { predictAccount } from "./account";
 import type { AccountsDeployment, SkateDeployment, SkateMarket } from "./deployments";
@@ -271,12 +271,33 @@ export function positionLeg(activity: readonly ActivityItem[], market: Pick<Skat
 /** eth_getLogs block-range cap on Robinhood Chain's public RPC. */
 export const LOG_RANGE = 10_000_000n;
 
+/**
+ * Blocks under the head that every read asks for again, though an earlier read covered them: a lagging RPC node or a
+ * short reorg can still change them. About five minutes of Robinhood Chain blocks.
+ */
+export const LOG_REORG_MARGIN = 2_000n;
+
 /** Morpho's PreLiquidationFactory: which contracts it deployed (skate9's trims run through those). */
 const preLiquidationFactoryAbi = parseAbi(["function isPreLiquidation(address) view returns (bool)"]);
 
+/** An event's ABI entry, by name. */
+const eventIn = (abi: readonly { type: string; name?: string }[], name: string) =>
+  abi.find((x): x is AbiEvent => x.type === "event" && x.name === name)!;
+
+/** A log as getLogs returns it, decoded. */
+type RawLog = { eventName: string; args: Record<string, unknown>; transactionHash: Hex; blockNumber: bigint; logIndex: number };
+
+/** One log query's logs from block `from` to `done` (the head it last read, less LOG_REORG_MARGIN). */
+interface LogScan {
+  from: bigint;
+  done: bigint;
+  logs: RawLog[];
+}
+
 /**
  * What doesn't change between reads on a client's chain: block timestamps, which callers are PreLiquidations, accounts
- * found deployed (an account stays), and retired account factories' fee recipients.
+ * found deployed (an account stays), retired account factories' fee recipients, and each log query's logs up to a
+ * block past reorgs.
  */
 interface ChainCache {
   times: Map<bigint, number>;
@@ -284,16 +305,50 @@ interface ChainCache {
   isPreLiquidation: Map<string, boolean>;
   deployed: Set<string>;
   feeRecipient: Map<string, string>;
+  logs: Map<string, LogScan>;
 }
 const caches = new WeakMap<object, ChainCache>();
 const cacheFor = (client: PublicClient): ChainCache => {
   let c = caches.get(client);
   if (!c) {
-    c = { times: new Map(), preLiquidationFactory: new Map(), isPreLiquidation: new Map(), deployed: new Set(), feeRecipient: new Map() };
+    c = {
+      times: new Map(),
+      preLiquidationFactory: new Map(),
+      isPreLiquidation: new Map(),
+      deployed: new Set(),
+      feeRecipient: new Map(),
+      logs: new Map(),
+    };
     caches.set(client, c);
   }
   return c;
 };
+
+/**
+ * getLogs for one event at `address` (with `args`) from `from` to `to`, LOG_RANGE at a time. A later read from the same
+ * block asks only for what's past the last one's head, less LOG_REORG_MARGIN; a head below that (a chain started over)
+ * reads it all again.
+ */
+async function scanLogs(
+  client: PublicClient,
+  q: { address: Address; event: AbiEvent; args?: Record<string, unknown> },
+  from: bigint,
+  to: bigint,
+): Promise<RawLog[]> {
+  const scans = cacheFor(client).logs;
+  const key = [q.address, q.event.name, ...Object.entries(q.args ?? {}).flat()].join(":").toLowerCase();
+  const prior = scans.get(key);
+  const kept = prior && prior.from === from && prior.done <= to ? prior : undefined;
+  const fresh: Promise<RawLog[]>[] = [];
+  for (let start = kept ? kept.done + 1n : from; start <= to; start += LOG_RANGE) {
+    const end = start + LOG_RANGE - 1n;
+    fresh.push(client.getLogs({ ...q, fromBlock: start, toBlock: end < to ? end : to } as never) as unknown as Promise<RawLog[]>);
+  }
+  const logs = [...(kept?.logs ?? []), ...(await Promise.all(fresh)).flat()];
+  const done = to - LOG_REORG_MARGIN;
+  if (done >= from && (!kept || done > kept.done)) scans.set(key, { from, done, logs: logs.filter((l) => l.blockNumber <= done) });
+  return logs;
+}
 
 /** Account versions before the current one whose accounts may still hold positions: the previous one, then older ones. */
 const earlierVersions = (d: SkateDeployment): AccountsDeployment[] =>
@@ -385,16 +440,11 @@ export async function readActivity(
   const named = Array.isArray(opts.earlierAccounts) ? opts.earlierAccounts : [];
   const earlier = found ? found.map((a) => a.address) : named;
   const fromBlock = opts.fromBlock ?? BigInt(d.deployedAtBlock);
-  const ranges: [bigint, bigint][] = [];
-  for (let start = fromBlock; start <= toBlock; start += LOG_RANGE) {
-    const end = start + LOG_RANGE - 1n;
-    ranges.push([start, end < toBlock ? end : toBlock]);
-  }
 
   const lower = (a: Address) => a.toLowerCase();
   const accounts = [...new Map([...(opts.account ? [opts.account] : []), ...earlier].map((a) => [lower(a), a])).values()];
   const isAccount = new Set(accounts.map(lower));
-  const ev = (name: string) => morphoAbi.find((x) => x.type === "event" && x.name === name)!;
+  const ev = (name: string) => eventIn(morphoAbi, name);
   // One holder per query: the public RPC allows a LOG_RANGE span only with one value per indexed arg.
   const queries = [
     ...[user, ...accounts].flatMap((h) => [
@@ -412,13 +462,9 @@ export async function readActivity(
     ...(found ?? (named.length ? earlierVersions(d) : [])).map((a) => a.factory),
   ];
   const [raw, feeRecipients] = await Promise.all([
-    Promise.all(
-      ranges.flatMap(([from, to]) =>
-        queries.map((q) =>
-          client.getLogs({ address: d.morpho, event: q.event, args: q.args, fromBlock: from, toBlock: to } as never),
-        ),
-      ),
-    ).then((r) => r.flat() as unknown as { eventName: string; args: Args; transactionHash: Hex; blockNumber: bigint; logIndex: number }[]),
+    Promise.all(queries.map((q) => scanLogs(client, { address: d.morpho, ...q }, fromBlock, toBlock))).then(
+      (r) => r.flat() as unknown as (RawLog & { args: Args })[],
+    ),
     accounts.length ? readFeeRecipients(client, factories) : new Set<string>(),
   ]);
 
@@ -466,8 +512,8 @@ export async function readActivity(
   let items = buildActivity(logs, d.markets);
   if (accounts.length) {
     const [fees, chunks] = await Promise.all([
-      Promise.all(accounts.map((a) => readFeeEvents(client, a, ranges))),
-      Promise.all(accounts.map((a) => readChunkEvents(client, a, ranges))),
+      Promise.all(accounts.map((a) => readFeeEvents(client, a, fromBlock, toBlock))),
+      Promise.all(accounts.map((a) => readChunkEvents(client, a, fromBlock, toBlock))),
     ]);
     items = applyFees(items, fees.flat());
     items = foldChunks(items, chunks.flat().sort(byPosition));
@@ -500,11 +546,12 @@ export interface FeeEvent {
   txHash: Hex;
 }
 
-async function readFeeEvents(client: PublicClient, account: Address, ranges: [bigint, bigint][]): Promise<FeeEvent[]> {
-  const ev = accountAbi.find((x) => x.type === "event" && x.name === "FeeCharged")!;
-  const raw = (
-    await Promise.all(ranges.map(([from, to]) => client.getLogs({ address: account, event: ev, fromBlock: from, toBlock: to } as never)))
-  ).flat() as unknown as { args: { id: Hex; token: Address; amount: bigint }; transactionHash: Hex }[];
+async function readFeeEvents(client: PublicClient, account: Address, from: bigint, to: bigint): Promise<FeeEvent[]> {
+  const ev = eventIn(accountAbi, "FeeCharged");
+  const raw = (await scanLogs(client, { address: account, event: ev }, from, to)) as unknown as {
+    args: { id: Hex; token: Address; amount: bigint };
+    transactionHash: Hex;
+  }[];
   return raw.map((l) => ({ id: l.args.id, token: l.args.token, amount: l.args.amount, txHash: l.transactionHash }));
 }
 
@@ -542,17 +589,11 @@ export interface ChunkEvent {
   collateral?: bigint;
 }
 
-async function readChunkEvents(client: PublicClient, account: Address, ranges: [bigint, bigint][]): Promise<ChunkEvent[]> {
-  const ev = (name: string) => accountAbi.find((x) => x.type === "event" && x.name === name)!;
+async function readChunkEvents(client: PublicClient, account: Address, from: bigint, to: bigint): Promise<ChunkEvent[]> {
+  const ev = (name: string) => eventIn(accountAbi, name);
   const raw = (
-    await Promise.all(
-      ranges.flatMap(([from, to]) =>
-        ["OrderPlaced", "ChunkFilled", "OrderEnded"].map((name) =>
-          client.getLogs({ address: account, event: ev(name), fromBlock: from, toBlock: to } as never),
-        ),
-      ),
-    )
-  ).flat() as unknown as { eventName: string; args: Record<string, bigint> & { id: Hex }; transactionHash: Hex; blockNumber: bigint; logIndex: number }[];
+    await Promise.all(["OrderPlaced", "ChunkFilled", "OrderEnded"].map((name) => scanLogs(client, { address: account, event: ev(name) }, from, to)))
+  ).flat() as unknown as (RawLog & { args: Record<string, bigint> & { id: Hex } })[];
   return raw
     .map((l): ChunkEvent => {
       const base = { id: l.args.id, account, txHash: l.transactionHash, blockNumber: l.blockNumber, logIndex: l.logIndex };

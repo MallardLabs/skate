@@ -5,6 +5,8 @@ import {
   applyFees,
   buildActivity,
   foldChunks,
+  LOG_RANGE,
+  LOG_REORG_MARGIN,
   positionLeg,
   readActivity,
   type ChunkEvent,
@@ -226,11 +228,13 @@ describe("readActivity", () => {
   }
   const anyOf = (want: unknown, got: unknown) => [want].flat().some((w) => String(w).toLowerCase() === String(got).toLowerCase());
 
-  /** A client serving `logs` to getLogs (by address, event and indexed args), counting some reads. */
+  /** A client serving `logs` to getLogs (by address, event and indexed args) up to `chain.head`, counting some reads. */
   function fakeClient(logs: Log[], deployed: Address[] = [PREV, OLDER, ACCOUNT]) {
     const stats = { getBlock: 0, getCode: 0, feeRecipient: 0, getLogs: 0, lists: 0 };
+    const chain = { head: B + 100_000n };
+    const asked: LogQuery[] = [];
     const client = {
-      getBlockNumber: async () => B + 100_000n,
+      getBlockNumber: async () => chain.head,
       getBlock: async ({ blockNumber }: { blockNumber: bigint }) => {
         stats.getBlock++;
         return { timestamp: 1_700_000_000n + blockNumber };
@@ -249,8 +253,10 @@ describe("readActivity", () => {
         if (functionName === "isPreLiquidation" && address === PL_FACTORY) return [OLD_PL, CUR_PL].includes(args[0] as Address);
         throw new Error(`unexpected read ${functionName}`);
       },
-      getLogs: async ({ address, event, args = {}, fromBlock, toBlock }: LogQuery) => {
+      getLogs: async (q: LogQuery) => {
+        const { address, event, args = {}, fromBlock, toBlock } = q;
         stats.getLogs++;
+        asked.push(q);
         if (Array.isArray(address) || Object.values(args).some(Array.isArray)) stats.lists++;
         return logs.filter(
           (l) =>
@@ -262,7 +268,7 @@ describe("readActivity", () => {
         );
       },
     } as unknown as PublicClient;
-    return { client, stats };
+    return { client, stats, chain, asked };
   }
 
   let logIndex = 0;
@@ -390,16 +396,49 @@ describe("readActivity", () => {
 
   it("asks for each block's timestamp once", async () => {
     const logs = [...open(ACCOUNT, 1, B + 1_000n)];
-    const { client, stats } = fakeClient(logs);
+    const { client, stats, chain } = fakeClient(logs);
     await readActivity(client, d, USER, { account: ACCOUNT });
     expect(stats.getBlock).toBe(1);
     for (let k = 0; k < 5; k++) {
-      logs.push(log(d.morpho, "SupplyCollateral", 10 + k, B + 2_000n + BigInt(k), { caller: STRANGER, onBehalf: ACCOUNT, assets: 1n }));
+      logs.push(log(d.morpho, "SupplyCollateral", 10 + k, chain.head + 1n + BigInt(k), { caller: STRANGER, onBehalf: ACCOUNT, assets: 1n }));
     }
+    chain.head += 10n;
     const items = await readActivity(client, d, USER, { account: ACCOUNT });
     expect(stats.getBlock).toBe(6);
     await readActivity(client, d, USER, { account: ACCOUNT });
     expect(stats.getBlock).toBe(6);
     expect(items.at(-1)!.timestamp).toBe(1_700_000_000 + Number(B + 1_000n));
+  });
+
+  // The app re-reads activity every 30 s: a later read asks only for the blocks since the last one, less a margin a
+  // lagging node or a short reorg could still change.
+  it("asks only for the blocks past the last read", async () => {
+    const logs = [...open(ACCOUNT, 1, B + 1_000n)];
+    const { client, chain, asked } = fakeClient(logs);
+    chain.head = B + LOG_RANGE + 5_000n; // two LOG_RANGE windows
+    await readActivity(client, d, USER, { account: ACCOUNT });
+    // The wallet's and the account's Morpho events, SetAuthorization, then FeeCharged and the 3 chunk events.
+    const queries = 2 * 5 + 1 + 4;
+    expect(asked).toHaveLength(2 * queries);
+    const first = chain.head;
+    chain.head += 1_000n;
+    logs.push(...trim(ACCOUNT, CUR_PL, 2, first - 10n)); // inside the margin: a node that lagged the first read
+    logs.push(log(d.morpho, "SupplyCollateral", 3, first + 500n, { caller: ACCOUNT, onBehalf: ACCOUNT, assets: E18 }));
+    asked.length = 0;
+    const items = await readActivity(client, d, USER, { account: ACCOUNT });
+    expect(asked).toHaveLength(queries);
+    expect(asked.filter((q) => q.fromBlock !== first - LOG_REORG_MARGIN + 1n || q.toBlock !== chain.head)).toEqual([]);
+    expect(items.map((i) => i.kind)).toEqual(["deposit", "trim", "open"]);
+  });
+
+  it("reads from the start again when the chain went back past the last read", async () => {
+    const logs = [...open(ACCOUNT, 1, B + 1_000n)];
+    const { client, chain, asked } = fakeClient(logs);
+    await readActivity(client, d, USER, { account: ACCOUNT });
+    chain.head = B + 500n; // a dev chain started over
+    logs.length = 0;
+    asked.length = 0;
+    expect(await readActivity(client, d, USER, { account: ACCOUNT })).toEqual([]);
+    expect(asked.filter((q) => q.fromBlock !== B)).toEqual([]);
   });
 });
