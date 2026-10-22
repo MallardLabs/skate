@@ -9,7 +9,7 @@ import { introAnimate } from "../intro/engine";
 import { useIntroEffect, useIntroStage } from "../intro/hooks";
 import { rise, T } from "../intro/timeline";
 import { LeverageReadout, LeverageRuler } from "../LeverageRuler";
-import { FrozenPriceNotice, MarketHoursChip } from "../MarketNotices";
+import { FeeRiseNotice, FrozenPriceNotice, MarketHoursChip } from "../MarketNotices";
 import { ActionButton, AssetMark, IconButton, Notice, Popover, Segmented, Skeleton, Toggle } from "../ui";
 import { DepositTile } from "./DepositTile";
 import { fmtLevShort, fmtPct0, type CostCompare } from "./lib";
@@ -74,6 +74,7 @@ export function TradeForm({
 
       {t.snapsError && <Notice tone="danger" icon={CircleAlert} lead="Couldn't reach the network. Retrying." />}
       {t.snap && <FrozenPriceNotice snap={t.snap} mode="open" />}
+      {t.snap && <FeeRiseNotice snap={t.snap} />}
       {t.elsewhere && <ElsewhereNotice view={t.elsewhere} />}
       {existingLev !== undefined && (
         <Notice

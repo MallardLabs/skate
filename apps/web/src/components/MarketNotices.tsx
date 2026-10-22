@@ -1,8 +1,29 @@
 import type { MarketSnapshot } from "@skate/sdk";
-import { Moon } from "lucide-react";
+import { CalendarClock, Moon } from "lucide-react";
 import { useMarketOpensIn } from "../lib/hours";
-import { marketMeta } from "../lib/skate";
+import { marketMeta, useFeeSchedule, type FeeSchedule } from "../lib/skate";
 import { Notice } from "./ui";
+
+/** A scheduled increase of skate9's fee on a market, not yet in force at the snapshot's block. */
+export function feeRise(s: FeeSchedule | undefined, snap: Pick<MarketSnapshot, "tradeFeeBps" | "timestamp">): { bps: number; from: number } | null {
+  if (!s || s.nextFeeFrom <= Number(snap.timestamp) || s.nextFeeBps <= snap.tradeFeeBps) return null;
+  return { bps: s.nextFeeBps, from: s.nextFeeFrom };
+}
+
+/** "Fee rises to 0.2% on Oct 30", in the viewer's time zone unless one is given. */
+export const feeRiseText = (r: { bps: number; from: number }, timeZone?: string) =>
+  `Fee rises to ${Number((r.bps / 100).toFixed(2))}% on ${new Date(r.from * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone })}`;
+
+/**
+ * skate9's fee on this market goes up on a date the factory already holds (an increase always waits FEE_DELAY, so
+ * every user sees it coming). Shown where new money goes in; adds signed before it lands keep today's fee as their cap.
+ */
+export function FeeRiseNotice({ snap, className }: { snap: MarketSnapshot; className?: string }) {
+  const schedule = useFeeSchedule();
+  const rise = feeRise(schedule.data?.[snap.market.symbol], snap);
+  if (!rise) return null;
+  return <Notice icon={CalendarClock} lead={feeRiseText(rise)} className={className} />;
+}
 
 /**
  * What the frozen-price notice says, or null when there's nothing to say. Adding waits for the price; closing with

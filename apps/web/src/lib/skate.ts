@@ -176,6 +176,36 @@ export function useSnapshots() {
   });
 }
 
+/** A market's next fee on the current account factory: `nextFeeBps` from `nextFeeFrom` (unix seconds; 0: none). */
+export interface FeeSchedule {
+  nextFeeBps: number;
+  nextFeeFrom: number;
+}
+
+/** The current factory's scheduled fee for every market, by symbol (marketConfig). Empty without accounts. */
+export function useFeeSchedule() {
+  const { chainId, deployment } = useNetwork();
+  const client = useSkateClient(chainId);
+  return useQuery({
+    queryKey: [...skateKeys.all(chainId), "feeSchedule"],
+    enabled: !!deployment && !!client,
+    staleTime: 5 * 60_000,
+    queryFn: async (): Promise<Record<string, FeeSchedule>> => {
+      const f = deployment!.accounts?.factory;
+      if (!f) return {};
+      const rows = await Promise.all(
+        deployment!.markets.map((m) =>
+          client!
+            .readContract({ address: f, abi: accountFactoryAbi, functionName: "marketConfig", args: [m.id] })
+            .then(([, , nextFeeBps, nextFeeFrom]) => [m.symbol, { nextFeeBps, nextFeeFrom }] as const)
+            .catch(() => null),
+        ),
+      );
+      return Object.fromEntries(rows.filter((r) => r !== null));
+    },
+  });
+}
+
 /**
  * Where the connected wallet's new positions live: its skate9 account (deployed or not yet), or the wallet itself on
  * deployments without accounts. Under skateKeys.all, so a first trade's deployment shows up after it lands.
