@@ -2,6 +2,8 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   // Skate web app: static assets on Cloudflare Workers (Mallard Labs account).
   "name": "skate",
+  // Runs only for non-navigation requests that match no file: a missing /assets/* chunk gets a 404 (worker/index.js).
+  "main": "./worker/index.js",
   "account_id": "df8279c833d38dca96f9a091ca3a9219",
   "compatibility_date": "2026-10-01",
   "workers_dev": true,
@@ -9,7 +11,8 @@
   "preview_urls": false,
   "assets": {
     "directory": "./dist",
-    // TanStack Router is client-side: unknown paths serve index.html.
+    "binding": "ASSETS",
+    // TanStack Router is client-side: unknown pages serve index.html.
     "not_found_handling": "single-page-application"
   }
 }

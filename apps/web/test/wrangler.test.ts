@@ -18,4 +18,12 @@ describe("wrangler.jsonc", () => {
     expect(config().workers_dev).toBe(true);
   });
 
+  it("keeps the SPA fallback for pages and sends the rest to the 404 script (B:I-23)", () => {
+    const c = config();
+    expect(c.assets.not_found_handling).toBe("single-page-application");
+    expect(c.assets.binding).toBe("ASSETS");
+    expect(c.main).toBe("./worker/index.js");
+    // Without run_worker_first the script runs only for requests that match no file and aren't page navigations.
+    expect(c.assets.run_worker_first).toBeUndefined();
+  });
 });
