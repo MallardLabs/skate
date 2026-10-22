@@ -18,6 +18,12 @@ import sections from "./DocsSections.tsx?raw";
 /** Collapses whitespace, so a check doesn't depend on where a line wraps. */
 const flat = (s: string) => s.replace(/\s+/g, " ");
 
+/** The sentence of `doc` that contains `phrase`. */
+const sentenceWith = (doc: string, phrase: string) => flat(doc).split(/(?<=[.!?])\s+/).find((s) => s.includes(phrase));
+
+/** Names account version 9 (live accounts are v8, older ones still hold positions). */
+const NAMES_V9 = /\bversion 9\b|\bv9\b/;
+
 describe("legal terms", () => {
   const t = flat(terms);
 
@@ -65,11 +71,30 @@ describe("legal terms", () => {
     expect(t).toMatch(/price stuck far above the market blocks closing by a sale/);
   });
 
-  it("describes account v9's fee and chunk rules", () => {
-    expect(t).toMatch(/rounded up/);
-    expect(t).toMatch(/a market's first fee too/);
-    expect(t).toMatch(/Saturday 00:00 to Monday 02:00 UTC/);
-    expect(t).toMatch(/trim or a liquidation takes collateral/);
+  it("states account v9's rules as version 9's, not as today's", () => {
+    for (const phrase of [
+      "rounded up",
+      "a market's first fee",
+      "can't price",
+      "line where trims start",
+      "price checks in force when you placed the order",
+      "Saturday 00:00 to Monday 02:00 UTC",
+      "trim or a liquidation takes collateral",
+      "trims you switched off stay off",
+      "3 LTV points",
+    ]) {
+      const s = sentenceWith(terms, phrase);
+      expect(s, phrase).toBeDefined();
+      expect(s, phrase).toMatch(NAMES_V9);
+    }
+  });
+
+  it("gives older versions' trim bounds and fee powers", () => {
+    expect(t).toMatch(/versions 4 to 8 allow up to 10 points, half the debt and 3%/);
+    expect(t).not.toMatch(/version 8 accounts allow/);
+    expect(t).toMatch(/Versions 7 and 7\.1 apply fee changes at once/);
+    expect(t).toMatch(/On versions 1 to 6 we can change the interest share at once, up to 25%/);
+    expect(t).toMatch(/From version 7, the contracts cap it at 1% of each trade/);
   });
 });
 
