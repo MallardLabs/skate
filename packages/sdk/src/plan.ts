@@ -252,8 +252,8 @@ export function currentLeverage(snap: MarketSnapshot, pos: UserPosition): number
 }
 
 export interface IncreasePlan {
-  /** The open, with `maxLtv`: the LTV ceiling a v9 account holds it to (openLtvCeiling). */
-  args: AccountOpenArgs & { maxLtv: bigint };
+  /** The open. The planners set `maxLtv`, the LTV ceiling a v9 account holds it to (openLtvCeiling). */
+  args: AccountOpenArgs;
   preview: Preview;
 }
 

@@ -90,7 +90,7 @@ describe("open LTV ceiling", () => {
     expect(p.args.maxLtv).toBeGreaterThan(worst);
     expect(p.args.maxLtv).toBeLessThanOrEqual(worst + OPEN_LTV_MARGIN + 1n);
     // An honest open lands under it.
-    expect(realLtv(p)).toBeLessThan(p.args.maxLtv);
+    expect(realLtv(p)).toBeLessThan(p.args.maxLtv!);
   });
 
   it("stops an open sized on a phantom balance", async () => {
@@ -98,7 +98,7 @@ describe("open LTV ceiling", () => {
     const p = await plan(phantom);
     // The plan thinks it lands near 2x, but the real account lands past 75%: v9's checkLtv reverts it.
     expect(realLtv(p)).toBeGreaterThan(750_000_000_000_000_000n);
-    expect(realLtv(p)).toBeGreaterThan(p.args.maxLtv);
+    expect(realLtv(p)).toBeGreaterThan(p.args.maxLtv!);
   });
 
   it("never passes the LLTV", async () => {
