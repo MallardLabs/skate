@@ -150,8 +150,11 @@ export function assertFreshPrice(
 ): void {
   const age = Math.max(0, Number(snap.timestamp) - snap.priceUpdatedAt);
   const check = snap.openCheck ?? null;
+  // A custom window only changes how old a price may be: a paused or unlisted market stays shut to new money (A:H655).
+  const shut = action === "increase" && (check === "paused" || check === "unlisted");
   const blocked =
-    o.maxStalenessSeconds !== undefined ? age > o.maxStalenessSeconds : check !== null ? check !== "ok" : snap.priceStale;
+    shut ||
+    (o.maxStalenessSeconds !== undefined ? age > o.maxStalenessSeconds : check !== null ? check !== "ok" : snap.priceStale);
   if (!blocked) return;
   if (check === "unlisted") throw new Error(`${snap.market.symbol} isn't open for new positions.`);
   const maxAge = o.maxStalenessSeconds ?? (snap.guard?.maxAge[0] || FEED_STALE_AFTER_S);
