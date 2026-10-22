@@ -173,40 +173,51 @@ describe("readActivity", () => {
     blockNumber: bigint;
     logIndex: number;
   }
+  /** An eth_getLogs filter: any of the addresses, and per indexed arg any of the values. */
   interface LogQuery {
-    address: Address;
+    address: Address | Address[];
     event: { name: string };
     args?: Record<string, unknown>;
     fromBlock: bigint;
     toBlock: bigint;
   }
+  const anyOf = (want: unknown, got: unknown) => [want].flat().some((w) => String(w).toLowerCase() === String(got).toLowerCase());
 
-  /** A client serving `logs` to getLogs (by address, event and indexed args), counting getBlock calls. */
-  function fakeClient(logs: Log[]) {
-    const stats = { getBlock: 0 };
+  /** A client serving `logs` to getLogs (by address, event and indexed args), counting some reads. */
+  function fakeClient(logs: Log[], deployed: Address[] = [PREV, OLDER, ACCOUNT]) {
+    const stats = { getBlock: 0, getCode: 0, feeRecipient: 0, getLogs: 0, lists: 0 };
     const client = {
       getBlockNumber: async () => B + 100_000n,
       getBlock: async ({ blockNumber }: { blockNumber: bigint }) => {
         stats.getBlock++;
         return { timestamp: 1_700_000_000n + blockNumber };
       },
-      getCode: async ({ address }: { address: Address }) => ([PREV, OLDER, ACCOUNT].includes(address) ? "0x6080" : undefined),
+      getCode: async ({ address }: { address: Address }) => {
+        stats.getCode++;
+        return deployed.includes(address) ? "0x6080" : undefined;
+      },
       readContract: async ({ address, functionName, args = [] }: { address: Address; functionName: string; args?: unknown[] }) => {
-        if (functionName === "feeRecipient") return FEE_RECIPIENT;
+        if (functionName === "feeRecipient") {
+          stats.feeRecipient++;
+          return FEE_RECIPIENT;
+        }
         if (functionName === "preLiquidationOf") return CUR_PL;
         if (functionName === "PRE_LIQUIDATION_FACTORY") return PL_FACTORY;
         if (functionName === "isPreLiquidation" && address === PL_FACTORY) return [OLD_PL, CUR_PL].includes(args[0] as Address);
         throw new Error(`unexpected read ${functionName}`);
       },
-      getLogs: async ({ address, event, args = {}, fromBlock, toBlock }: LogQuery) =>
-        logs.filter(
+      getLogs: async ({ address, event, args = {}, fromBlock, toBlock }: LogQuery) => {
+        stats.getLogs++;
+        if (Array.isArray(address) || Object.values(args).some(Array.isArray)) stats.lists++;
+        return logs.filter(
           (l) =>
-            l.address === address.toLowerCase() &&
+            anyOf(address, l.address) &&
             l.eventName === event.name &&
             l.blockNumber >= fromBlock &&
             l.blockNumber <= toBlock &&
-            Object.entries(args).every(([k, v]) => String(l.args[k]).toLowerCase() === String(v).toLowerCase()),
-        ),
+            Object.entries(args).every(([k, v]) => anyOf(v, l.args[k])),
+        );
+      },
     } as unknown as PublicClient;
     return { client, stats };
   }
@@ -287,6 +298,35 @@ describe("readActivity", () => {
     const leg = positionLeg(items, nvda, ACCOUNT);
     expect(leg.map((i) => i.kind)).toEqual(["open"]);
     expect(leg.at(-1)!.after!.collateral).toBe(COLL);
+  });
+
+  // The app re-reads activity every 30 s: an account found once, and its version's fee recipient, aren't asked again,
+  // and versions the wallet has no account on cost one code check each.
+  it("asks once for what doesn't change between reads", async () => {
+    const older = { ...d, olderAccounts: [olderVersion] } as SkateDeployment;
+    const { client, stats } = fakeClient([...open(PREV, 1, B + 1_000n)], [PREV, ACCOUNT]);
+    await readActivity(client, older, USER, { account: ACCOUNT });
+    expect(stats.getCode).toBe(2);
+    expect(stats.feeRecipient).toBe(2); // the current version's and the previous one's: no account on the older one
+    await readActivity(client, older, USER, { account: ACCOUNT });
+    expect(stats.getCode).toBe(3); // the older version again, not the previous account
+    expect(stats.feeRecipient).toBe(2);
+  });
+
+  // Robinhood Chain's public RPC refuses lists of addresses or topic values over more than 100,000 blocks ("send one
+  // value per position"), and readActivity scans LOG_RANGE at a time.
+  it("asks for one address and one value per indexed arg in each log query", async () => {
+    const older = { ...d, olderAccounts: [olderVersion] } as SkateDeployment;
+    const { client, stats } = fakeClient([...open(OLDER, 1, B + 1_000n), ...move(OLDER, PREV, 2, B + 2_000n)]);
+    const items = await readActivity(client, older, USER, { account: ACCOUNT });
+    expect(items.map((i) => [i.kind, i.holder, i.from])).toEqual([
+      ["move", PREV, OLDER],
+      ["open", OLDER, undefined],
+    ]);
+    expect(stats.lists).toBe(0);
+    // One range: 5 Morpho position events per holder (the wallet and 3 accounts) and SetAuthorization, then FeeCharged
+    // and the 3 chunk events per account.
+    expect(stats.getLogs).toBe(4 * 5 + 1 + 3 * 4);
   });
 
   it("asks for each block's timestamp once", async () => {

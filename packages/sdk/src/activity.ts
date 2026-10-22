@@ -1,7 +1,7 @@
 import { parseAbi, type Address, type Hex, type PublicClient } from "viem";
 import { accountAbi, accountFactoryAbi, morphoAbi } from "./abis";
-import { predictAccount, readPreviousAccount } from "./account";
-import type { SkateDeployment, SkateMarket } from "./deployments";
+import { predictAccount } from "./account";
+import type { AccountsDeployment, SkateDeployment, SkateMarket } from "./deployments";
 
 /**
  * A user's history, rebuilt from Morpho Blue events. One Skate bundle emits several Morpho events (supply collateral,
@@ -267,34 +267,67 @@ export const LOG_RANGE = 10_000_000n;
 /** Morpho's PreLiquidationFactory: which contracts it deployed (skate9's trims run through those). */
 const preLiquidationFactoryAbi = parseAbi(["function isPreLiquidation(address) view returns (bool)"]);
 
-/** What never changes on a client's chain, kept across reads: block timestamps, and which callers are PreLiquidations. */
+/**
+ * What doesn't change between reads on a client's chain: block timestamps, which callers are PreLiquidations, accounts
+ * found deployed (an account stays), and retired account factories' fee recipients.
+ */
 interface ChainCache {
   times: Map<bigint, number>;
   preLiquidationFactory: Map<string, Address>;
   isPreLiquidation: Map<string, boolean>;
+  deployed: Set<string>;
+  feeRecipient: Map<string, string>;
 }
 const caches = new WeakMap<object, ChainCache>();
 const cacheFor = (client: PublicClient): ChainCache => {
   let c = caches.get(client);
-  if (!c) caches.set(client, (c = { times: new Map(), preLiquidationFactory: new Map(), isPreLiquidation: new Map() }));
+  if (!c) {
+    c = { times: new Map(), preLiquidationFactory: new Map(), isPreLiquidation: new Map(), deployed: new Set(), feeRecipient: new Map() };
+    caches.set(client, c);
+  }
   return c;
 };
 
-/** Account versions older than the previous one whose accounts may still hold positions, if the deployment lists them. */
-const olderAccounts = (d: SkateDeployment): readonly NonNullable<SkateDeployment["accounts"]>[] =>
-  (d as { olderAccounts?: readonly NonNullable<SkateDeployment["accounts"]>[] }).olderAccounts ?? [];
+/** Account versions before the current one whose accounts may still hold positions: the previous one, then older ones. */
+const earlierVersions = (d: SkateDeployment): AccountsDeployment[] =>
+  [d.previousAccounts, ...d.olderAccounts].filter((v): v is AccountsDeployment => !!v);
 
-/** The wallet's accounts on earlier skate9 versions that were ever deployed: the previous version's, then older ones. */
-async function readEarlierAccounts(client: PublicClient, d: SkateDeployment, user: Address): Promise<Address[]> {
-  const found = await Promise.all([
-    readPreviousAccount(client, d, user),
-    ...olderAccounts(d).map(async (v) => {
+/** The wallet's accounts on earlier skate9 versions that were ever deployed, with their factories. */
+async function readEarlierAccounts(
+  client: PublicClient,
+  d: SkateDeployment,
+  user: Address,
+): Promise<{ address: Address; factory: Address }[]> {
+  const deployed = cacheFor(client).deployed;
+  const versions = earlierVersions(d);
+  const found = await Promise.all(
+    versions.map(async (v) => {
       const address = predictAccount(v, user);
-      const code = await client.getCode({ address });
-      return code && code !== "0x" ? address : null;
+      if (!deployed.has(address.toLowerCase())) {
+        const code = await client.getCode({ address });
+        if (!code || code === "0x") return null;
+        deployed.add(address.toLowerCase());
+      }
+      return { address, factory: v.factory };
     }),
-  ]);
-  return found.filter((a): a is Address => !!a);
+  );
+  return found.filter((a) => a !== null);
+}
+
+/** skate9's fee recipient on each of `factories` (cached: only accounts before v7 borrowed fees to it, all retired). */
+async function readFeeRecipients(client: PublicClient, factories: Address[]): Promise<Set<string>> {
+  const cache = cacheFor(client).feeRecipient;
+  const recipients = await Promise.all(
+    [...new Set(factories)].map(async (factory) => {
+      let r = cache.get(factory.toLowerCase());
+      if (r === undefined) {
+        r = (await client.readContract({ address: factory, abi: accountFactoryAbi, functionName: "feeRecipient" })).toLowerCase();
+        cache.set(factory.toLowerCase(), r);
+      }
+      return r;
+    }),
+  );
+  return new Set(recipients);
 }
 
 /** Which of `callers` are PreLiquidation contracts, by the PreLiquidationFactory `accountFactory` names (cached). */
@@ -337,10 +370,11 @@ export async function readActivity(
   user: Address,
   opts: { fromBlock?: bigint; toBlock?: bigint; account?: Address; earlierAccounts?: Address[] } = {},
 ): Promise<ActivityItem[]> {
-  const [toBlock, earlier] = await Promise.all([
+  const [toBlock, found] = await Promise.all([
     opts.toBlock ?? client.getBlockNumber(),
-    opts.earlierAccounts ?? readEarlierAccounts(client, d, user),
+    opts.earlierAccounts ? null : readEarlierAccounts(client, d, user),
   ]);
+  const earlier = opts.earlierAccounts ?? found!.map((a) => a.address);
   const fromBlock = opts.fromBlock ?? BigInt(d.deployedAtBlock);
   const ranges: [bigint, bigint][] = [];
   for (let start = fromBlock; start <= toBlock; start += LOG_RANGE) {
@@ -352,6 +386,7 @@ export async function readActivity(
   const accounts = [...new Map([...(opts.account ? [opts.account] : []), ...earlier].map((a) => [lower(a), a])).values()];
   const isAccount = new Set(accounts.map(lower));
   const ev = (name: string) => morphoAbi.find((x) => x.type === "event" && x.name === name)!;
+  // One holder per query: the public RPC allows a LOG_RANGE span only with one value per indexed arg.
   const queries = [
     ...[user, ...accounts].flatMap((h) => [
       { event: ev("SupplyCollateral"), args: { onBehalf: h } },
@@ -362,10 +397,11 @@ export async function readActivity(
     ]),
     { event: ev("SetAuthorization"), args: { authorizer: user, authorized: d.generalAdapter1 } },
   ];
-  // skate9's fee recipient on each account version: an account's borrows to it are fees (accounts before v7).
-  const factories = accounts.length
-    ? [...new Set([d.accounts, d.previousAccounts, ...olderAccounts(d)].flatMap((v) => (v ? [v.factory] : [])))]
-    : [];
+  // skate9's fee recipient on the versions of the accounts read: an account's borrows to it are fees (before v7).
+  const factories = [
+    ...(opts.account && d.accounts ? [d.accounts.factory] : []),
+    ...(found ?? earlierVersions(d)).map((a) => a.factory),
+  ];
   const [raw, feeRecipients] = await Promise.all([
     Promise.all(
       ranges.flatMap(([from, to]) =>
@@ -374,9 +410,7 @@ export async function readActivity(
         ),
       ),
     ).then((r) => r.flat() as unknown as { eventName: string; args: Args; transactionHash: Hex; blockNumber: bigint; logIndex: number }[]),
-    Promise.all(factories.map((f) => client.readContract({ address: f, abi: accountFactoryAbi, functionName: "feeRecipient" }))).then(
-      (r) => new Set(r.map(lower)),
-    ),
+    accounts.length ? readFeeRecipients(client, factories) : new Set<string>(),
   ]);
 
   // Someone else repaying or withdrawing for an account: a trim, if it's a PreLiquidation contract.
