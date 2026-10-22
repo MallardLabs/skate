@@ -19,9 +19,10 @@ import {
   accountAbiV8,
   accountFactoryAbi,
   accountFactoryAbiFor,
+  liveOrdersAbiFor,
 } from "../src/abis";
 import { accountOpenTx, predictAccount, readHolder, type AccountHolder } from "../src/account";
-import { accountOpenChunkedTx, decodeLiveOrders, readOrders, type ChunkPlan } from "../src/chunks";
+import { accountOpenChunkedTx, chunkOrdersFrom, decodeLiveOrders, readOrders, type ChunkPlan } from "../src/chunks";
 import { getDeployment, poolKeyFor, type SkateDeployment, type SkateMarket } from "../src/deployments";
 
 const USDG = getAddress("0x5000000000000000000000000000000000000005");
@@ -238,6 +239,27 @@ describe("chunk orders by version", () => {
         decodeFunctionResult({ abi: a.abi, functionName: a.functionName, data: raw[7.1] }),
     };
     expect(await readOrders(client as never, d, ACCOUNT, 7)).toHaveLength(1);
+  });
+
+  it("maps a multicall's liveOrders results, each decoded with its version's ABI", () => {
+    const d = deploymentAt(9);
+    // What a multicall over many accounts hands back: the v8 accounts live on testnet now, in v9's place later.
+    const two = encodeFunctionResult({
+      abi: accountAbiV8,
+      functionName: "liveOrders",
+      result: [[market.id, market.id], [{ ...base, feeBps: 10 }, { ...base, feeBps: 7 }]],
+    });
+    const asMulticall = (version: number, data: Hex) =>
+      decodeFunctionResult({ abi: liveOrdersAbiFor(version), functionName: "liveOrders", data });
+    const orders = chunkOrdersFrom(8, asMulticall(8, two), d);
+    expect(orders.map((o) => [o.feeBps, o.version, o.collateralAfter])).toEqual([
+      [10, 8, undefined],
+      [7, 8, undefined],
+    ]);
+    // v9's ABI can't read a v8 answer (a keeper reading with it sees no orders at all).
+    expect(() => asMulticall(9, raw[8])).toThrow();
+    expect(() => asMulticall(9, two)).toThrow();
+    expect(chunkOrdersFrom(9, asMulticall(9, raw[9]), d)[0]).toMatchObject({ collateralAfter: 77n, guard: 2, version: 9 });
   });
 
   it("skips markets the deployment doesn't list", () => {

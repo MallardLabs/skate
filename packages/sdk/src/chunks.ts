@@ -399,6 +399,16 @@ export function decodeLiveOrders(version: AccountVersion, raw: Hex, d: Pick<Skat
 }
 
 /**
+ * A `version` account's liveOrders() result as a multicall decodes it with liveOrdersAbiFor(version), as ChunkOrders
+ * for markets this deployment lists. Only that version's ABI decodes its answer: v9's can't read a v8 account's.
+ */
+export const chunkOrdersFrom = (
+  version: AccountVersion,
+  result: readonly [readonly Hex[], readonly unknown[]],
+  d: Pick<SkateDeployment, "markets">,
+): ChunkOrder[] => toChunkOrders(d, version, result[0], result[1] as readonly RawOrder[]);
+
+/**
  * The account's live orders, for markets this deployment knows, read with its version's ABI (default: the
  * deployment's current version). Empty for an undeployed account.
  */

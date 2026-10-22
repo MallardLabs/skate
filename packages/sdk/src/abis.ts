@@ -330,7 +330,7 @@ export function accountAbiFor(version: AccountVersion): typeof accountAbi | type
   throw new Error(`No account ABI for version ${version}`);
 }
 
-/** Just a version's liveOrders, for a multicall over many accounts (decode the results with decodeLiveOrders). */
+/** Just a version's liveOrders, for a multicall over many accounts (map the results with chunkOrdersFrom). */
 export const liveOrdersAbiFor = (version: AccountVersion) =>
   accountAbiFor(version).filter((x) => x.type === "function" && x.name === "liveOrders");
 
