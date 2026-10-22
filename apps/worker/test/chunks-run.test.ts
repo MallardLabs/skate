@@ -19,6 +19,7 @@ import {
   sends,
   setPosition,
   testDeployment,
+  THIRD,
   type FakeState,
 } from './keeper-fake-chain';
 
@@ -242,5 +243,21 @@ describe('a nonce the chain refuses (B:L-29)', () => {
     const { actions, kv } = await run(s);
     expect(actions).toEqual([expect.objectContaining({ action: 'waiting', reason: 'nonce refused' })]);
     expect(backoffOf(kv)).toEqual({});
+  });
+});
+
+describe('while the sequencer is down (B:L-28)', () => {
+  it('still ends past-deadline orders, and fills none', async () => {
+    const s = withOrder();
+    addAccount(s, B);
+    setPosition(s, 'NVDA', B, 100n * 10n ** 18n, 4_000n);
+    // Every RPC's head is 15 minutes behind the clock.
+    const behind = BigInt(Math.floor(Date.now() / 1000) - 900);
+    addOrder(s, B, 'NVDA', { deadline: Number(behind) - 10 });
+    s.orders.get(lc(A))![0]!.order.lastFill = Number(behind) - 120;
+    s.orders.get(lc(A))![0]!.order.deadline = Number(behind) + 3_600;
+    vi.stubGlobal('fetch', fakeFetch(s, { [PRIMARY]: { blockTimestamp: behind }, [THIRD]: { blockTimestamp: behind } }));
+    await runChunks({ KEEPER_PK, TESTNET_RPC_URL: `${PRIMARY},${THIRD}`, KEEPER: asKv(fakeKv()) } as never, { deployment: s.d });
+    expect(sends(s).map((t) => `${t.fn} ${t.to}`)).toEqual([`expireOrder ${lc(B)}`]);
   });
 });

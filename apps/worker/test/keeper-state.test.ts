@@ -14,7 +14,7 @@ import {
   WAIT_BACKOFF_S,
   type Backoff,
 } from '../src/chunks/run';
-import { DOWN_KEY, RESUMED_KEY, SEQUENCER_GRACE_MS, sequencerGate } from '../src/chunks/sequencer';
+import { gateFromState, SEQUENCER_GRACE_MS, SEQUENCER_KEY, sequencerGate } from '../src/chunks/sequencer';
 import { keeperStore, nextEntry, nextStart, pageOrder, rotateStart } from '../src/state';
 import { asKv, fakeKv } from './fake-kv';
 
@@ -84,44 +84,99 @@ describe('rotating scans', () => {
   });
 });
 
-describe('sequencer gate', () => {
+describe('sequencer gate (B:L-28, B:NV-10, A:H629)', () => {
   const T = 1_791_780_000_000;
-  const block = (lagS: number, nowMs = T) => Math.floor(nowMs / 1000) - lagS;
+  /** A head `lagS` behind the clock at `nowMs`, at block `n`. */
+  const head = (lagS: number, nowMs = T, n = 1_000_000n) => ({ number: n, timestamp: Math.floor(nowMs / 1000) - lagS });
+  const kvStore = (clock: () => number) => {
+    const kv = fakeKv(clock);
+    return { kv, store: keeperStore({ KEEPER: asKv(kv) }) };
+  };
 
   it('fills while blocks keep up with the clock', async () => {
-    const store = keeperStore({ KEEPER: asKv(fakeKv(() => T)) });
-    expect(await sequencerGate(store, block(30), T)).toEqual({ fill: true, down: false });
+    const { store } = kvStore(() => T);
+    expect(await sequencerGate(store, [head(30)], T)).toEqual({ fill: true, down: false });
   });
 
-  it('treats a block more than 5 minutes behind as down, then pauses fills for an hour after it resumes', async () => {
+  it("takes the newest head of every RPC: one that's behind doesn't stop fills", async () => {
+    const { store } = kvStore(() => T);
+    expect(await sequencerGate(store, [head(900), head(2)], T)).toEqual({ fill: true, down: false });
+  });
+
+  it('waits a run before calling the sequencer down on one RPC alone, and holds nothing when the next run is fine', async () => {
     let now = T;
-    const kv = fakeKv(() => now);
-    const store = keeperStore({ KEEPER: asKv(kv) });
-    expect(await sequencerGate(store, block(301, now), now)).toMatchObject({ fill: false, down: true, reason: 'sequencer 5 min behind' });
-    expect(await store.get(DOWN_KEY)).toBe(T);
+    const { store } = kvStore(() => now);
+    expect(await sequencerGate(store, [head(400, now)], now)).toMatchObject({ fill: false, down: false });
+    now += 60_000;
+    expect(await sequencerGate(store, [head(2, now)], now)).toEqual({ fill: true, down: false });
+  });
 
+  it('calls it down when every RPC is behind, then holds fills for an hour after it resumes, all in one key', async () => {
+    let now = T;
+    const { kv, store } = kvStore(() => now);
+    expect(await sequencerGate(store, [head(301, now), head(400, now)], now)).toMatchObject({ fill: false, down: true, reason: 'sequencer 5 min behind' });
     now = T + 20 * 60_000;
-    expect(await sequencerGate(store, block(1_500, now), now)).toMatchObject({ fill: false, down: true });
-    expect(await store.get(DOWN_KEY)).toBe(T); // first sighting kept
-
+    expect(await sequencerGate(store, [head(1_500, now)], now)).toMatchObject({ fill: false, down: true });
     now = T + 30 * 60_000;
-    expect(await sequencerGate(store, block(2, now), now)).toEqual({ fill: false, down: false, reason: 'sequencer just resumed' });
-    expect(await store.get(RESUMED_KEY)).toBe(now);
-    expect(await store.get(DOWN_KEY)).toBeNull();
+    let block = 2_000_000n;
+    expect(await sequencerGate(store, [head(2, now, block)], now)).toEqual({ fill: false, down: false, reason: 'sequencer just resumed' });
     const resumedAt = now;
+    // A run a minute, six blocks a second.
+    const minutesOn = async (n: number) => {
+      let gate;
+      for (let i = 0; i < n; i++) {
+        now += 60_000;
+        block += 360n;
+        gate = await sequencerGate(store, [head(2, now, block)], now);
+      }
+      return gate;
+    };
+    expect(await minutesOn(30)).toEqual({ fill: false, down: false, reason: 'sequencer resumed 30 min ago' });
+    expect(now - resumedAt).toBe(30 * 60_000);
+    expect(await minutesOn(30)).toEqual({ fill: true, down: false });
+    expect([...kv.store.keys()]).toEqual([SEQUENCER_KEY]);
+  });
 
-    now = resumedAt + 30 * 60_000;
-    expect(await sequencerGate(store, block(2, now), now)).toEqual({ fill: false, down: false, reason: 'sequencer resumed 30 min ago' });
+  it("holds fills after an outage no run saw, from the blocks the chain didn't make", async () => {
+    let now = T;
+    const { store } = kvStore(() => now);
+    // Six blocks a second while the keeper watches.
+    await sequencerGate(store, [head(1, now, 1_000_000n)], now);
+    now += 60_000;
+    await sequencerGate(store, [head(1, now, 1_000_360n)], now);
+    // Twenty minutes with no run (every RPC failing), in which the chain made only ten minutes of blocks.
+    now += 20 * 60_000;
+    const gate = await sequencerGate(store, [head(1, now, 1_000_360n + 3_600n)], now);
+    expect(gate).toMatchObject({ fill: false, down: false });
+    expect(gate.reason).toContain('no blocks for about 10 min');
+  });
 
-    now = resumedAt + SEQUENCER_GRACE_MS;
-    expect(await sequencerGate(store, block(2, now), now)).toEqual({ fill: true, down: false });
+  it("holds nothing after runs it missed while the chain kept making blocks", async () => {
+    let now = T;
+    const { store } = kvStore(() => now);
+    await sequencerGate(store, [head(1, now, 1_000_000n)], now);
+    now += 60_000;
+    await sequencerGate(store, [head(1, now, 1_000_360n)], now);
+    now += 20 * 60_000;
+    expect(await sequencerGate(store, [head(1, now, 1_000_360n + 7_200n)], now)).toEqual({ fill: true, down: false });
+  });
+
+  it("can't tell with no RPC answering: no fills, nothing recorded", async () => {
+    const { kv, store } = kvStore(() => T);
+    expect(await sequencerGate(store, [], T)).toMatchObject({ fill: false, down: false });
+    expect(kv.store.size).toBe(0);
   });
 
   it('works on the cache without KV', async () => {
     const store = keeperStore({});
-    expect((await sequencerGate(store, block(600), T)).down).toBe(true);
-    expect((await sequencerGate(store, block(1, T + 60_000), T + 60_000)).fill).toBe(false);
-    expect(await store.get(RESUMED_KEY)).toBe(T + 60_000);
+    expect((await sequencerGate(store, [head(600), head(700)], T)).down).toBe(true);
+    expect((await sequencerGate(store, [head(1, T + 60_000)], T + 60_000)).fill).toBe(false);
+  });
+
+  it('tells the status page what it would do now', () => {
+    expect(gateFromState({ downSince: T }, T + 60_000)).toMatchObject({ fill: false, down: true });
+    expect(gateFromState({ resumedAt: T }, T + 60_000)).toEqual({ fill: false, down: false, reason: 'sequencer resumed 1 min ago' });
+    expect(gateFromState({}, T)).toEqual({ fill: true, down: false });
   });
 });
 

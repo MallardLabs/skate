@@ -32,7 +32,7 @@ import { alertOperator, eth, KEEPER_ETH_FLOOR_WEI } from '../keeper/ops';
 import { keeperAccount, normalizePrivateKey, signingSender } from '../keeper/run';
 import { NonceError, type SendKind } from '../keeper/send';
 import { keeperStore, nextEntry, rotateStart } from '../state';
-import { sequencerGate } from './sequencer';
+import { readHeads, sequencerGate } from './sequencer';
 
 /**
  * Chunk filler: every minute, after the price keeper has pulled the pools back to the oracle, fill the next chunk of
@@ -144,10 +144,11 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
   const overBudget = () => Date.now() > end;
   const current = d.accounts;
 
-  // The sequencer check runs even with no orders, so an outage and its end are always recorded.
-  const block = await client.getBlock();
+  // The sequencer check runs even with no orders, so an outage and its end are always recorded. It takes every
+  // configured RPC's head; the chain's time for deadlines comes from the RPC the keeper sends through.
+  const [block, heads] = await Promise.all([client.getBlock(), readHeads(env)]);
   const now = Number(block.timestamp);
-  const gate = await sequencerGate(store, now, Date.now());
+  const gate = await sequencerGate(store, heads, Date.now());
   if (gate.down) console.log(`[chunks] no fills (${gate.reason}); expiries only`);
 
   // Who fills: the factory's keeper, an address with no code (v9 accepts nothing else), with ETH above the floor.

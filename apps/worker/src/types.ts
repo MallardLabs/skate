@@ -164,6 +164,34 @@ export interface KeeperStatusResponse {
   rates: RateKeeperStatus;
   /** The trims step's last run; null before the first one (or without the KEEPER binding, after a restart). */
   trims?: TrimsRunSummary | null;
+  /** Whether chunk fills may run, as the chunk keeper's sequencer gate last recorded it. */
+  sequencer?: SequencerStatus;
+  /** The current factory's exchange-hours session (v9); null on a factory without one. */
+  session?: SessionStatus | null;
+}
+
+/**
+ * The chunk keeper's sequencer gate. The chain has no uptime feed, so the keeper watches the chain's own clock on every
+ * RPC it has: fills stop while the sequencer is down and for an hour after it comes back.
+ */
+export interface SequencerStatus {
+  fills: boolean;
+  /** Why fills are off. */
+  reason?: string;
+  /** Unix ms: since when every RPC's head has lagged, while it does. */
+  downSince?: number;
+  /** Unix ms: when the hour of grace began. */
+  resumedAt?: number;
+  /** Unix ms: when a run last saw the chain keeping up. */
+  seenAt?: number;
+}
+
+export interface SessionStatus {
+  /**
+   * The factory's sessionClosed(): Saturday 00:00 to Monday 02:00 UTC, and holidays the owner scheduled. No keeper
+   * fills on stock markets meanwhile. Null when it couldn't be read.
+   */
+  closed: boolean | null;
 }
 
 /** One trim (or trim permission sync) in a run. */

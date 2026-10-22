@@ -1,8 +1,14 @@
+import { accountFactoryAbi, deployments } from '@skate/sdk';
+import { createPublicClient } from 'viem';
+import { robinhoodTestnet } from 'viem/chains';
 import { cached, type WaitUntil } from '../cache';
+import { gateFromState, SEQUENCER_KEY, type SequencerState } from '../chunks/sequencer';
 import type { Env } from '../env';
+import { publicTransport } from '../http';
 import { keeperStore } from '../state';
 import { SUMMARY_KEY } from '../trims/run';
-import type { KeeperFeedStatus, KeeperStatusResponse, TrimsRunSummary } from '../types';
+import type { KeeperFeedStatus, KeeperStatusResponse, SequencerStatus, SessionStatus, TrimsRunSummary } from '../types';
+import { DEFAULT_TESTNET_RPC } from './config';
 import { readFeeds, toReading } from './chain';
 import { feedMarketOpen, STALE_AFTER_S } from './config';
 import { isStale } from './decide';
@@ -13,15 +19,42 @@ import { getLastRun } from './run';
 const STATUS_TTL_S = 15;
 
 export async function keeperStatus(env: Env, ctx?: WaitUntil): Promise<KeeperStatusResponse> {
-  const [feeds, lastRun, rates, trims] = await Promise.all([
+  const store = keeperStore(env);
+  const [feeds, lastRun, rates, trims, sequencer, session] = await Promise.all([
     cached('keeper:status:v1', STATUS_TTL_S, () => readStatus(env), { ctx }),
     getLastRun(),
     rateStatus(env, ctx),
-    keeperStore(env)
-      .get<TrimsRunSummary>(SUMMARY_KEY)
-      .catch(() => null),
+    store.get<TrimsRunSummary>(SUMMARY_KEY).catch(() => null),
+    store.get<SequencerState>(SEQUENCER_KEY).catch(() => null),
+    sessionStatus(env, ctx),
   ]);
-  return { updatedAt: Date.now(), lastRun, feeds, rates, trims };
+  return { updatedAt: Date.now(), lastRun, feeds, rates, trims, sequencer: sequencerStatus(sequencer ?? {}), session };
+}
+
+/** The chunk keeper's gate as it stands now, from what it last recorded. */
+function sequencerStatus(state: SequencerState): SequencerStatus {
+  const gate = gateFromState(state, Date.now());
+  return {
+    fills: gate.fill,
+    ...(gate.reason && { reason: gate.reason }),
+    ...(state.downSince !== undefined && { downSince: state.downSince }),
+    ...(state.resumedAt !== undefined && { resumedAt: state.resumedAt }),
+    ...(state.seen && { seenAt: state.seen.at }),
+  };
+}
+
+/** The current factory's sessionClosed(), on v9 and later; null on a factory without a session. */
+async function sessionStatus(env: Env, ctx?: WaitUntil): Promise<SessionStatus | null> {
+  const a = deployments[robinhoodTestnet.id]?.accounts;
+  if (!a || a.version < 9) return null;
+  const client = createPublicClient({ chain: robinhoodTestnet, transport: publicTransport(env.TESTNET_RPC_URL || DEFAULT_TESTNET_RPC) });
+  const closed = await cached(
+    'keeper:session:v1',
+    STATUS_TTL_S,
+    () => client.readContract({ address: a.factory, abi: accountFactoryAbi, functionName: 'sessionClosed' }),
+    { ctx, failSeconds: STATUS_TTL_S },
+  ).catch(() => null);
+  return { closed };
 }
 
 async function readStatus(env: Env): Promise<KeeperFeedStatus[]> {

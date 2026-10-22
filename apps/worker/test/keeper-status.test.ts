@@ -44,4 +44,18 @@ describe('/v1/keeper/status', () => {
     const status = await keeperStatus({ KEEPER: asKv(fakeKv()), TESTNET_RPC_URL: RPC, MAINNET_RPC_URL: RPC });
     expect(status.trims).toBeNull();
   });
+
+  it("shows the sequencer gate the chunk keeper keeps (B:I-6)", async () => {
+    const kv = fakeKv();
+    const downSince = Date.now() - 120_000;
+    await kv.put('sequencer:v2', JSON.stringify({ downSince, seen: { at: downSince - 60_000, block: '1', ts: 1 } }));
+    const status = await keeperStatus({ KEEPER: asKv(kv), TESTNET_RPC_URL: RPC, MAINNET_RPC_URL: RPC });
+    expect(status.sequencer).toEqual({ fills: false, reason: 'sequencer down for 2 min', downSince, seenAt: downSince - 60_000 });
+  });
+
+  it('says fills are on with no outage recorded, and no session on a factory without one', async () => {
+    const status = await keeperStatus({ KEEPER: asKv(fakeKv()), TESTNET_RPC_URL: RPC, MAINNET_RPC_URL: RPC });
+    expect(status.sequencer).toEqual({ fills: true });
+    expect(status.session).toBeNull();
+  });
 });
