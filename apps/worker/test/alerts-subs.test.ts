@@ -75,6 +75,22 @@ describe('subscription lifetime', () => {
     expect(expiresIn(42)).toBe(SUB_TTL_S * 1000);
   });
 
+  it('is renewed by /status at most once a day, and a failed write never costs the reply', async () => {
+    await putSubscription(asKv(kv), { chatId: 42, address: wallet.address, threshold: 1.15, below: {} });
+    health.positions.set(wallet.address, [pos('NVDA', 2)]);
+    now += 2 * DAY_MS;
+    kv.ops.length = 0;
+    await handleUpdate(update({ text: '/status' }), deps());
+    now += 30_000;
+    expect((await handleUpdate(update({ text: '/status' }), deps()))?.text).toContain('NVDA');
+    expect(kv.ops.filter((o) => o.startsWith('put'))).toEqual(['put sub:42']);
+
+    // KV refuses a second write to a key within a second, or the day's writes are spent: the status still goes out.
+    now += 2 * DAY_MS;
+    vi.spyOn(kv, 'put').mockRejectedValueOnce(new Error('KV PUT failed: 429 Too Many Requests'));
+    expect((await handleUpdate(update({ text: '/status' }), deps()))?.text).toContain('NVDA');
+  });
+
   it('is refreshed by the cron while the wallet holds a position, and only near its end', async () => {
     await putSubscription(asKv(kv), { chatId: 42, address: wallet.address, threshold: 1.15, below: {} });
     await putSubscription(asKv(kv), { chatId: 7, address: OTHER, threshold: 1.15, below: {} });

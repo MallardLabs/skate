@@ -138,7 +138,7 @@ describe('runAlerts under pressure', () => {
     answer = () => Response.json({ ok: true });
     now += 5 * MIN;
     expect(await runAlerts(env, now)).toMatchObject({ alerted: 1 });
-    expect(await getSubscription(asKv(kv), 1)).toEqual({ chatId: 1, address: ADDRESS, threshold: 1.15, below: { MSTR: now } });
+    expect(await getSubscription(asKv(kv), 1)).toEqual({ chatId: 1, address: ADDRESS, threshold: 1.15, below: { MSTR: now }, touchedAt: now });
   });
 
   it('follows a group that became a supergroup, and sends there', async () => {

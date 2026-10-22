@@ -6,8 +6,8 @@
 //   rl:<ip>:<window>   Link requests from one IP in a rate-limit window; expires with the window.
 //   nonce:<id>         A spent server nonce (nonce.ts); expires with it.
 //   run:v1             RunState: where the next cron run starts, and any pause Telegram asked for.
-// Writes happen only on link, start/stop, signed changes, when a position crosses its threshold, and once a cycle to
-// renew a subscription near its end, so KV usage stays small.
+// Writes happen only on link, start/stop, signed changes, when a position crosses its threshold, once a cycle to renew a
+// subscription near its end, and on /status at most once a day per chat, so KV usage stays small.
 import { getAddress, isAddress, isAddressEqual, type Address } from 'viem';
 import type { AlertThreshold } from '../types';
 import { isThreshold, LINK_RATE_LIMIT, LINK_RATE_WINDOW_S, LINK_TTL_S, SUB_TTL_S } from './config';
@@ -27,6 +27,8 @@ export interface Subscription extends LinkRequest {
   /** Sends in a row that failed (not blocked or gone), and when the next may be tried (unix ms). Absent after a success. */
   fails?: number;
   retryAt?: number;
+  /** When it was last written, which renewed its TTL (unix ms). Absent on one stored before this was kept. */
+  touchedAt?: number;
 }
 
 /** A subscription as listed: with when its key expires (unix ms), absent for one stored before keys had a TTL. */
@@ -89,13 +91,14 @@ export async function spendNonce(kv: AlertsKv, id: string, ttlS: number): Promis
 const subKey = (chatId: number) => `sub:${chatId}`;
 
 /** Stores a subscription for SUB_TTL_S from now: every write is activity that renews it. */
-export async function putSubscription(kv: AlertsKv, sub: Subscription): Promise<void> {
+export async function putSubscription(kv: AlertsKv, sub: Subscription, nowMs = Date.now()): Promise<void> {
   const stored: Subscription = {
     address: sub.address,
     threshold: sub.threshold,
     chatId: sub.chatId,
     below: sub.below,
     ...(sub.fails && { fails: sub.fails, retryAt: sub.retryAt }),
+    touchedAt: nowMs,
   };
   const value = JSON.stringify(stored);
   await kv.put(subKey(sub.chatId), value, {
@@ -194,7 +197,13 @@ function toSubscription(v: unknown): Subscription | null {
   if (!link || typeof o.chatId !== 'number') return null;
   const below = o.below && typeof o.below === 'object' ? o.below : {};
   const failing = typeof o.fails === 'number' && o.fails > 0 && typeof o.retryAt === 'number';
-  return { ...link, chatId: o.chatId, below, ...(failing && { fails: o.fails, retryAt: o.retryAt }) };
+  return {
+    ...link,
+    chatId: o.chatId,
+    below,
+    ...(failing && { fails: o.fails, retryAt: o.retryAt }),
+    ...(typeof o.touchedAt === 'number' && { touchedAt: o.touchedAt }),
+  };
 }
 
 /** The cron's own state between runs. */

@@ -1,6 +1,7 @@
 // Telegram Bot API: sending alerts, and answering the webhook's commands.
 import type { Address } from 'viem';
 import { errorMessage, UPSTREAM_TIMEOUT_MS } from '../http';
+import { STATUS_RENEW_AFTER_S } from './config';
 import { MESSAGES, parseCommand, startedMessage, statusMessage, type PositionHealth } from './rules';
 import { consumeLink, deleteSubscription, getSubscription, moveSubscription, putSubscription, type AlertsKv } from './store';
 
@@ -53,7 +54,7 @@ export interface UpdateDeps {
  * Handles /start <token>, /stop and /status, the bot being removed from a chat, and a group's upgrade to a supergroup.
  * Returns the reply, or null for updates that need none.
  */
-export async function handleUpdate(update: TelegramUpdate, deps: UpdateDeps): Promise<WebhookReply | null> {
+export async function handleUpdate(update: TelegramUpdate, deps: UpdateDeps, nowMs = Date.now()): Promise<WebhookReply | null> {
   const member = update.my_chat_member;
   if (member) {
     const id = member.chat?.id;
@@ -86,7 +87,10 @@ export async function handleUpdate(update: TelegramUpdate, deps: UpdateDeps): Pr
     case 'status': {
       const sub = await getSubscription(deps.kv, chatId);
       if (!sub) return reply(chatId, MESSAGES.notLinked);
-      await putSubscription(deps.kv, sub); // activity: renews it
+      // Activity renews it, at most once a day so /status can't spend KV's writes, and a refused write never costs the reply.
+      if (sub.touchedAt === undefined || nowMs - sub.touchedAt >= STATUS_RENEW_AFTER_S * 1000) {
+        await putSubscription(deps.kv, sub, nowMs).catch(() => undefined);
+      }
       try {
         return reply(chatId, statusMessage(sub.address, sub.threshold, await deps.readPositions(sub.address)));
       } catch {

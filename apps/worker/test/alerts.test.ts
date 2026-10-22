@@ -196,7 +196,10 @@ describe('subscriptions', () => {
     kv.ops.length = 0;
     // With when each key expires.
     expect(await listSubscriptions(asKv(kv))).toEqual(
-      expect.arrayContaining([{ ...a, expiresAt: expect.any(Number) }, { ...b, expiresAt: expect.any(Number) }]),
+      expect.arrayContaining([
+        { ...a, touchedAt: expect.any(Number), expiresAt: expect.any(Number) },
+        { ...b, touchedAt: expect.any(Number), expiresAt: expect.any(Number) },
+      ]),
     );
     expect(kv.ops).toEqual(['list sub:']);
   });
@@ -237,7 +240,7 @@ describe('handleUpdate', () => {
       text: 'Alerts on for 0x48b8…9cF7 below health 1.15, Earn loops 1.02. /status to check, /stop to turn off.',
       link_preview_options: { is_disabled: true },
     });
-    expect(await getSubscription(asKv(kv), 42)).toEqual({ chatId: 42, address: ADDRESS, threshold: 1.15, below: {} });
+    expect(await getSubscription(asKv(kv), 42)).toEqual({ chatId: 42, address: ADDRESS, threshold: 1.15, below: {}, touchedAt: expect.any(Number) });
     // The token is spent.
     expect((await handleUpdate(update(`/start ${token}`, 7), deps(kv)))?.text).toBe(
       'That link has expired. Open Skate and turn on alerts again.',

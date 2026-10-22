@@ -88,6 +88,8 @@ export const LINK_STATUS_RATE_LIMIT = 200;
 export const SUB_TTL_S = 90 * 24 * 3600;
 /** The cron renews a subscription whose wallet holds a position once it is this close to its end: one write a cycle. */
 export const SUB_REFRESH_BEFORE_S = 7 * 24 * 3600;
+/** /status renews a subscription only when it was last written this long ago: at most one KV write a day per chat. */
+export const STATUS_RENEW_AFTER_S = 24 * 3600;
 
 /** While a position stays below its threshold, remind the subscriber this often. */
 export const REMIND_AFTER_MS = 4 * 60 * 60 * 1000;
