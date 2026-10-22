@@ -644,3 +644,50 @@ export function planRepay(p: { snap: MarketSnapshot; position: UserPosition; rep
     closes: false,
   };
 }
+
+/**
+ * Plan a withdrawal through the account with no sale and no repay: the most collateral that keeps the position at or
+ * under `targetLtv` (WAD, under the LLTV) at the oracle price, with interest accrued before inclusion covered. Send it
+ * with accountRepayTx (a withdraw-only repay). It is one round of the exit for when a sale through the account is
+ * refused (an oracle frozen far above the market): withdraw, sell from the wallet, repay with planRepay, again. The
+ * collateral coming out pays skate9's fee in the asset (`tradeFeeBps`). Everything comes out once there's no debt.
+ */
+export function planWithdraw(p: {
+  snap: MarketSnapshot;
+  position: UserPosition;
+  targetLtv: bigint;
+  tradeFeeBps?: number;
+  /** As in ProtectionOptions: the holder's account version, which rounds the fee. */
+  accountVersion?: AccountVersion;
+}): RepayPlan {
+  const { snap, position, targetLtv } = p;
+  if (targetLtv <= 0n || targetLtv >= snap.market.params.lltv) throw new Error(`Invalid target LTV: ${targetLtv}`);
+  if (position.collateral === 0n) throw new Error("Nothing to withdraw");
+  if (snap.oraclePrice <= 0n) throw new Error("No oracle price");
+  const owes = position.borrowShares > 0n;
+  let taken = position.collateral;
+  if (owes) {
+    // The least collateral whose oracle value (rounded down, as Morpho values it) keeps the debt, with its buffer, at
+    // or under the target.
+    const owed = bump(position.debt, ACCRUAL_BUFFER_BPS);
+    const value = mulDivUp(owed, WAD, targetLtv);
+    const keep = mulDivUp(value, ORACLE_PRICE_SCALE, snap.oraclePrice);
+    if (keep >= position.collateral) throw new Error("Nothing to withdraw: the position is already at that LTV");
+    taken = position.collateral - keep;
+  }
+  const fee = tradeFee(taken, p.tradeFeeBps ?? 0, feeRoundsUp(p.accountVersion ?? snap.accountVersion));
+  const skateFee = collateralValue(fee, snap.oraclePrice);
+  const collateral = position.collateral - taken;
+  return {
+    args: { pull: 0n, repayShares: 0n, withdrawCollateral: owes ? taken : maxUint256 },
+    preview: {
+      collateral,
+      debt: position.debt,
+      ...noSwap,
+      metrics: positionMetrics(snap.market, { collateral, debt: position.debt }, snap.oraclePrice),
+      ...(skateFee > 0n && { skateFee }),
+    },
+    returned: taken - fee,
+    closes: !owes,
+  };
+}

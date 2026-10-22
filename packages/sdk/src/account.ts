@@ -1,8 +1,19 @@
 import { concat, encodeFunctionData, getContractAddress, keccak256, maxUint256, pad, type Address, type Hex, type PublicClient } from "viem";
-import { accountAbi, accountAbiV71, accountAbiV8, accountFactoryAbi, vaultRouterAbi, type AccountVersion } from "./abis";
+import {
+  accountAbi,
+  accountAbiV71,
+  accountAbiV8,
+  accountFactoryAbi,
+  morphoAbi,
+  tokenAbi,
+  vaultRouterAbi,
+  type AccountVersion,
+} from "./abis";
 import type { DeleverageArgs, OpenArgs, RepayArgs, SignedAuthorization } from "./bundles";
 import type { AccountsDeployment, SkateDeployment, SkateMarket } from "./deployments";
 import { ORACLE_PRICE_SCALE } from "./math";
+import { planRepayClose } from "./plan";
+import type { MarketSnapshot, UserPosition } from "./reads";
 import { assertSkatePool, encodeRouterSwap, MAX_BUY_TOLERANCE_BPS, MAX_SELL_TOLERANCE_BPS, type SwapBounds } from "./swap";
 
 /**
@@ -335,6 +346,40 @@ export function accountRepayTx(ctx: AccountContext, a: RepayArgs): TxRequest {
     args: [{ market: ctx.market.params, pull: a.pull, repayShares: a.repayShares, withdrawCollateral: a.withdrawCollateral }],
   });
   return viaAccount(ctx.deployment, ctx.account, data);
+}
+
+/**
+ * Take collateral out with no repay and no sale (a withdraw-only repay; planWithdraw sizes it): `amount`, or
+ * maxUint256 for all of it once there's no debt. It pays skate9's fee in the asset, and pulls no USDG, so it works
+ * from an account whose USDG is frozen.
+ */
+export const accountWithdrawTx = (ctx: AccountContext, amount: bigint): TxRequest =>
+  accountRepayTx(ctx, { pull: 0n, repayShares: 0n, withdrawCollateral: amount });
+
+/**
+ * The exit for an account the loan token's issuer froze (it can't pull or receive USDG, so repay and reduce revert),
+ * sent from the owner's wallet in order: approve Morpho for the debt and its accrual buffer, repay the account's
+ * whole debt on Morpho directly (anyone may repay for anyone), then take every unit of collateral back with a
+ * withdraw-only repay. Repaying the planned shares means a repay of even one share by someone else first makes the
+ * Morpho step revert: read the position again and rebuild.
+ */
+export function frozenAccountExitTxs(
+  ctx: AccountContext,
+  snap: Pick<MarketSnapshot, "market" | "oraclePrice" | "accountVersion">,
+  position: UserPosition,
+): TxRequest[] {
+  const { deployment: d, market: m, account } = ctx;
+  const txs: TxRequest[] = [];
+  if (position.borrowShares > 0n) {
+    const pull = planRepayClose({ snap: snap as MarketSnapshot, position }).args.pull;
+    txs.push({ to: m.loan.address, data: encodeFunctionData({ abi: tokenAbi, functionName: "approve", args: [d.morpho, pull] }) });
+    txs.push({
+      to: d.morpho,
+      data: encodeFunctionData({ abi: morphoAbi, functionName: "repay", args: [m.params, 0n, position.borrowShares, account.address, "0x"] }),
+    });
+  }
+  txs.push(accountWithdrawTx(ctx, maxUint256));
+  return txs;
 }
 
 /** Add collateral without borrowing (lowers leverage): an open with nothing to swap, so no deadline to keep. */
