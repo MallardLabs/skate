@@ -1,5 +1,5 @@
 import { accountAbi, morphoAbi, positionMetrics, type MarketSnapshot } from "@skate/sdk";
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { getAddress, type Address, type PublicClient } from "viem";
 import { tokenIconUrl } from "../components/ui";
@@ -78,8 +78,16 @@ export interface AlertSettings {
   /** When the worker confirmed a chat pressed Start, and the level it watches (the worker keeps its own copy). */
   telegramLinkedAt?: number;
   telegramThreshold?: number;
-  /** A Telegram link opened but not started yet: its token (to ask the worker), when it expires, and its level. */
+  /**
+   * A Telegram link opened but not confirmed yet: its token (to ask the worker), when its time is up on this clock, and
+   * its level. Only the worker's answer ends it.
+   */
   telegramPending?: { token: string; expiresAt: number; threshold: number };
+  /**
+   * A link the worker reported gone that may have been used first (its used mark runs out too): Telegram may be on, so
+   * off still sends the signed unlink. Cleared by an unlink or a confirmed link.
+   */
+  telegramMaybeLinked?: true;
 }
 
 const DEFAULTS: AlertSettings = { enabled: false, threshold: 1.15, browser: false };
@@ -118,6 +126,7 @@ function sanitize(v: unknown): AlertSettings {
     ...(typeof o.telegramLinkedAt === "number" && { telegramLinkedAt: o.telegramLinkedAt }),
     ...(typeof o.telegramThreshold === "number" && { telegramThreshold: o.telegramThreshold }),
     ...(isPending(o.telegramPending) && { telegramPending: o.telegramPending }),
+    ...(o.telegramMaybeLinked === true && { telegramMaybeLinked: true }),
   };
 }
 
@@ -179,6 +188,10 @@ export function useAlertSettings(address: string | undefined) {
 /** Whether alerts will actually reach the user on some channel: Telegram counts once the worker confirmed the chat. */
 export const alertsActive = (s: AlertSettings, permission: NotificationPermission | "unsupported") =>
   s.enabled && ((s.browser && permission === "granted") || !!s.telegramLinkedAt);
+
+/** Whether Telegram may be sending this wallet's alerts: linked, waiting for Start, or gone unconfirmed. */
+export const telegramMaybeOn = (s: AlertSettings) =>
+  s.telegramLinkedAt !== undefined || s.telegramPending !== undefined || s.telegramMaybeLinked === true;
 
 /* ---------- Browser notifications ---------- */
 
@@ -379,19 +392,24 @@ async function signedPost(
 
 const appDomain = () => (typeof window === "undefined" ? "" : window.location.host);
 
-/** Ask the worker for a Telegram link: the t.me URL, its one-time token (for telegramLinkStatus) and its expiry. */
+/** How long a link waits for Start: the worker's LINK_TTL_S (apps/worker/src/alerts/config.ts). */
+export const LINK_TTL_MS = 15 * 60_000;
+
+/**
+ * Ask the worker for a Telegram link: the t.me URL, its one-time token (for telegramLinkStatus) and when its time is up
+ * on this clock (from when the answer arrived; the worker's expiresAt is on its own).
+ */
 export async function requestTelegramLink(
   address: string,
   threshold: number,
   sign: (message: string) => Promise<string>,
   domain = appDomain(),
 ): Promise<{ url: string; token: string; expiresAt: number }> {
-  const body = (await signedPost("/v1/alerts/telegram/link", "link", address, threshold, sign, domain)) as { url?: unknown; expiresAt?: unknown } | null;
+  const body = (await signedPost("/v1/alerts/telegram/link", "link", address, threshold, sign, domain)) as { url?: unknown } | null;
   if (typeof body?.url !== "string") throw new AlertsError(502, "No link in the response");
   const parsed = new URL(body.url);
   if (parsed.protocol !== "https:" && parsed.protocol !== "tg:") throw new AlertsError(502, "Unexpected link");
-  const expiresAt = typeof body.expiresAt === "number" ? body.expiresAt : Date.now() + 15 * 60_000;
-  return { url: parsed.href, token: parsed.searchParams.get("start") ?? "", expiresAt };
+  return { url: parsed.href, token: parsed.searchParams.get("start") ?? "", expiresAt: Date.now() + LINK_TTL_MS };
 }
 
 /** Whether a link is still waiting for Start, was used, or is gone. */
@@ -430,13 +448,34 @@ export const withLink = (s: AlertSettings, link: { token: string; expiresAt: num
   telegramPending: { token: link.token, expiresAt: link.expiresAt, threshold },
 });
 
-/** Settings after the worker's answer about the pending link: on once a chat pressed Start, dropped once it's gone. */
-export function withLinkStatus(s: AlertSettings, status: "pending" | "linked" | "expired", now = Date.now()): AlertSettings {
+/**
+ * A used link reads "linked" for LINK_TTL_MS from its use, then "expired" like an unused one. A link heard "pending"
+ * less than this long before it went counts as never used: the TTL less a margin for KV, which can serve a read up to
+ * a minute stale.
+ */
+const SURELY_UNUSED_MS = LINK_TTL_MS - 3 * 60_000;
+
+/**
+ * Settings after the worker's answer about the pending link `token` (ignored for any other): on once a chat pressed
+ * Start, dropped once it's gone. Gone may mean used and run out, unless this browser heard "pending" for it shortly
+ * before (`lastPendingAt`): then Telegram is marked as maybe on.
+ */
+export function withLinkStatus(
+  s: AlertSettings,
+  token: string,
+  status: "pending" | "linked" | "expired",
+  { now = Date.now(), lastPendingAt }: { now?: number; lastPendingAt?: number } = {},
+): AlertSettings {
   const p = s.telegramPending;
-  if (!p || status === "pending") return s;
+  if (!p || p.token !== token || status === "pending") return s;
   const rest = { ...s };
   delete rest.telegramPending;
-  return status === "linked" ? { ...rest, telegramLinkedAt: now, telegramThreshold: p.threshold } : rest;
+  if (status === "linked") {
+    delete rest.telegramMaybeLinked;
+    return { ...rest, telegramLinkedAt: now, telegramThreshold: p.threshold };
+  }
+  const unused = lastPendingAt !== undefined && now - lastPendingAt < SURELY_UNUSED_MS;
+  return unused ? rest : { ...rest, telegramMaybeLinked: true };
 }
 
 /** Settings once the worker unlinked every chat. */
@@ -445,17 +484,84 @@ export function withUnlinked(s: AlertSettings): AlertSettings {
   delete rest.telegramLinkedAt;
   delete rest.telegramThreshold;
   delete rest.telegramPending;
+  delete rest.telegramMaybeLinked;
   return rest;
 }
 
-/** Asks the worker about a pending link every few seconds until a chat presses Start or the link expires. */
-export function useTelegramLinkStatus(pending: AlertSettings["telegramPending"]) {
-  return useQuery({
+/** How often to ask about a pending link: in the background too, as the user is in Telegram meanwhile. */
+const LINK_POLL_MS = 5_000;
+/** Once its time is up here: the worker's clock and KV may lag this one, so ask until it says linked or expired. */
+const LINK_LATE_POLL_MS = 30_000;
+
+/**
+ * The query for a pending link's status. It runs until the worker gives a final answer, however late, and asks again
+ * when the tab comes back into view (TanStack's refetchOnWindowFocus).
+ */
+export function linkStatusQuery(pending: AlertSettings["telegramPending"]) {
+  return queryOptions({
     queryKey: ["alerts-link", FUNDING_API_URL, pending?.token ?? null],
-    enabled: !!pending && pending.expiresAt > Date.now(),
+    enabled: !!pending,
     queryFn: () => telegramLinkStatus(pending!.token),
-    refetchInterval: (q) => (q.state.data === "linked" || q.state.data === "expired" ? false : 3_000),
+    refetchInterval: (q) =>
+      q.state.data === "linked" || q.state.data === "expired"
+        ? false
+        : pending && pending.expiresAt <= Date.now()
+          ? LINK_LATE_POLL_MS
+          : LINK_POLL_MS,
+    refetchIntervalInBackground: true,
     retry: false,
     gcTime: 0,
   });
+}
+
+export const useTelegramLinkStatus = (pending: AlertSettings["telegramPending"]) => useQuery(linkStatusQuery(pending));
+
+/**
+ * The main switch going off: this browser stops at once. Telegram stops through the worker (`unlink`, signed, which
+ * shows its own error and returns false when it fails): then Telegram stays as it was, with its own Turn off. Only a
+ * worker that has no Telegram (`telegram` false, not just unknown) skips the unlink.
+ */
+export async function turnAlertsOff(
+  s: AlertSettings,
+  telegram: boolean | undefined,
+  update: (change: (s: AlertSettings) => AlertSettings) => void,
+  unlink: () => Promise<boolean>,
+): Promise<void> {
+  update((x) => ({ ...x, enabled: false }));
+  if (!telegramMaybeOn(s)) return;
+  if (telegram === false) update(withUnlinked);
+  else await unlink();
+}
+
+export type TelegramAction = "connect" | "update" | "off";
+
+/**
+ * The Telegram row: its hint and its button (null: none). `available` is the worker's config answer, undefined while
+ * unknown: Connect needs it, but a stop or a level change is offered whenever there may be something to change, and an
+ * error always shows.
+ */
+export function telegramRow(
+  s: AlertSettings,
+  { available, botUsername, error }: { available: boolean | undefined; botUsername?: string; error?: string | null },
+): { hint: string | null; action: TelegramAction | null } {
+  const linked = s.telegramLinkedAt !== undefined;
+  const tt = s.telegramThreshold;
+  const stale = linked && tt !== undefined && tt !== s.threshold;
+  const maybe = !linked && !s.telegramPending && s.telegramMaybeLinked === true;
+  const action: TelegramAction = linked ? (stale ? "update" : "off") : maybe ? "off" : "connect";
+  const hint = error
+    ? error
+    : s.telegramPending
+      ? "Press Start in Telegram to finish."
+      : maybe
+        ? "Not confirmed."
+        : stale
+          ? `Still at ${tt!.toFixed(2)}.`
+          : linked && tt !== undefined
+            ? `Below ${tt.toFixed(2)}`
+            : botUsername
+              ? `@${botUsername}`
+              : null;
+  if (available === false) return { hint: error ?? null, action: null };
+  return { hint, action: action === "connect" && !available ? null : action };
 }

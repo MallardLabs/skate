@@ -1,5 +1,5 @@
 import { Bell, Monitor, Send } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   alertsActive,
   alertsErrorText,
@@ -7,7 +7,10 @@ import {
   requestNotificationPermission,
   requestTelegramLink,
   setTelegramThreshold,
+  telegramMaybeOn,
+  telegramRow,
   THRESHOLDS,
+  turnAlertsOff,
   unlinkTelegram,
   useAlertSettings,
   useAlertsConfig,
@@ -41,14 +44,18 @@ export function AlertsButton() {
   const on = alertsActive(settings, permission);
   const close = useCallback(() => setOpen(false), []);
 
-  // Telegram is on only once the worker says a chat pressed Start on the link (or off once the link is gone).
+  // Telegram is on only once the worker says a chat pressed Start, and the link ends only on its answer, however late.
   const pending = settings.telegramPending;
-  const linkStatus = useTelegramLinkStatus(pending);
+  const { data: status, dataUpdatedAt } = useTelegramLinkStatus(pending);
+  const heardPending = useRef<{ token: string; at: number } | null>(null);
   useEffect(() => {
     if (!pending) return;
-    const status = pending.expiresAt <= Date.now() ? "expired" : linkStatus.data;
-    if (status === "linked" || status === "expired") update((s) => withLinkStatus(s, status));
-  }, [pending, linkStatus.data, update]);
+    if (status === "pending") heardPending.current = { token: pending.token, at: dataUpdatedAt };
+    if (status !== "linked" && status !== "expired") return;
+    const heard = heardPending.current;
+    const lastPendingAt = heard?.token === pending.token ? heard.at : undefined;
+    update((s) => withLinkStatus(s, pending.token, status, { lastPendingAt }));
+  }, [pending, status, dataUpdatedAt, update]);
 
   return (
     <div className="relative">
@@ -104,7 +111,6 @@ function AlertsPanel({
   const [linking, setLinking] = useState(false);
   const [tgError, setTgError] = useState<string | null>(null);
   const sign = (message: string) => signMessage(wagmiConfig, { message });
-  const telegramOn = settings.telegramLinkedAt !== undefined || settings.telegramPending !== undefined;
 
   /** Runs a signed Telegram request, showing the wallet's or the worker's refusal under Telegram. False if it failed. */
   const signed = async (run: () => Promise<void>): Promise<boolean> => {
@@ -130,17 +136,19 @@ function AlertsPanel({
     return p === "granted";
   };
 
+  const turnOffTelegram = () =>
+    signed(async () => {
+      await unlinkTelegram(address!, sign);
+      update(withUnlinked);
+    });
+
   const setEnabled = async (v: boolean) => {
-    // Off reaches the worker too: it stops every chat's Telegram alerts for this wallet (signed). Where the worker
-    // has no Telegram at all, there is nothing to stop.
-    if (!v && telegramOn && config.data?.telegram !== false) {
-      if (!(await signed(() => unlinkTelegram(address!, sign)))) return;
-      update((s) => ({ ...withUnlinked(s), enabled: false }));
-      return;
-    }
-    update((s) => ({ ...(v ? s : withUnlinked(s)), enabled: v }));
+    // Off reaches the worker too: it stops every chat's Telegram alerts for this wallet (signed). If that fails,
+    // Telegram stays on, with its error and a Turn off under the switch.
+    if (!v) return turnAlertsOff(settings, config.data?.telegram, update, turnOffTelegram);
+    update({ enabled: true });
     // First switch-on: turn on this browser too, while we still have the click to ask with.
-    if (v && !settings.browser && !settings.telegramLinkedAt && permission !== "unsupported" && permission !== "denied") {
+    if (!settings.browser && !settings.telegramLinkedAt && permission !== "unsupported" && permission !== "denied") {
       if (await askBrowser()) update({ browser: true });
     }
   };
@@ -166,11 +174,6 @@ function AlertsPanel({
     if (!ok) tab?.close();
   };
 
-  const turnOffTelegram = () => signed(async () => {
-    await unlinkTelegram(address!, sign);
-    update(withUnlinked);
-  });
-
   const updateTelegramLevel = () => signed(async () => {
     const threshold = settings.threshold;
     await setTelegramThreshold(address!, threshold, sign);
@@ -185,26 +188,21 @@ function AlertsPanel({
         ? "Blocked. Allow it in site settings."
         : "While skate9 is open";
 
-  const linked = settings.telegramLinkedAt !== undefined;
-  const tt = settings.telegramThreshold;
-  const stale = linked && tt !== undefined && tt !== settings.threshold;
-  const tgHint = tgError
-    ? tgError
-    : settings.telegramPending
-      ? "Press Start in Telegram to finish."
-      : stale
-        ? `Still at ${tt!.toFixed(2)}.`
-        : linked && tt !== undefined
-          ? `Below ${tt.toFixed(2)}`
-          : config.data?.botUsername
-            ? `@${config.data.botUsername}`
-            : null;
-  const tgAction = !linked
-    ? { label: "Connect", run: connectTelegram }
-    : stale
-      ? { label: "Update", run: updateTelegramLevel }
-      : { label: "Turn off", run: turnOffTelegram };
-  const tgAvailable = config.data?.telegram === true;
+  // Off while Telegram may still send alerts (its unlink failed): the stop and its error sit under the switch.
+  const stillOn = !settings.enabled && telegramMaybeOn(settings);
+  const tgShownError = stillOn ? null : tgError;
+  const tg = telegramRow(settings, {
+    available: config.data?.telegram,
+    botUsername: config.data?.botUsername,
+    error: tgShownError,
+  });
+  const tgAction =
+    tg.action &&
+    {
+      connect: { label: "Connect", run: connectTelegram },
+      update: { label: "Update", run: updateTelegramLevel },
+      off: { label: "Turn off", run: turnOffTelegram },
+    }[tg.action];
 
   return (
     <div role="group" aria-labelledby="alerts-title">
@@ -214,6 +212,14 @@ function AlertsPanel({
         </h2>
         <Toggle checked={settings.enabled} onChange={(v) => void setEnabled(v)} label="Liquidation alerts" />
       </div>
+      {stillOn && (
+        <TelegramStillOn
+          confirmed={settings.telegramLinkedAt !== undefined}
+          error={tgError}
+          busy={linking}
+          onTurnOff={() => void turnOffTelegram()}
+        />
+      )}
 
       <fieldset disabled={!settings.enabled} className={cn("mt-3.5 transition-opacity", !settings.enabled && "opacity-45")}>
         <legend className="text-[13px] font-medium text-ink-2">Alert me when health drops below</legend>
@@ -244,28 +250,66 @@ function AlertsPanel({
           <Send width={16} height={16} aria-hidden className="shrink-0 text-ink-2" />
           <div className="min-w-0 flex-1">
             <p className="text-sm font-medium">Telegram</p>
-            {tgAvailable && tgHint && (
-              <p role={tgError ? "alert" : undefined} className={cn("truncate text-xs", tgError ? "text-down" : "text-ink-3")}>
-                {tgHint}
+            {tg.hint && (
+              <p role={tgShownError ? "alert" : undefined} className={cn("truncate text-xs", tgShownError ? "text-down" : "text-ink-3")}>
+                {tg.hint}
               </p>
             )}
           </div>
           {config.isPending ? (
             <Skeleton className="h-7 w-[74px] rounded-full" />
-          ) : tgAvailable ? (
-            <button
-              type="button"
-              onClick={() => void tgAction.run()}
-              className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-line-strong bg-chip px-3 text-xs font-semibold transition-colors hover:bg-chip-hover"
-            >
-              {linking && <Spinner className="size-3" />}
+          ) : tgAction ? (
+            <ChipButton busy={linking} onClick={() => void tgAction.run()}>
               {tgAction.label}
-            </button>
+            </ChipButton>
           ) : (
             <span className="shrink-0 text-xs font-medium text-ink-3">Not available</span>
           )}
         </div>
       </fieldset>
     </div>
+  );
+}
+
+/** Under the main switch once it's off while Telegram may still send alerts: why the stop failed, and a retry. */
+export function TelegramStillOn({
+  confirmed,
+  error,
+  busy,
+  onTurnOff,
+}: {
+  confirmed: boolean;
+  error: string | null;
+  busy: boolean;
+  onTurnOff: () => void;
+}) {
+  return (
+    <div className="mt-3 flex items-center gap-2.5">
+      <Send width={16} height={16} aria-hidden className="shrink-0 text-ink-2" />
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-medium">{confirmed ? "Telegram still on" : "Telegram may be on"}</p>
+        {error && (
+          <p role="alert" className="truncate text-xs text-down">
+            {error}
+          </p>
+        )}
+      </div>
+      <ChipButton busy={busy} onClick={onTurnOff}>
+        Turn off
+      </ChipButton>
+    </div>
+  );
+}
+
+function ChipButton({ busy, onClick, children }: { busy: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-line-strong bg-chip px-3 text-xs font-semibold transition-colors hover:bg-chip-hover"
+    >
+      {busy && <Spinner className="size-3" />}
+      {children}
+    </button>
   );
 }
