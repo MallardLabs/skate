@@ -1,7 +1,8 @@
 import { deployments, usdToOraclePrice } from '@skate/sdk';
 import type { Address, Hex, PublicClient } from 'viem';
 import { describe, expect, it } from 'vitest';
-import { keeperSender, planPage, readTrimsAllowed, type TrimSnap } from '../src/trims/run';
+import { keeperSender } from '../src/keeper/send';
+import { planPage, readTrimsAllowed, type TrimSnap } from '../src/trims/run';
 
 const d = deployments[46630]!;
 const market = d.markets.find((m) => m.symbol === 'cbBTC')!;
@@ -63,6 +64,21 @@ describe('trims (DOS-3)', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('sends 30% over the gas estimate (B:L-31)', async () => {
+    const client = {
+      estimateGas: async () => 200_000n,
+      getTransactionCount: async () => 7,
+      estimateFeesPerGas: async () => ({ maxFeePerGas: 12_000_000n, maxPriorityFeePerGas: 0n }),
+    } as unknown as Pick<PublicClient, 'estimateGas' | 'getTransactionCount' | 'estimateFeesPerGas'>;
+    const gas: bigint[] = [];
+    const send = keeperSender(client, account(0xeee), async (tx) => {
+      gas.push(tx.gas);
+      return '0x01';
+    });
+    await send(account(1), '0x', 'trim');
+    expect(gas).toEqual([260_000n]);
+  });
+
   it("keeps counting the nonce when a trim's gas estimate reverts, and resyncs only after a failed send", async () => {
     const BAD = account(0xbad);
     let counts = 0;
@@ -75,7 +91,8 @@ describe('trims (DOS-3)', () => {
         counts++;
         return 7;
       },
-    } as unknown as Pick<PublicClient, 'estimateGas' | 'getTransactionCount'>;
+      estimateFeesPerGas: async () => ({ maxFeePerGas: 12_000_000n, maxPriorityFeePerGas: 0n }),
+    } as unknown as Pick<PublicClient, 'estimateGas' | 'getTransactionCount' | 'estimateFeesPerGas'>;
     const nonces: number[] = [];
     let failNext = false;
     const send = keeperSender(client, account(0xeee), async (tx) => {
@@ -87,16 +104,16 @@ describe('trims (DOS-3)', () => {
       return `0x${tx.nonce.toString(16).padStart(64, '0')}` as Hex;
     });
 
-    await send(account(1), '0x');
-    await expect(send(BAD, '0x')).rejects.toThrow('Unauthorized');
-    await send(account(2), '0x');
+    await send(account(1), '0x', 'trim');
+    await expect(send(BAD, '0x', 'trim')).rejects.toThrow('Unauthorized');
+    await send(account(2), '0x', 'trim');
     // Back to back, with no resync between: the reverting trim never took a nonce.
     expect(nonces).toEqual([7, 8]);
     expect(counts).toBe(1);
 
     failNext = true;
-    await expect(send(account(3), '0x')).rejects.toThrow('rpc down');
-    await send(account(4), '0x');
+    await expect(send(account(3), '0x', 'trim')).rejects.toThrow('rpc down');
+    await send(account(4), '0x', 'trim');
     expect(counts).toBe(2);
     expect(nonces).toEqual([7, 8, 7]);
   });

@@ -1,12 +1,13 @@
-import { createWalletClient, type Hex } from 'viem';
+import { createWalletClient, encodeFunctionData, type Address, type Hex, type PrivateKeyAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { robinhoodTestnet } from 'viem/chains';
 import { cacheGet, cachePut } from '../cache';
 import type { Env } from '../env';
 import type { KeeperAction, KeeperAlign, KeeperRunSummary } from '../types';
-import { readFeeds, shortError, testnetClient, testnetTransport } from './chain';
+import { mainnetClient, readFeeds, shortError, signingClient, signingTransport } from './chain';
 import { FEED_ABI, FEED_KEYS, feedMarketOpen, MARKET_MAKER_ABI, marketMaker, refreshSeconds, syrupApy, testnetFeeds } from './config';
 import { accruedRound, decideUpdate } from './decide';
+import { keeperSender, type Sender } from './send';
 
 const LAST_RUN_KEY = 'keeper:lastRun:v1';
 const RECEIPT_TIMEOUT_MS = 20_000;
@@ -26,6 +27,35 @@ export function normalizePrivateKey(pk: string | undefined): Hex | null {
   if (!s) return null;
   const hex = s.startsWith('0x') ? s : `0x${s}`;
   return /^0x[0-9a-fA-F]{64}$/.test(hex) ? (hex as Hex) : null;
+}
+
+/** Derived accounts, per isolate: deriving one costs a public-key computation, which status requests shouldn't redo. */
+const accounts = new Map<Hex, PrivateKeyAccount>();
+
+/** The keeper's account for a normalized key, derived once per isolate. Throws on a key outside the curve's range. */
+export function keeperAccount(pk: Hex): PrivateKeyAccount {
+  let a = accounts.get(pk);
+  if (!a) accounts.set(pk, (a = privateKeyToAccount(pk)));
+  return a;
+}
+
+/** The keeper's address for KEEPER_PK, or null when it is unset, malformed or can't sign. */
+export function keeperAddress(env: Pick<Env, 'KEEPER_PK'>): Address | null {
+  const pk = normalizePrivateKey(env.KEEPER_PK);
+  if (!pk) return null;
+  try {
+    return keeperAccount(pk).address;
+  } catch {
+    return null;
+  }
+}
+
+/** A sender for `account` on the signing RPC (see ./send.ts), and the client its reads and receipts go through. */
+export function signingSender(env: Env, account: PrivateKeyAccount) {
+  const client = signingClient(env);
+  const wallet = createWalletClient({ account, chain: robinhoodTestnet, transport: signingTransport(env) });
+  const send: Sender = keeperSender(client, account.address, (tx) => wallet.sendTransaction(tx));
+  return { client, send };
 }
 
 export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
@@ -52,25 +82,23 @@ export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
 
   const pk = normalizePrivateKey(env.KEEPER_PK);
   if (!pk) return finish(null, [], env.KEEPER_PK ? 'KEEPER_PK is malformed; skipping run' : 'KEEPER_PK not set; skipping run');
-  const account = privateKeyToAccount(pk);
+  const account = keeperAccount(pk);
 
   const configured = testnetFeeds(env);
   if (!FEED_KEYS.some((k) => configured[k])) {
     return finish(account.address, FEED_KEYS.map((feed) => ({ feed, action: 'skipped', reason: `FEED_${feed} not set` })));
   }
 
-  const snapshot = await readFeeds(env);
+  // The testnet side (the rounds the jump bound measures against, and the block) from the RPC the keeper signs from.
+  const { client: publicClient, send } = signingSender(env, account);
+  const snapshot = await readFeeds(env, { testnet: publicClient, mainnet: mainnetClient(env) });
   const blockTs = snapshot.testnetBlockTimestamp;
   if (blockTs === null) return finish(account.address, [], 'testnet RPC unavailable (no latest block)');
-
-  const publicClient = testnetClient(env);
-  const wallet = createWalletClient({ account, chain: robinhoodTestnet, transport: testnetTransport(env) });
 
   const refresh = BigInt(refreshSeconds(env));
   const nowMs = Date.now();
   const results: KeeperAction[] = [];
   const sent: { index: number; hash: Hex }[] = [];
-  let nonce: number | null = null;
 
   // Sequential sends with a locally tracked nonce: no reliance on the RPC's pending-nonce view between txs.
   for (const f of snapshot.feeds) {
@@ -105,15 +133,8 @@ export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
       continue;
     }
     try {
-      nonce ??= await publicClient.getTransactionCount({ address: account.address, blockTag: 'pending' });
-      const hash = await wallet.writeContract({
-        address: f.testnetAddress,
-        abi: FEED_ABI,
-        functionName: 'setAnswer',
-        args: [decision.answer, decision.publishedAt],
-        nonce,
-      });
-      nonce++;
+      const data = encodeFunctionData({ abi: FEED_ABI, functionName: 'setAnswer', args: [decision.answer, decision.publishedAt] });
+      const hash = await send(f.testnetAddress, data, 'feed');
       sent.push({ index: results.length, hash });
       results.push({
         feed: f.key,
@@ -127,7 +148,6 @@ export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
       });
     } catch (err) {
       results.push({ feed: f.key, action: 'failed', error: shortError(err) });
-      nonce = null; // resync from the chain before the next send
     }
   }
 
@@ -152,8 +172,7 @@ export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
       if (pools.length === 0) {
         align = { action: 'skipped', reason: 'pools at the oracle price' };
       } else {
-        nonce ??= await publicClient.getTransactionCount({ address: account.address, blockTag: 'pending' });
-        const hash = await wallet.writeContract({ address: mm, abi: MARKET_MAKER_ABI, functionName: 'alignAll', nonce });
+        const hash = await send(mm, encodeFunctionData({ abi: MARKET_MAKER_ABI, functionName: 'alignAll' }), 'align');
         const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
         align =
           receipt.status === 'success'

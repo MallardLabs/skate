@@ -12,12 +12,11 @@ import {
   type SkateDeployment,
   type TrimPlan,
 } from '@skate/sdk';
-import { createWalletClient, encodeFunctionData, maxUint256, parseAbi, type Address, type Hex, type PublicClient } from 'viem';
-import { privateKeyToAccount } from 'viem/accounts';
+import { encodeFunctionData, maxUint256, parseAbi, type Address, type Hex, type PublicClient } from 'viem';
 import { robinhoodTestnet } from 'viem/chains';
 import type { Env } from '../env';
-import { shortError, testnetClient, testnetTransport } from '../keeper/chain';
-import { normalizePrivateKey } from '../keeper/run';
+import { shortError } from '../keeper/chain';
+import { keeperAccount, normalizePrivateKey, signingSender } from '../keeper/run';
 import { keeperStore, nextStart, pageOrder, rotateStart } from '../state';
 import { redeemAllShares } from '../vaults/run';
 
@@ -67,9 +66,8 @@ export async function runTrims(env: Env): Promise<TrimAction[]> {
   const d: SkateDeployment | undefined = deployments[CHAIN_ID];
   const pk = normalizePrivateKey(env.KEEPER_PK);
   if (!d?.accounts || !pk) return [];
-  const keeper = privateKeyToAccount(pk);
-  const client = testnetClient(env) as PublicClient;
-  const wallet = createWalletClient({ account: keeper, chain: robinhoodTestnet, transport: testnetTransport(env) });
+  const keeper = keeperAccount(pk);
+  const { client, send } = signingSender(env, keeper);
   const started = Date.now();
   const overBudget = () => Date.now() - started > RUN_BUDGET_MS;
   const factory = d.accounts.factory;
@@ -100,7 +98,6 @@ export async function runTrims(env: Env): Promise<TrimAction[]> {
   const sent: { index: number; hash: Hex }[] = [];
   let balance: bigint | null = null;
   const approved = new Set<Address>();
-  const send = keeperSender(client, keeper.address, (tx) => wallet.sendTransaction(tx));
   let stoppedAt: number | null = null;
 
   scan: for (const page of pageOrder(first, pages)) {
@@ -144,12 +141,12 @@ export async function runTrims(env: Env): Promise<TrimAction[]> {
           const allowance = await client.readContract({ address: d.usdg, abi: tokenAbi, functionName: 'allowance', args: [keeper.address, pl] });
           if (allowance < maxUint256 / 2n) {
             // Once per market, ever: wait for it, since the trim's gas estimate needs it in place.
-            const hash = await send(d.usdg, encodeFunctionData({ abi: tokenAbi, functionName: 'approve', args: [pl, maxUint256] }));
+            const hash = await send(d.usdg, encodeFunctionData({ abi: tokenAbi, functionName: 'approve', args: [pl, maxUint256] }), 'approve');
             await client.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
           }
           approved.add(pl);
         }
-        const hash = await send(pl, encodeFunctionData({ abi: preLiquidationAbi, functionName: 'preLiquidate', args: [account, 0n, plan.repaidShares, '0x'] }));
+        const hash = await send(pl, encodeFunctionData({ abi: preLiquidationAbi, functionName: 'preLiquidate', args: [account, 0n, plan.repaidShares, '0x'] }), 'trim');
         balance -= plan.repaidAssets;
         sent.push({ index: actions.length, hash });
         actions.push({ account, symbol, action: 'trimmed', repaid: (Number(plan.repaidAssets) / 1e6).toFixed(2), txHash: hash });
@@ -178,7 +175,7 @@ export async function runTrims(env: Env): Promise<TrimAction[]> {
   for (const snap of snaps.filter((s) => s.market.vault)) {
     const symbol = snap.market.symbol;
     try {
-      const r = await redeemAllShares(client, wallet, snap.market.collateral.address, keeper.address);
+      const r = await redeemAllShares(client, send, snap.market.collateral.address, keeper.address);
       if (r.action === 'short') {
         console.error(`[trims] ${symbol}: vault has ${r.idle} USDG idle, short of the ${r.needed} the keeper's shares are worth; retrying next run`);
       } else if (r.action === 'sent') {
@@ -260,28 +257,4 @@ export async function readTrimsAllowed(
     const off = results[2 * t + 1];
     return authorized?.status === 'success' && authorized.result === true && !(off?.status === 'success' && off.result === true);
   });
-}
-
-/**
- * Sends from the keeper back to back, counting its nonce here. Each send's gas estimate runs first, so one that would
- * revert never reaches the chain and leaves the count alone; only a failed send makes the next resync from the chain.
- */
-export function keeperSender(
-  client: Pick<PublicClient, 'estimateGas' | 'getTransactionCount'>,
-  from: Address,
-  sendTransaction: (tx: { to: Address; data: Hex; gas: bigint; nonce: number }) => Promise<Hex>,
-): (to: Address, data: Hex) => Promise<Hex> {
-  let nonce: number | null = null;
-  return async (to, data) => {
-    const gas = await client.estimateGas({ account: from, to, data });
-    nonce ??= await client.getTransactionCount({ address: from, blockTag: 'pending' });
-    try {
-      const hash = await sendTransaction({ to, data, gas, nonce });
-      nonce++;
-      return hash;
-    } catch (err) {
-      nonce = null;
-      throw err;
-    }
-  };
 }

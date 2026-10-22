@@ -20,12 +20,12 @@ import {
   type Quoter,
   type SkateDeployment,
 } from '@skate/sdk';
-import { createWalletClient, encodeFunctionData, type Address, type Hex, type PublicClient } from 'viem';
-import { privateKeyToAccount } from 'viem/accounts';
+import { encodeFunctionData, type Address, type Hex, type PublicClient } from 'viem';
 import { robinhoodTestnet } from 'viem/chains';
 import type { Env } from '../env';
-import { shortError, testnetClient, testnetTransport } from '../keeper/chain';
-import { normalizePrivateKey } from '../keeper/run';
+import { shortError } from '../keeper/chain';
+import { keeperAccount, normalizePrivateKey, signingSender } from '../keeper/run';
+import type { SendKind } from '../keeper/send';
 import { keeperStore, nextEntry, rotateStart } from '../state';
 import { sequencerGate } from './sequencer';
 
@@ -86,9 +86,7 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
   const d: SkateDeployment | undefined = deployments[CHAIN_ID];
   const pk = normalizePrivateKey(env.KEEPER_PK);
   if (!d?.accounts || !pk) return [];
-  const keeper = privateKeyToAccount(pk);
-  const client = testnetClient(env);
-  const wallet = createWalletClient({ account: keeper, chain: robinhoodTestnet, transport: testnetTransport(env) });
+  const { client, send: sendTx } = signingSender(env, keeperAccount(pk));
 
   const factory = d.accounts.factory;
   const store = keeperStore(env);
@@ -107,9 +105,8 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
   const started = Date.now();
   const overBudget = () => Date.now() - started > RUN_BUDGET_MS;
 
-  const send = async (to: Address, data: Hex): Promise<Hex> => {
-    const gas = ((await client.estimateGas({ account: keeper.address, to, data })) * 13n) / 10n;
-    const hash = await wallet.sendTransaction({ to, data, gas });
+  const send = async (to: Address, data: Hex, kind: SendKind): Promise<Hex> => {
+    const hash = await sendTx(to, data, kind);
     const r = await client.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
     if (r.status !== 'success') throw new Error(`tx ${hash} reverted`);
     return hash;
@@ -178,7 +175,7 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
         }
         try {
           if (now > o.deadline) {
-            const txHash = await send(account, encodeFunctionData({ abi: accountAbi, functionName: 'expireOrder', args: [o.market.id] }));
+            const txHash = await send(account, encodeFunctionData({ abi: accountAbi, functionName: 'expireOrder', args: [o.market.id] }), 'expire');
             delete backoff[key];
             actions.push({ account, symbol, action: 'expired', chunk, txHash });
             continue;
@@ -195,7 +192,7 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
           if (snap.openCheck === 'unlisted' || (position.collateral === 0n && position.borrowShares === 0n)) {
             // Nothing is bought: the leg is a placeholder the account never calls.
             const tx = fillChunkTx(account, o.market, 0n, marketLeg(d, o.market, o.market.loan.address, account, { minAmountOut: 1n, minPriceX36: 1n, deadline: block.timestamp + 300n }, 1n));
-            const txHash = await send(tx.to, tx.data);
+            const txHash = await send(tx.to, tx.data, 'fill');
             delete backoff[key];
             actions.push({ account, symbol, action: 'expired', chunk, txHash, reason: 'order ended' });
             continue;
@@ -235,7 +232,7 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
             swapIn,
           );
           const tx = fillChunkTx(account, o.market, minOut, leg);
-          const txHash = await send(tx.to, tx.data);
+          const txHash = await send(tx.to, tx.data, 'fill');
           delete backoff[key];
           actions.push({ account, symbol, action: 'filled', chunk, txHash });
         } catch (err) {

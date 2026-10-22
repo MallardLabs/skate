@@ -123,16 +123,20 @@ export interface FeedsSnapshot {
   testnetBlockTimestamp: bigint | null;
 }
 
-/** One Multicall3 batch per chain: latestRoundData() + decimals() for every feed, plus the latest testnet block. */
-export async function readFeeds(env: Env): Promise<FeedsSnapshot> {
+/**
+ * One Multicall3 batch per chain: latestRoundData() + decimals() for every feed, plus the latest testnet block. The
+ * clients default to the env's lists; the keeper passes its signing client for the testnet side.
+ */
+export async function readFeeds(env: Env, clients: { testnet?: PublicClient; mainnet?: PublicClient } = {}): Promise<FeedsSnapshot> {
   const testAddrs = testnetFeeds(env);
   const testKeys = FEED_KEYS.filter((k) => testAddrs[k]);
   const mainKeys = FEED_KEYS.filter((k) => MAINNET_FEEDS[k]);
+  const testnet = clients.testnet ?? testnetClient(env);
 
   const [mainRes, testRes, blockRes] = await Promise.allSettled([
-    readRounds(mainnetClient(env), mainKeys.map((k) => MAINNET_FEEDS[k]!)),
-    testKeys.length ? readRounds(testnetClient(env), testKeys.map((k) => testAddrs[k]!)) : Promise.resolve([]),
-    testKeys.length ? testnetClient(env).getBlock({ blockTag: 'latest' }) : Promise.resolve(null),
+    readRounds(clients.mainnet ?? mainnetClient(env), mainKeys.map((k) => MAINNET_FEEDS[k]!)),
+    testKeys.length ? readRounds(testnet, testKeys.map((k) => testAddrs[k]!)) : Promise.resolve([]),
+    testKeys.length ? testnet.getBlock({ blockTag: 'latest' }) : Promise.resolve(null),
   ]);
 
   const feeds = FEED_KEYS.map((key): FeedSnapshot => {

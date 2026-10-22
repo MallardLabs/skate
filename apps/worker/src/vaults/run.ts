@@ -1,11 +1,11 @@
 import { deployments, type SkateDeployment } from '@skate/sdk';
-import { createWalletClient, parseAbi, type Address, type Hex, type PublicClient, type WalletClient } from 'viem';
-import { privateKeyToAccount } from 'viem/accounts';
+import { encodeFunctionData, parseAbi, type Address, type Hex, type PublicClient } from 'viem';
 import { robinhoodTestnet } from 'viem/chains';
 import type { Env } from '../env';
-import { mainnetClient, shortError, testnetClient, testnetTransport } from '../keeper/chain';
+import { mainnetClient, shortError } from '../keeper/chain';
 import { MAINNET_VAULTS } from '../keeper/config';
-import { normalizePrivateKey } from '../keeper/run';
+import { keeperAccount, normalizePrivateKey, signingSender } from '../keeper/run';
+import type { Sender } from '../keeper/send';
 
 /**
  * Testnet vault markets (spUSDG) use a mock Spark vault whose savings rate (`vsr`) the keeper sets. This step keeps it
@@ -52,9 +52,7 @@ export async function runVaultRates(env: Env, opts: { deployment?: SkateDeployme
   const pk = normalizePrivateKey(env.KEEPER_PK);
   const vaults = d ? followedVaults(d) : [];
   if (!pk || vaults.length === 0) return [];
-  const account = privateKeyToAccount(pk);
-  const client = testnetClient(env);
-  const wallet = createWalletClient({ account, chain: robinhoodTestnet, transport: testnetTransport(env) });
+  const { client, send } = signingSender(env, keeperAccount(pk));
 
   const actions: VaultRateAction[] = [];
   for (const v of vaults) {
@@ -69,7 +67,7 @@ export async function runVaultRates(env: Env, opts: { deployment?: SkateDeployme
         actions.push({ symbol: v.symbol, action: 'skipped', reason: decision.reason });
         continue;
       }
-      const hash = await wallet.writeContract({ address: v.testnet, abi: SPARK_VAULT_ABI, functionName: 'setVsr', args: [mainnetVsr] });
+      const hash = await send(v.testnet, encodeFunctionData({ abi: SPARK_VAULT_ABI, functionName: 'setVsr', args: [mainnetVsr] }), 'vsr');
       const receipt = await client.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
       actions.push(
         receipt.status === 'success'
@@ -94,7 +92,7 @@ export type RedeemResult = { action: 'none' } | { action: 'short'; idle: bigint;
  * market's collateral, so its USDG comes back for the next trim. Nothing to do when it holds none; 'short' (no
  * transaction) when the vault doesn't hold that much USDG idle, as Spark's may not: the shares wait for a later run.
  */
-export async function redeemAllShares(client: PublicClient, wallet: WalletClient, vault: Address, owner: Address): Promise<RedeemResult> {
+export async function redeemAllShares(client: PublicClient, send: Sender, vault: Address, owner: Address): Promise<RedeemResult> {
   const shares = await client.readContract({ address: vault, abi: SPARK_VAULT_ABI, functionName: 'balanceOf', args: [owner] });
   if (shares === 0n) return { action: 'none' };
   const [asset, needed] = await Promise.all([
@@ -103,13 +101,6 @@ export async function redeemAllShares(client: PublicClient, wallet: WalletClient
   ]);
   const idle = await client.readContract({ address: asset, abi: ERC20_ABI, functionName: 'balanceOf', args: [vault] });
   if (idle < needed) return { action: 'short', idle, needed };
-  const hash = await wallet.writeContract({
-    address: vault,
-    abi: SPARK_VAULT_ABI,
-    functionName: 'redeem',
-    args: [shares, owner, owner],
-    account: wallet.account!,
-    chain: wallet.chain,
-  });
+  const hash = await send(vault, encodeFunctionData({ abi: SPARK_VAULT_ABI, functionName: 'redeem', args: [shares, owner, owner] }), 'redeem');
   return { action: 'sent', hash };
 }

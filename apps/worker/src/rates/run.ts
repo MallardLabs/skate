@@ -1,12 +1,10 @@
 import type { SkateDeployment } from '@skate/sdk';
-import { createWalletClient, maxUint256, type Hex } from 'viem';
-import { privateKeyToAccount } from 'viem/accounts';
-import { robinhoodTestnet } from 'viem/chains';
+import { encodeFunctionData, maxUint256, type Hex } from 'viem';
 import { cacheGet, cachePut } from '../cache';
 import type { Env } from '../env';
 import { errorMessage } from '../http';
-import { shortError, testnetClient, testnetTransport } from '../keeper/chain';
-import { normalizePrivateKey } from '../keeper/run';
+import { shortError } from '../keeper/chain';
+import { keeperAccount, normalizePrivateKey, signingSender } from '../keeper/run';
 import type { RateMove, RatesRunSummary } from '../types';
 import { readRates, ratesDeployment } from './chain';
 import { ERC20_ABI, MORPHO_RATES_ABI, rampUtilization, rateTargets, type RateTargets } from './config';
@@ -51,29 +49,32 @@ export async function runRates(env: Env, opts: { deployment?: SkateDeployment | 
   if (!targets) return finish(null, [], 'RATE_TARGETS not set; rate keeper off');
   const pk = normalizePrivateKey(env.KEEPER_PK);
   if (!pk) return finish(null, [], 'KEEPER_PK not set or malformed; skipping run');
-  const account = privateKeyToAccount(pk);
+  const account = keeperAccount(pk);
   const d = opts.deployment === undefined ? ratesDeployment() : opts.deployment;
   if (!d) return finish(account.address, [], 'no testnet deployment in @skate/sdk yet (MigrateToUniswap, then sync-deployments)');
 
-  const client = testnetClient(env);
-  const wallet = createWalletClient({ account, chain: robinhoodTestnet, transport: testnetTransport(env) });
+  // Every read here sizes a borrow or a repay, so all of it comes from the RPC the keeper signs from.
+  const { client, send: sendTx } = signingSender(env, account);
 
   // A transaction still pending (an earlier move, or a price keeper receipt that timed out) means the state read below
   // may be about to change. Moving on top of it could double a move, so wait for the next run.
-  const [mined, pending] = await Promise.all([
-    client.getTransactionCount({ address: account.address, blockTag: 'latest' }),
-    client.getTransactionCount({ address: account.address, blockTag: 'pending' }),
-  ]);
-  if (pending > mined) return finish(account.address, [], 'keeper has unconfirmed transactions; waiting for the next run');
-
   const ramp = rampUtilization(env);
-  const snap = await readRates(client, d, targets, account.address, ramp);
+  let snap: Awaited<ReturnType<typeof readRates>>;
+  try {
+    const [mined, pending] = await Promise.all([
+      client.getTransactionCount({ address: account.address, blockTag: 'latest' }),
+      client.getTransactionCount({ address: account.address, blockTag: 'pending' }),
+    ]);
+    if (pending > mined) return finish(account.address, [], 'keeper has unconfirmed transactions; waiting for the next run');
+    snap = await readRates(client, d, targets, account.address, ramp);
+  } catch (err) {
+    return finish(account.address, [], `testnet RPC unavailable: ${shortError(err)}`);
+  }
   let usdgLeft = snap.keeperUsdg;
   let allowance = snap.keeperAllowance;
-  let nonce = pending;
   const moves: RateMove[] = [];
 
-  const send = async (hash: Hex) => {
+  const confirmed = async (hash: Hex) => {
     const receipt = await client.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
     if (receipt.status !== 'success') throw new Error(`tx ${hash} reverted`);
   };
@@ -99,37 +100,28 @@ export async function runRates(env: Env, opts: { deployment?: SkateDeployment | 
     try {
       let hash: Hex;
       if (decision.action === 'borrow') {
-        hash = await wallet.writeContract({
-          address: d.morpho,
+        const data = encodeFunctionData({
           abi: MORPHO_RATES_ABI,
           functionName: 'borrow',
           args: [s.market.params, decision.amount, 0n, account.address, account.address],
-          nonce,
         });
+        hash = await sendTx(d.morpho, data, 'borrow');
       } else {
         if (allowance < decision.amount) {
-          const approval = await wallet.writeContract({
-            address: d.usdg,
-            abi: ERC20_ABI,
-            functionName: 'approve',
-            args: [d.morpho, maxUint256],
-            nonce: nonce++,
-          });
-          await send(approval);
+          const approval = encodeFunctionData({ abi: ERC20_ABI, functionName: 'approve', args: [d.morpho, maxUint256] });
+          await confirmed(await sendTx(d.usdg, approval, 'approve'));
           allowance = maxUint256;
         }
         // Clearing the whole debt goes by shares (no dust left), when the keeper can cover a little interest on top.
         const all = decision.amount >= s.keeperDebt && usdgLeft > s.keeperDebt + s.keeperDebt / 1000n;
-        hash = await wallet.writeContract({
-          address: d.morpho,
+        const data = encodeFunctionData({
           abi: MORPHO_RATES_ABI,
           functionName: 'repay',
           args: [s.market.params, all ? 0n : decision.amount, all ? s.keeperBorrowShares : 0n, account.address, '0x'],
-          nonce,
         });
+        hash = await sendTx(d.morpho, data, 'repay');
       }
-      nonce++;
-      await send(hash);
+      await confirmed(hash);
       usdgLeft = decision.action === 'borrow' ? usdgLeft + decision.amount : usdgLeft - decision.amount;
       moves.push({
         market,
@@ -141,7 +133,6 @@ export async function runRates(env: Env, opts: { deployment?: SkateDeployment | 
       });
     } catch (err) {
       moves.push({ market, action: 'failed', error: shortError(err) });
-      nonce = await client.getTransactionCount({ address: account.address, blockTag: 'pending' });
     }
   }
 
