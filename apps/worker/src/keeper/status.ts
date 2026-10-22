@@ -37,7 +37,8 @@ export async function keeperStatus(env: Env, ctx?: WaitUntil): Promise<KeeperSta
 function sequencerStatus(state: SequencerState): SequencerStatus {
   const gate = gateFromState(state, Date.now());
   return {
-    fills: gate.fill,
+    fill: gate.fill,
+    down: gate.down,
     ...(gate.reason && { reason: gate.reason }),
     ...(state.downSince !== undefined && { downSince: state.downSince }),
     ...(state.resumedAt !== undefined && { resumedAt: state.resumedAt }),

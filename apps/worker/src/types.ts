@@ -175,7 +175,10 @@ export interface KeeperStatusResponse {
  * RPC it has: fills stop while the sequencer is down and for an hour after it comes back.
  */
 export interface SequencerStatus {
-  fills: boolean;
+  /** Whether chunk fills may run now. */
+  fill: boolean;
+  /** Every RPC's head lags: the sequencer looks halted. */
+  down: boolean;
   /** Why fills are off. */
   reason?: string;
   /** Unix ms: since when every RPC's head has lagged, while it does. */

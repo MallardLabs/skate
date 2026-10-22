@@ -50,12 +50,12 @@ describe('/v1/keeper/status', () => {
     const downSince = Date.now() - 120_000;
     await kv.put('sequencer:v2', JSON.stringify({ downSince, seen: { at: downSince - 60_000, block: '1', ts: 1 } }));
     const status = await keeperStatus({ KEEPER: asKv(kv), TESTNET_RPC_URL: RPC, MAINNET_RPC_URL: RPC });
-    expect(status.sequencer).toEqual({ fills: false, reason: 'sequencer down for 2 min', downSince, seenAt: downSince - 60_000 });
+    expect(status.sequencer).toEqual({ fill: false, down: true, reason: 'sequencer down for 2 min', downSince, seenAt: downSince - 60_000 });
   });
 
   it('says fills are on with no outage recorded, and no session on a factory without one', async () => {
     const status = await keeperStatus({ KEEPER: asKv(fakeKv()), TESTNET_RPC_URL: RPC, MAINNET_RPC_URL: RPC });
-    expect(status.sequencer).toEqual({ fills: true });
+    expect(status.sequencer).toEqual({ fill: true, down: false });
     expect(status.session).toBeNull();
   });
 });
