@@ -16,6 +16,7 @@ import {SkateMarketMaker} from "../src/mocks/SkateMarketMaker.sol";
 /// Optional env: LAB_PRICE_USD (8 decimals, default $100), LAB_LLTV (WAD, default 0.77e18, NVDA's).
 contract DeployLiquidationLab is Script, SkateSystem {
     function run() external {
+        requireTestnet();
         string memory path = string.concat("deployments/", vm.toString(block.chainid), ".json");
         string memory json = vm.readFile(path);
 
