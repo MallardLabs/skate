@@ -37,9 +37,14 @@ describe("exit without skate9 (B:L-41, B:I-11, B:M-2)", () => {
     for (const sig of sends) expect(DEPLOYED, sig).toHaveProperty(toFunctionSelector(sig));
   });
 
-  it("lists the current and previous account factories", () => {
-    expect(exitDoc).toContain(deployment.accountFactory);
-    expect(exitDoc).toContain(deployment.previousAccountFactory);
+  it("lists every account factory in the deployment file, by version", () => {
+    // A new version's deploy adds a row here too: this fails until the page lists it.
+    const factories = [
+      { factory: deployment.accountFactory, version: deployment.accountVersion ?? 8 },
+      { factory: deployment.previousAccountFactory, version: deployment.previousAccountVersion ?? 7.1 },
+      ...(deployment.olderAccountFactories ?? []),
+    ];
+    for (const f of factories) expect(exitDoc).toContain(`| ${f.version} | \`${f.factory}\` |`);
     expect(exitDoc).toContain(deployment.morpho);
     expect(exitDoc).toContain(deployment.usdg);
   });
