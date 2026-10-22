@@ -42,6 +42,7 @@ import {
   useRefreshSkate,
   useSkateClient,
   useSnapshots,
+  useTrimState,
   useWalletState,
 } from "../../lib/skate";
 import { useTxRunner } from "../../lib/tx";
@@ -199,6 +200,9 @@ export function useTrade(market: SkateMarket) {
   const position = existing ?? ZERO;
   // skate9's fee on each trade: the current account version's.
   const tradeFeeBps = snap ? tradeFeeBpsFor(snap, holder) : 0;
+  // The account's owner switched trims off on this market: an open keeps them off.
+  const trimState = useTrimState(holder?.kind === "account" && holder.deployed ? holder.address : undefined, market, !!snap?.trims);
+  const trimsOff = !!trimState.data?.off;
   const wallet = useWalletState(market, holder);
   const quoter = useQuoter();
   const refresh = useRefreshSkate();
@@ -419,6 +423,8 @@ export function useTrade(market: SkateMarket) {
     holder,
     /** skate9's fee on this trade, in bps (0 for the wallet). */
     tradeFeeBps,
+    /** Trims are switched off on this market: the summary doesn't show where they'd start. */
+    trimsOff,
     snap,
     snapsError: snaps.isError && !snap,
     wallet: wallet.data,

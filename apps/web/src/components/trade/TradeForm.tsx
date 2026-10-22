@@ -218,7 +218,7 @@ function Summary({ t, cmp, onCompare }: { t: Trade; cmp: CostCompare | null; onC
       >
         {met.liquidationPrice !== null ? fmtPrice(met.liquidationPrice) : "None"}
       </Row>
-      {snap.trims && met.liquidationPrice !== null && <TrimsRow snap={snap} liq={met.liquidationPrice} lltv={t.lltv} />}
+      {snap.trims && !t.trimsOff && met.liquidationPrice !== null && <TrimsRow snap={snap} liq={met.liquidationPrice} lltv={t.lltv} />}
       <Row k="Borrow APY" className="lg:hidden">
         {fmtPct(snap.borrowApy)}
       </Row>

@@ -33,6 +33,8 @@ import { PayoffColumn, type PreviewProps } from "./PayoffColumn";
 export interface TabProps {
   view: PositionView;
   metrics: PositionMetrics;
+  /** Trims act on this position: the preview shows where they start. */
+  trims: boolean;
   onBusy: (busy: boolean) => void;
   onShare: () => void;
 }
@@ -78,7 +80,7 @@ function ActionSlot({ runner, button }: { runner: ReturnType<typeof useTxRunner>
 
 /* ---------- Leverage ---------- */
 
-export function LeverageTab({ view, metrics, onBusy, onShare }: TabProps) {
+export function LeverageTab({ view, metrics, trims, onBusy, onShare }: TabProps) {
   const { market, snap, position } = view;
   const ctx = useActionContext(view);
   const fees = feeOptions(view);
@@ -218,6 +220,7 @@ export function LeverageTab({ view, metrics, onBusy, onShare }: TabProps) {
           after={p ? { metrics: p.preview.metrics, debt: p.preview.debt } : null}
           swapCost={p ? p.preview.swapCost : null}
           skateFee={tradeFeeBps > 0 ? (p ? (p.preview.skateFee ?? 0n) : null) : undefined}
+          trims={trims}
           dim={!!p && !ready}
           onShare={onShare}
         />
@@ -295,7 +298,7 @@ function AmountField({
   );
 }
 
-export function AddTab({ view, metrics, onBusy, onShare }: TabProps) {
+export function AddTab({ view, metrics, trims, onBusy, onShare }: TabProps) {
   const { market, snap, position } = view;
   const ctx = useActionContext(view);
   const fees = feeOptions(view);
@@ -473,6 +476,7 @@ export function AddTab({ view, metrics, onBusy, onShare }: TabProps) {
           after={p ? { metrics: p.preview.metrics, debt: p.preview.debt } : null}
           swapCost={p ? p.preview.swapCost : null}
           skateFee={tradeFeeBps > 0 ? (p ? (p.preview.skateFee ?? 0n) : null) : undefined}
+          trims={trims}
           dim={!!p && !ready}
           onShare={onShare}
         />
@@ -494,7 +498,7 @@ function SummaryRow({ k, v, big }: { k: string; v: ReactNode; big?: boolean }) {
 
 type CloseWith = "swap" | "wallet";
 
-export function CloseTab({ view, metrics, onBusy, onShare, onClosed }: TabProps & { onClosed: (hash: Hash, chainId: number) => void }) {
+export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: TabProps & { onClosed: (hash: Hash, chainId: number) => void }) {
   const { market, snap, position } = view;
   const ctx = useActionContext(view);
   const fees = feeOptions(view);
@@ -708,6 +712,7 @@ export function CloseTab({ view, metrics, onBusy, onShare, onClosed }: TabProps 
           after={method === "wallet" ? (repay && { metrics: repay.preview.metrics, debt: 0n }) : p ? { metrics: p.preview.metrics, debt: p.preview.debt } : null}
           swapCost={method === "wallet" ? 0n : p ? p.preview.swapCost : null}
           skateFee={tradeFeeBps > 0 ? (method === "wallet" ? (repay?.preview.skateFee ?? 0n) : p ? (p.preview.skateFee ?? 0n) : null) : undefined}
+          trims={trims}
           dim={method === "swap" && !!p && !ready}
           onShare={onShare}
         />

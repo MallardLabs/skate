@@ -4,11 +4,12 @@ import { ArrowRight, ArrowRightLeft, Info } from "lucide-react";
 import { useCallback, useState } from "react";
 import type { Hash } from "viem";
 import { cn } from "../../lib/cn";
-import { canAdd, exitsHere, placeOf, type PositionView } from "../../lib/skate";
+import { canAdd, exitsHere, placeOf, trimsOn, useTrimState, type PositionView } from "../../lib/skate";
 import { FeeRiseNotice, FrozenPriceNotice } from "../MarketNotices";
 import { Notice, Segmented } from "../ui";
 import { SLOT } from "./actions";
 import { AddTab, CloseTab, LeverageTab } from "./ManageTabs";
+import { TrimsControl, trimsApply } from "./TrimsControl";
 
 export type ManageTab = "leverage" | "add" | "close";
 
@@ -48,7 +49,11 @@ export function ManagePanel({
     },
     [onBusy],
   );
-  const props = { view, metrics, onBusy: reportBusy, onShare };
+  // Where trims start shows only where they act: the account's trimmer is the market's pinned one, and not off.
+  const account = view.holder.kind === "account" && view.holder.deployed ? view.holder.address : undefined;
+  const trimState = useTrimState(account, view.market, trimsApply(view));
+  const trims = trimsApply(view) && (account ? trimsOn(trimState.data, view.snap) : true);
+  const props = { view, metrics, trims, onBusy: reportBusy, onShare };
   if (!exitsHere(view)) return <NothingHere view={view} />;
   const grows = canAdd(view);
   const shown = grows ? tab : tab === "add" ? "leverage" : tab;
@@ -74,6 +79,9 @@ export function ManagePanel({
         ) : (
           <CloseTab key="close" {...props} onClosed={onClosed} />
         )}
+      </div>
+      <div className={cn(busy && "opacity-50")} inert={busy}>
+        <TrimsControl view={view} className="mt-5 border-t border-line pt-4" />
       </div>
     </div>
   );
