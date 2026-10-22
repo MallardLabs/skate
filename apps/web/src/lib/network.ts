@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { fallback, http, type Chain, type HttpTransportConfig } from "viem";
 
 /**
- * Which network the app shows. Testnet is the full app; mainnet is a read-only view of the Thesis curation vault and
+ * Which network the app shows. Testnet is the full app; mainnet is a read-only view of a curation vault and
  * its markets (skate9 has no contracts there yet). Remembered per browser.
  */
 export type ViewNetwork = "testnet" | "mainnet";
