@@ -25,7 +25,7 @@ No loop rounds and no flash loan: Morpho credits collateral before running the c
 **MEV and sandwich protection.** The swap is the only part of a bundle a searcher can trade against. Its limits are anchored to the Morpho (Chainlink) oracle, not to the pool's quote:
 
 - **At planning** (`@skate/sdk`): refuses if the quote is more than 1.5% worse than the oracle value (`PriceDeviationError`), and refuses to add leverage on a stale price (`StalePriceError`; reducing and closing still work).
-- **In the router call:** `amountOutMinimum` is the quote less slippage (on opens, the oracle-sized target), raised to the oracle limit on what is sold; `minHopPriceX36` is the same limit per unit; the deadline is 10 minutes. Anything worse, or later, reverts the whole bundle. Pools with hooks are refused.
+- **In the router call:** `amountOutMinimum` is the quote less slippage (on opens, the oracle-sized target), raised to the oracle limit on what is sold; `minHopPriceX36` is the same limit per unit; the deadline is 10 minutes. Anything worse, or later, reverts the whole bundle. The SDK refuses pools with hooks, and from account v9 the factory won't guard a hooked or uninitialized pool.
 - **The bound:** a sandwich after you sign can take at most your slippage (0.3% by default) below the quote. Nothing, including a pool pushed before you quote, can fill more than deviation + slippage (1.8%) below the oracle value of the swap.
 - **Leverage:** the swap is about (L−1)× equity when opening from the asset or closing to it, and L× when opening from USDG or closing to USDG, so in equity terms the worst case is 1.8% times that. `maxEquityLossBps` (e.g. 200 = 2% of equity) tightens the on-chain limit to cap it.
 
@@ -46,7 +46,9 @@ Robinhood Chain sequences first-come, first-served with no public mempool, so a 
 | Uniswap v4 PoolManager, V4Quoter, UniversalRouter 2.1.1 | official Robinhood Chain deployments (built from `Uniswap/universal-router` 2.1.1 source on local chains) | audited, unmodified |
 | `SkateMockToken`, `SkateMockFeed`, `SkateMarketMaker` | `contracts/src/mocks` | **testnet-only mocks** (the market maker seeds the pools and arbitrages them back to the oracle, standing in for mainnet LPs and arbitrageurs) |
 
-skate9's own on-chain code is the account system: `SkateAccountFactory` and `SkateAccount` (`contracts/src`), one small contract per wallet that holds its Morpho positions, takes skate9's fee on each trade (0.1% on longs, 0.01% on Earn), runs chunk orders and lets gentle trims in. It is unaudited. Everything else above is an audited dependency, used unmodified. Positions opened before accounts use Bundler3 bundles built client-side by `@skate/sdk`.
+skate9's own on-chain code is the account system: `SkateAccountFactory` and `SkateAccount` (`contracts/src`), one small contract per wallet that holds its Morpho positions, takes skate9's fee on each trade (0.1% on longs, 0.01% on Earn), runs chunk orders and lets gentle trims in, plus `SkateVaultRouter` for vault markets. It is unaudited, and not yet verified on the explorer. Everything else above is an audited dependency, used unmodified. Positions opened before accounts use Bundler3 bundles built client-side by `@skate/sdk`.
+
+Every exit works without the app: [docs/exit-without-skate9.md](docs/exit-without-skate9.md) has the direct calls.
 
 ## Repo layout
 
@@ -55,7 +57,7 @@ contracts/        Foundry: deploy script, mocks, end-to-end tests against the re
 packages/sdk/     @skate/sdk: deployments, Morpho math, leverage planning, Bundler3 encoding, perp cost comparison
 apps/worker/      Cloudflare Worker: GET /v1/funding (5 venues), GET /v1/yields, cron keepers (mainnet Chainlink → testnet feeds; testnet borrow rates → mainnet-like targets), Telegram liquidation alerts
 apps/web/         Vite + React + TanStack Router/Query + wagmi
-docs/             perp-funding-apis.md, robinhood-chain.md, rates.md (mainnet rates the testnet aims for)
+docs/             perp-funding-apis.md, robinhood-chain.md, rates.md (mainnet rates the testnet aims for), exit-without-skate9.md, fees.md, legal/
 ```
 
 ## Run it locally
@@ -81,7 +83,7 @@ VITE_ENABLE_ANVIL=1 pnpm dev           # web on :5173
 |---|---|
 | Web app | https://skate.mallard.workers.dev (Cloudflare Workers static assets, Mallard Labs) |
 | Funding API + keeper | https://skate-worker.mallard.workers.dev (`/v1/funding`, `/v1/keeper/status`, cron every minute) |
-| Contracts | Robinhood Chain Testnet (46630), addresses in `contracts/deployments/46630.json` |
+| Contracts | Robinhood Chain Testnet (46630), addresses in `contracts/deployments/46630.json`. Not yet verified on the explorer: verify with the build profile in [contracts/README.md](contracts/README.md) |
 
 Redeploy: `pnpm --filter @skate/worker exec wrangler deploy` and `pnpm --filter @skate/web run deploy`.
 
@@ -89,11 +91,41 @@ Redeploy: `pnpm --filter @skate/worker exec wrangler deploy` and `pnpm --filter 
 
 | Key | Holds | Stored |
 |---|---|---|
-| Deployer `0x48b8dEC6329b6514a56BF98aC2188602D4709cF7` | Owner of Morpho, mock tokens, market maker and feeds | Foundry encrypted keystore `skate-deployer` (`~/.foundry/keystores`) |
-| Keeper `0xed2F6344889DcFeCd9E56cA536035C300c8F00eb` | The updater role on the mock feeds, and the rate keeper's own Morpho borrow position (mock collateral and a USDG float from `SetupRateKeeper`; no mint or admin rights) | Cloudflare secret `KEEPER_PK` on `skate-worker`; local copy in gitignored `apps/worker/.dev.vars` |
+| Deployer `0x48b8dEC6329b6514a56BF98aC2188602D4709cF7` | Owner of Morpho, the mock tokens, feeds and spUSDG vault, the market maker and every account factory (v1 to v8); fee recipient on every factory | `DEPLOYER_PK` in the gitignored `contracts/.env`, in plain text (see [Deployer key](#deployer-key)) |
+| Keeper `0xed2F6344889DcFeCd9E56cA536035C300c8F00eb` | Feed updates, spUSDG's rate, chunk fills, trims and the rate keeper's own Morpho position (below) | Cloudflare secret `KEEPER_PK` on `skate-worker`; local copy in gitignored `apps/worker/.dev.vars` |
+
+Roles on the account factories, read on testnet 2026-10-21:
+
+| Role | Who | Can | Can't |
+|---|---|---|---|
+| Owner | Deployer, on v1 to v8 | List and delist markets, set fees (at most 1%; a rise waits `FEE_DELAY`), price guards, routers, trim contracts, the keeper, the guardian, the fee recipient and the successor | Move funds, upgrade accounts, stop an owner repaying or withdrawing |
+| Guardian | Nobody yet (v8; older factories have no guardian) | Stop new risk at once: delist a market, `setKeeper(address(0))`, cancel a successor or predecessor | Add or raise anything, touch routers or trim contracts |
+| Keeper | Keeper key, on v3 to v8 (v1 and v2 have none) | Fill live chunk orders within each order's limits, expire orders | Anything else on the factory |
+| Fee recipient | Deployer, on v1 to v8 | Receive skate9's fee | Anything else |
+
+**If `KEEPER_PK` leaks**, the holder can do everything the keeper does:
+
+- **Set any testnet price.** It's an updater on all five mock feeds, so it can liquidate or over-lever any testnet position. Stop it with `setUpdater(keeper,false)` on each feed (deployer).
+- **Set spUSDG's rate**, from 0 to about 6% a year (`maxVsr`). The testnet vault mints the USDG that rate pays. Stop it with `setSetter(keeper,false)` on the vault (deployer).
+- **Fill chunk orders** on the v3 to v8 factories, each fill within its order's limits: the price limit per chunk, the LTV ceiling and the deadline, and from v9 the order's own price guard and the trim line. It can also expire orders. Stop it with `setKeeper(address(0))` on each factory (owner, or a guardian once one is set).
+- **Run trims**, paying from its USDG float (about 63M mock USDG) and keeping the collateral. Anyone can run a trim, so this adds no power.
+- **Take its own Morpho position**: the rate keeper's mock collateral and USDG float on every market.
+
+It isn't an owner or guardian anywhere and can't mint USDG. On mainnet only chunk fills and trims would be left. From v9 the factory only takes fills from a keeper with no code (an EOA).
 
 The deployer is no longer a feed updater; it can re-grant or rotate the keeper with `setUpdater(address,bool)` on each feed.
-Top up the keeper with testnet ETH when it runs low (~0.0006 ETH/day for the five feeds, plus a few rate-keeper transactions).
+Top up the keeper with testnet ETH when it runs low. It spent about 0.0011 to 0.0017 ETH a day in October 2026 on feeds, rates, trims and chunk fills; a chunk fill costs about 460k gas and a trim about 190k.
+
+### Deployer key
+
+Today the deployer key sits in plain text as `DEPLOYER_PK` in the gitignored `contracts/.env`. The lab commands below load it from there, and scripts take it with `--private-key $DEPLOYER_PK`. The deploy commands in this README use the safer flow, a Foundry keystore, which encrypts the key with a password:
+
+```bash
+cast wallet import skate-deployer --interactive   # paste the key once; saved encrypted in ~/.foundry/keystores
+# then delete DEPLOYER_PK from contracts/.env, and pass --account skate-deployer --sender 0x48b8dEC6329b6514a56BF98aC2188602D4709cF7
+```
+
+A mainnet deploy should use a fresh key that hands ownership to the timelock in the same run.
 
 ## Deploy to Robinhood Chain Testnet
 
