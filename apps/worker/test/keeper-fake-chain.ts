@@ -594,6 +594,8 @@ function apply(s: FakeState, tx: SentTx): void {
     if (current) s.authorized.delete(`${lc(tx.to)}:${lc(current)}`);
     if (want !== ZERO) s.authorized.add(`${lc(tx.to)}:${lc(want)}`);
     s.trimmer.set(`${lc(tx.to)}:${lc(m.id)}`, want);
+  } else if (tx.fn === 'setAnswer') {
+    s.rounds.set(lc(tx.to), { ...s.rounds.get(lc(tx.to)), answer: tx.args[0] as bigint, updatedAt: tx.args[1] as bigint });
   } else if (tx.fn === 'expireOrder') {
     s.orders.set(lc(tx.to), (s.orders.get(lc(tx.to)) ?? []).filter((o) => lc(o.id) !== lc(tx.args[0] as string)));
   }

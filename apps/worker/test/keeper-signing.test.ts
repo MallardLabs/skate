@@ -6,7 +6,8 @@ import { runKeeper } from '../src/keeper/run';
 import { GAS_CAPS } from '../src/keeper/send';
 import { runRates } from '../src/rates/run';
 import { runVaultRates } from '../src/vaults/run';
-import { fakeFetch, fakeState, KEEPER, KEEPER_PK, MAINNET, PRIMARY, setPosition, testDeployment, THIRD, type FakeState } from './keeper-fake-chain';
+import { asKv, fakeKv } from './fake-kv';
+import { fakeFetch, fakeState, KEEPER, KEEPER_PK, MAINNET, MAINNET_2, PRIMARY, setPosition, testDeployment, THIRD, type FakeState } from './keeper-fake-chain';
 
 const TESTNET_RPC_URL = `${PRIMARY},${THIRD}`;
 const lc = (a: string) => a.toLowerCase();
@@ -102,5 +103,57 @@ describe('the price keeper signs only from the first-party RPC', () => {
     vi.stubGlobal('fetch', fakeFetch(s, { [PRIMARY]: {}, [THIRD]: {}, [MAINNET]: {} }));
     await runKeeper(env);
     expect(s.sent.map((t) => ({ url: t.url, to: lc(t.to), fn: t.fn, gas: t.gas }))).toEqual([{ url: PRIMARY, to: FEED, fn: 'setAnswer', gas: 52_000n }]);
+  });
+});
+
+describe('mainnet rounds the price keeper copies (A:F-11, B:L-58)', () => {
+  const FEED = '0x00000000000000000000000000000000000fee01';
+  const NVDA_MAINNET = lc(MAINNET_FEEDS.NVDA!);
+  const env = (mainnet: string) => ({ KEEPER_PK, TESTNET_RPC_URL: PRIMARY, MAINNET_RPC_URL: mainnet, FEED_NVDA: FEED, FEED_MSTR: '', FEED_CBBTC: '', FEED_SYRUPUSDG: '', FEED_USDG: '' });
+  const chain = () => {
+    const s = fakeState(testDeployment());
+    s.rounds.set(NVDA_MAINNET, { answer: 181n * 10n ** 8n, updatedAt: s.now - 30n });
+    s.rounds.set(lc(FEED), { answer: 180n * 10n ** 8n, updatedAt: s.now - 600n });
+    return s;
+  };
+  /** A mainnet RPC that says NVDA is 15% higher than it is. */
+  const lies = (s: FakeState) => ({
+    liar: (fn: string, to: string) => (fn === 'latestRoundData' && to === NVDA_MAINNET ? { value: [1n, 208n * 10n ** 8n, s.now - 30n, s.now - 30n, 1n] } : undefined),
+  });
+
+  it('copies nothing when the two mainnet RPCs disagree', async () => {
+    const s = chain();
+    vi.stubGlobal('fetch', fakeFetch(s, { [PRIMARY]: {}, [MAINNET]: lies(s), [MAINNET_2]: {} }));
+    const summary = await runKeeper(env(`${MAINNET},${MAINNET_2}`));
+    expect(s.sent).toEqual([]);
+    expect(summary.results.find((r) => r.feed === 'NVDA')).toMatchObject({ action: 'failed', error: expect.stringContaining('disagree') });
+  });
+
+  it('copies a round two mainnet RPCs agree on', async () => {
+    const s = chain();
+    vi.stubGlobal('fetch', fakeFetch(s, { [PRIMARY]: {}, [MAINNET]: {}, [MAINNET_2]: {} }));
+    await runKeeper(env(`${MAINNET},${MAINNET_2}`));
+    expect(s.sent.map((t) => t.args[0])).toEqual([181n * 10n ** 8n]);
+  });
+
+  it("keeps each feed's window anchor in KEEPER KV, and tells the operator about a move it won't copy", async () => {
+    const s = chain();
+    const kv = fakeKv();
+    vi.stubGlobal('fetch', fakeFetch(s, { [PRIMARY]: {}, [MAINNET]: {} }));
+    await runKeeper({ ...env(MAINNET), KEEPER: asKv(kv) });
+    expect(JSON.parse(kv.store.get('keeper:anchors:v1')!.value)).toMatchObject({ NVDA: { answer: String(180n * 10n ** 8n) } });
+    // Mainnet then says 18% more than the window's start, and the testnet feed already took the first 0.5%.
+    s.rounds.set(lc(FEED), { answer: 181n * 10n ** 8n, updatedAt: s.now - 10n });
+    s.rounds.set(NVDA_MAINNET, { answer: 2_160n * 10n ** 7n, updatedAt: s.now - 5n });
+    s.sent.length = 0;
+    const errors = vi.mocked(console.error);
+    errors.mockClear();
+    await runKeeper({ ...env(MAINNET), KEEPER: asKv(kv) });
+    expect(s.sent.map((t) => t.args[0])).toEqual([2_160n * 10n ** 7n]);
+    s.rounds.set(NVDA_MAINNET, { answer: 2_200n * 10n ** 7n, updatedAt: s.now - 4n });
+    s.sent.length = 0;
+    await runKeeper({ ...env(MAINNET), KEEPER: asKv(kv) });
+    expect(s.sent).toEqual([]);
+    expect(errors.mock.calls.some((c) => String(c[0]).includes("NVDA moved 22% this window"))).toBe(true);
   });
 });

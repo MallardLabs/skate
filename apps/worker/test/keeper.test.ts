@@ -20,6 +20,7 @@ import {
   jumpBps,
   MAINNET_MAX_AGE_S,
   MAX_JUMP_BPS,
+  MAX_WINDOW_MOVE_BPS,
   nextUsEquityOpen,
   type RoundData,
 } from '../src/keeper/decide';
@@ -137,8 +138,8 @@ describe('decideUpdate guards (a bad mainnet read never reaches the testnet feed
   it('skips an answer more than 20% from the testnet round, and says why', () => {
     for (const open of [true, false]) {
       const up = decide(round((PRICE * 12n) / 10n + 1n, BLOCK - 10n), round(PRICE, BLOCK - 20n), open);
-      expect(up).toEqual({ update: false, reason: expect.stringContaining('jumps 20% from the testnet round') });
-      expect(decide(round(1n, BLOCK - 10n), round(PRICE, BLOCK - 20n), open)).toEqual({
+      expect(up).toMatchObject({ update: false, reason: expect.stringContaining('jumps 20% from the testnet round') });
+      expect(decide(round(1n, BLOCK - 10n), round(PRICE, BLOCK - 20n), open)).toMatchObject({
         update: false,
         reason: 'answer jumps 99.99% from the testnet round (max 20%)',
       });
@@ -160,6 +161,36 @@ describe('decideUpdate guards (a bad mainnet read never reaches the testnet feed
       update: false,
       reason: expect.stringContaining('stale'),
     });
+  });
+});
+
+describe('decideUpdate over time (A:F-11, B:L-58, A:H635)', () => {
+  const PRICE = 18_000_000_000n;
+  const decide = (mainnet: RoundData, testnet: RoundData, extra: { marketOpen?: boolean; anchor?: bigint } = {}) =>
+    decideUpdate({ mainnet, testnet, testnetBlockTimestamp: BLOCK, marketOpen: extra.marketOpen ?? true, refreshSeconds: 300n, anchor: extra.anchor });
+
+  it("bounds the move against where the feed stood when the window began, not against the keeper's own last write", () => {
+    // Already moved 15% this window; another 9% would take it 25% from the window's start.
+    const testnet = round((PRICE * 115n) / 100n, BLOCK - 60n);
+    const next = round((PRICE * 125n) / 100n, BLOCK - 10n);
+    expect(decide(next, testnet)).toMatchObject({ update: true });
+    expect(decide(next, testnet, { anchor: PRICE })).toEqual({
+      update: false,
+      reason: 'answer moves 25% in this window (max 20% per 6 h)',
+      moveBps: 2_500n,
+    });
+    expect(decide(round((PRICE * 119n) / 100n, BLOCK - 10n), testnet, { anchor: PRICE })).toMatchObject({ update: true });
+    expect(MAX_WINDOW_MOVE_BPS).toBe(2_000n);
+  });
+
+  it('never stamps a round older than the one the feed has', () => {
+    // Market closed: mainnet's own time is older than the testnet round the keeper stamped while open.
+    expect(decide(round(PRICE + 1n, BLOCK - 900n), round(PRICE, BLOCK - 600n), { marketOpen: false })).toEqual({
+      update: false,
+      reason: 'older than the testnet round',
+    });
+    // A testnet round stamped ahead of the block read (a lagging RPC): nothing goes back in time.
+    expect(decide(round(PRICE + 1n, BLOCK - 10n), round(PRICE, BLOCK + 5n))).toMatchObject({ update: false, reason: 'older than the testnet round' });
   });
 });
 

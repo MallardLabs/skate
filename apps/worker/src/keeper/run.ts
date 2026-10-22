@@ -3,14 +3,19 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { robinhoodTestnet } from 'viem/chains';
 import { cacheGet, cachePut } from '../cache';
 import type { Env } from '../env';
-import type { KeeperAction, KeeperAlign, KeeperRunSummary } from '../types';
-import { mainnetClient, readFeeds, shortError, signingClient, signingTransport } from './chain';
+import type { FeedKey, KeeperAction, KeeperAlign, KeeperRunSummary } from '../types';
+import { keeperStore } from '../state';
+import { readFeeds, shortError, signingClient, signingTransport } from './chain';
 import { FEED_ABI, FEED_KEYS, feedMarketOpen, MARKET_MAKER_ABI, marketMaker, refreshSeconds, syrupApy, testnetFeeds } from './config';
-import { accruedRound, decideUpdate } from './decide';
+import { accruedRound, ANCHOR_WINDOW_S, decideUpdate } from './decide';
+import { alertOperator, type OpsAlert } from './ops';
 import { keeperSender, type Sender } from './send';
 
 const LAST_RUN_KEY = 'keeper:lastRun:v1';
 const RECEIPT_TIMEOUT_MS = 20_000;
+/** Each feed's testnet answer when its current ANCHOR_WINDOW_S window began, and when that was (unix ms). */
+const ANCHORS_KEY = 'keeper:anchors:v1';
+type Anchors = Partial<Record<FeedKey, { answer: string; at: number }>>;
 
 /** Isolate-local copy; the Cache API copy lets other isolates (e.g. the one serving /v1/keeper/status) see it. */
 let lastRun: KeeperRunSummary | null = null;
@@ -89,11 +94,19 @@ export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
     return finish(account.address, FEED_KEYS.map((feed) => ({ feed, action: 'skipped', reason: `FEED_${feed} not set` })));
   }
 
-  // The testnet side (the rounds the jump bound measures against, and the block) from the RPC the keeper signs from.
+  // The testnet side (the rounds the move bounds measure against, and the block) from the RPC the keeper signs from;
+  // mainnet's rounds only where two providers agree.
   const { client: publicClient, send } = signingSender(env, account);
-  const snapshot = await readFeeds(env, { testnet: publicClient, mainnet: mainnetClient(env) });
+  const store = keeperStore(env);
+  const [snapshot, saved] = await Promise.all([
+    readFeeds(env, { testnet: publicClient, agree: true }),
+    store.get<Anchors>(ANCHORS_KEY).catch(() => null),
+  ]);
   const blockTs = snapshot.testnetBlockTimestamp;
   if (blockTs === null) return finish(account.address, [], 'testnet RPC unavailable (no latest block)');
+  const anchors: Anchors = saved ?? {};
+  let anchorsChanged = false;
+  const alerts: OpsAlert[] = [];
 
   const refresh = BigInt(refreshSeconds(env));
   const nowMs = Date.now();
@@ -121,15 +134,27 @@ export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
       results.push({ feed: f.key, action: 'failed', error: f.error ?? 'feed read failed' });
       continue;
     }
+    // The window's anchor: where the testnet feed stood when it began, a new one every ANCHOR_WINDOW_S.
+    let anchor = anchors[f.key];
+    if (f.testnet.answer > 0n && (!anchor || nowMs - anchor.at >= ANCHOR_WINDOW_S * 1000)) {
+      anchors[f.key] = anchor = { answer: f.testnet.answer.toString(), at: nowMs };
+      anchorsChanged = true;
+    }
     const decision = decideUpdate({
       mainnet: source,
       testnet: f.testnet,
       testnetBlockTimestamp: blockTs,
       marketOpen: feedMarketOpen(f.key, nowMs),
       refreshSeconds: refresh,
+      ...(anchor && { anchor: BigInt(anchor.answer) }),
     });
     if (!decision.update) {
       results.push({ feed: f.key, action: 'skipped', reason: decision.reason });
+      if (decision.moveBps !== undefined) {
+        const pct = Math.round(Number(decision.moveBps) / 100);
+        const where = decision.reason.includes('window') ? 'this window' : 'from the testnet feed';
+        alerts.push({ key: `keeper:move:${f.key}`, text: `${f.key} moved ${pct}% ${where} on mainnet, and the keeper won't copy it. Set it by hand if it's real.` });
+      }
       continue;
     }
     try {
@@ -184,6 +209,8 @@ export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
     }
   }
 
+  if (anchorsChanged) await store.put(ANCHORS_KEY, anchors, 7 * 86_400).catch((err) => console.error('[keeper] anchors not saved:', shortError(err)));
+  await alertOperator(env, store, alerts);
   return finish(account.address, results, undefined, align);
 }
 

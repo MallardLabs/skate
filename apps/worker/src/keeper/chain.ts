@@ -125,16 +125,18 @@ export interface FeedsSnapshot {
 
 /**
  * One Multicall3 batch per chain: latestRoundData() + decimals() for every feed, plus the latest testnet block. The
- * clients default to the env's lists; the keeper passes its signing client for the testnet side.
+ * testnet client defaults to the env's list; the keeper passes its signing client. With `agree`, mainnet is read from
+ * each of MAINNET_RPC_URL's entries on its own and a round counts only where two of them answer alike.
  */
-export async function readFeeds(env: Env, clients: { testnet?: PublicClient; mainnet?: PublicClient } = {}): Promise<FeedsSnapshot> {
+export async function readFeeds(env: Env, opts: { testnet?: PublicClient; agree?: boolean } = {}): Promise<FeedsSnapshot> {
   const testAddrs = testnetFeeds(env);
   const testKeys = FEED_KEYS.filter((k) => testAddrs[k]);
   const mainKeys = FEED_KEYS.filter((k) => MAINNET_FEEDS[k]);
-  const testnet = clients.testnet ?? testnetClient(env);
+  const testnet = opts.testnet ?? testnetClient(env);
+  const mainAddrs = mainKeys.map((k) => MAINNET_FEEDS[k]!);
 
   const [mainRes, testRes, blockRes] = await Promise.allSettled([
-    readRounds(clients.mainnet ?? mainnetClient(env), mainKeys.map((k) => MAINNET_FEEDS[k]!)),
+    opts.agree ? readAgreedRounds(rpcList(env.MAINNET_RPC_URL, DEFAULT_MAINNET_RPC), mainAddrs) : readRounds(mainnetClient(env), mainAddrs),
     testKeys.length ? readRounds(testnet, testKeys.map((k) => testAddrs[k]!)) : Promise.resolve([]),
     testKeys.length ? testnet.getBlock({ blockTag: 'latest' }) : Promise.resolve(null),
   ]);
@@ -175,6 +177,31 @@ export async function readFeeds(env: Env, clients: { testnet?: PublicClient; mai
     feeds,
     testnetBlockTimestamp: blockRes.status === 'fulfilled' && blockRes.value ? blockRes.value.timestamp : null,
   };
+}
+
+/**
+ * Each feed's round as at least two of `urls` report it alike (one, when only one is configured): the newest such
+ * round. A single provider that lies, or lags, can't make the keeper copy its answer.
+ */
+export async function readAgreedRounds(urls: readonly string[], addresses: Address[]): Promise<(RoundData | Error)[]> {
+  const per = await Promise.allSettled(
+    urls.map((url) => readRounds(createPublicClient({ chain: robinhood, transport: keeperTransport([url]) }) as PublicClient, addresses)),
+  );
+  const need = Math.min(2, urls.length);
+  return addresses.map((_, i) => {
+    const rounds = per.flatMap((p) => (p.status === 'fulfilled' && !(p.value[i] instanceof Error) ? [p.value[i] as RoundData] : []));
+    const alike = new Map<string, { round: RoundData; n: number }>();
+    for (const r of rounds) {
+      const key = `${r.answer}:${r.updatedAt}:${r.decimals}`;
+      const g = alike.get(key) ?? { round: r, n: 0 };
+      g.n++;
+      alike.set(key, g);
+    }
+    const agreed = [...alike.values()].filter((g) => g.n >= need).sort((a, b) => (b.round.updatedAt > a.round.updatedAt ? 1 : -1))[0];
+    if (agreed) return agreed.round;
+    if (rounds.length < need) return new Error(`${rounds.length} of ${urls.length} mainnet RPCs answered, ${need} must agree`);
+    return new Error('mainnet RPCs disagree');
+  });
 }
 
 async function readRounds(client: PublicClient, addresses: Address[]): Promise<(RoundData | Error)[]> {
