@@ -8,9 +8,13 @@ import { domMax, LazyMotion, MotionConfig } from "motion/react";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { WagmiProvider } from "wagmi";
+import { BUILD_COMMIT } from "./lib/env";
 import "./lib/theme"; // follows the OS from the start, not just once the menu has been opened
 import { wagmiConfig } from "./lib/wagmi";
 import { routeTree } from "./routeTree.gen";
+
+// Which commit this bundle is (<html data-build>), for bug reports and checking a deploy.
+document.documentElement.dataset.build = BUILD_COMMIT;
 
 const queryClient = new QueryClient({
   defaultOptions: {

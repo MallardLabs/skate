@@ -1,6 +1,6 @@
 // What a production build ships: the static-asset headers, and nothing that only belongs in development.
 // Builds once into a temp dir (about 25 s).
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,16 +8,26 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const root = join(__dirname, "..");
+const vite = join(root, "node_modules/vite/bin/vite.js");
 let out = "";
+
+/** The shell's env, minus vitest's NODE_ENV=test (a build under it isn't a production build). */
+const buildEnv = (extra: Record<string, string>) => {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+  delete env.NODE_ENV;
+  return env;
+};
 
 const files = (dir: string): string[] =>
   readdirSync(dir).flatMap((f) => (statSync(join(dir, f)).isDirectory() ? files(join(dir, f)) : [join(dir, f)]));
 
 beforeAll(() => {
   out = mkdtempSync(join(tmpdir(), "skate9-web-build-"));
-  execFileSync(process.execPath, [join(root, "node_modules/vite/bin/vite.js"), "build", "--outDir", out, "--emptyOutDir", "--logLevel", "error"], {
+  // Dev-only switches left on by a stray .env file must not reach a production bundle.
+  execFileSync(process.execPath, [vite, "build", "--outDir", out, "--emptyOutDir", "--logLevel", "error"], {
     cwd: root,
     stdio: "pipe",
+    env: buildEnv({ VITE_ENABLE_ANVIL: "1", VITE_FUNDING_FIXTURE: "1" }),
   });
 }, 240_000);
 
@@ -79,4 +89,58 @@ describe("_headers (B:L-42, A:H666)", () => {
     ])
       expect(directive("connect-src")).toContain(host);
   });
+});
+
+describe("production bundle (B:L-43, A:H668)", () => {
+  const js = () =>
+    files(join(out, "assets"))
+      .filter((f) => f.endsWith(".js"))
+      .map((f) => readFileSync(f, "utf8"))
+      .join("\n");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  // Which of `needles` the bundle contains (not the bundle itself: a failure would print megabytes).
+  const found = (...needles: string[]) => {
+    const code = js().toLowerCase();
+    return needles.filter((n) => code.includes(n.toLowerCase()));
+  };
+
+  it("drops the anvil dev wallet even with VITE_ENABLE_ANVIL=1", () => {
+    // (The SDK's chain list still names anvil's RPC; the app never connects to it.)
+    expect(found("Anvil dev account", "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC")).toEqual([]);
+  });
+
+  it("drops the funding fixture even with VITE_FUNDING_FIXTURE=1", () => {
+    expect(found("Dev fixture: sample rates")).toEqual([]);
+  });
+
+  it("never points at a local worker", () => {
+    expect(found("127.0.0.1:8787", "localhost:8787")).toEqual([]);
+    expect(found("https://skate-worker.mallard.workers.dev")).toHaveLength(1);
+  });
+
+  it("stamps the commit it was built from", () => {
+    const stamps = [...js().matchAll(/["'`]([0-9a-f]{40})(?:-dirty)?["'`]/g)].map((m) => m[1]!);
+    // HEAD can move while the build runs (others commit here too): the stamp is HEAD or one of its ancestors.
+    const ours = stamps.filter((sha) => {
+      try {
+        git("merge-base", "--is-ancestor", sha, "HEAD");
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    expect(ours).toHaveLength(1);
+  });
+
+  it("refuses a production build aimed at a local or plain-http worker", () => {
+    for (const url of ["http://127.0.0.1:8787", "http://skate-worker.example.com", "https://localhost:8787"]) {
+      const r = spawnSync(process.execPath, [vite, "build", "--outDir", join(out, "never"), "--logLevel", "error"], {
+        cwd: root,
+        encoding: "utf8",
+        env: buildEnv({ VITE_FUNDING_API_URL: url }),
+      });
+      expect(r.status, url).not.toBe(0);
+      expect((r.stderr + r.stdout).includes("VITE_FUNDING_API_URL"), url).toBe(true);
+    }
+  }, 120_000);
 });
