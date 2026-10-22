@@ -132,3 +132,75 @@ describe('trims sign only from the first-party RPC (A:H628)', () => {
     expect(s.sent).toEqual([]);
   });
 });
+
+describe('every factory whose accounts may hold positions (A:F-12, B:M-3)', () => {
+  it('pages the previous factory with accountCount and accountsPage, and trims its accounts', async () => {
+    const s = fakeState(testDeployment());
+    const A71 = acct(0xa71);
+    addAccount(s, A71, 'previous');
+    setPosition(s, 'NVDA', A71, 100n * 10n ** 18n, 7_550n);
+    allowTrims(s, 'NVDA', A71);
+    await run(s);
+    expect(sends(s).filter((t) => t.fn === 'preLiquidate').map((t) => lc(t.args[0] as string))).toEqual([lc(A71)]);
+  });
+
+  it('pages older factories from v5 on', async () => {
+    const s = fakeState(testDeployment());
+    const older = [acct(0xa7), acct(0xa6), acct(0xa5)];
+    [7, 6, 5].forEach((v, i) => {
+      addAccount(s, older[i]!, v);
+      setPosition(s, 'NVDA', older[i]!, 100n * 10n ** 18n, 7_550n);
+      allowTrims(s, 'NVDA', older[i]!);
+    });
+    await run(s);
+    expect(sends(s).filter((t) => t.fn === 'preLiquidate').map((t) => lc(t.args[0] as string)).sort()).toEqual(older.map(lc).sort());
+  });
+
+  it("logs a factory it can't read", async () => {
+    const s = inBand();
+    s.factories.get(lc(s.d.previousAccounts!.factory))!.unreadable = true;
+    await run(s);
+    expect(errors.some((e) => e.includes('[trims] v7.1 factory') && e.includes('unreadable'))).toBe(true);
+    expect(sends(s).filter((t) => t.fn === 'preLiquidate')).toHaveLength(1);
+  });
+});
+
+describe('borrowers first, every account slowly (B:M-5, A:NV-07, 10-18:DOS-2)', { timeout: 60_000 }, () => {
+  /** 2,000 empty accounts on the current factory, the last of them inside NVDA's trim band. */
+  function crowded(): { s: FakeState; last: Address } {
+    const s = fakeState(testDeployment());
+    for (let i = 0; i < 2_000; i++) addAccount(s, acct(0x10000 + i));
+    const last = acct(0x10000 + 1_999);
+    setPosition(s, 'NVDA', last, 100n * 10n ** 18n, 7_550n);
+    allowTrims(s, 'NVDA', last);
+    s.borrowLogs.push({ block: BigInt(s.d.deployedAtBlock) + 1_000n, id: marketOf(s, 'NVDA').id, onBehalf: last });
+    return { s, last };
+  }
+
+  it('trims a borrower its Borrow log names, while reading only a few pages of every account a run', async () => {
+    const { s, last } = crowded();
+    await run(s);
+    expect(sends(s).filter((t) => t.fn === 'preLiquidate').map((t) => lc(t.args[0] as string))).toEqual([lc(last)]);
+    const positionReads = s.calls.filter((c) => c.fn === 'position').length;
+    expect(positionReads).toBeLessThanOrEqual(s.d.markets.length * (4 * 250 + 1));
+  });
+
+  it("indexes only the accounts a known factory made, and keeps the index in KEEPER KV", async () => {
+    const { s, last } = crowded();
+    const WALLET = acct(0xfa11e7);
+    s.borrowLogs.push({ block: BigInt(s.d.deployedAtBlock) + 2_000n, id: marketOf(s, 'NVDA').id, onBehalf: WALLET });
+    const kv = fakeKv();
+    await run(s, { KEEPER: kv });
+    const index = JSON.parse(kv.store.get('trims:borrowers:v1')!.value) as { accounts: Record<string, number> };
+    expect(index.accounts).toEqual({ [lc(last)]: 8 });
+  });
+
+  it("doesn't count a page it couldn't read as visited", async () => {
+    const s = fakeState(testDeployment());
+    for (let i = 0; i < 750; i++) addAccount(s, acct(0x20000 + i));
+    s.factories.get(lc(s.d.accounts!.factory))!.failPagesFrom = 500;
+    const kv = fakeKv();
+    await run(s, { KEEPER: kv });
+    expect(JSON.parse(kv.store.get('trims:startPage:v1')?.value ?? 'null')).toBe(2);
+  });
+});

@@ -31,8 +31,10 @@ import {
   parseTransaction,
   recoverTransactionAddress,
   toEventSelector,
+  toFunctionSelector,
   toHex,
   type Abi,
+  type AbiFunction,
   type Address,
   type Hex,
 } from 'viem';
@@ -78,6 +80,9 @@ const READ_ABI = [
   ...MARKET_MAKER_ABI,
   ...EXTRA,
 ] as Abi;
+/** Each read's ABI item by selector, the first of a name winning: decoding against the whole merged ABI hashes it all. */
+const READ_ITEMS = new Map<string, AbiFunction>();
+for (const item of READ_ABI) if (item.type === 'function' && !READ_ITEMS.has(toFunctionSelector(item))) READ_ITEMS.set(toFunctionSelector(item), item);
 const SEND_ABI = [...tokenAbi, ...preLiquidationAbi, ...accountAbi, ...FEED_ABI, ...MARKET_MAKER_ABI, ...MORPHO_RATES_ABI, ...SPARK_VAULT_ABI] as Abi;
 
 /** Oracle prices (loan raw per collateral raw, 1e36) per market symbol. */
@@ -116,6 +121,10 @@ export interface FakeFactory {
   trimmerFor?: Record<string, Address>;
   /** Market symbol → listed (default true). */
   listed?: Record<string, boolean>;
+  /** accountCount and accountsPage revert. */
+  unreadable?: boolean;
+  /** accountsPage reverts for a start at or past this index. */
+  failPagesFrom?: number;
 }
 
 export interface SentTx {
@@ -299,9 +308,11 @@ function factoryAbiOf(version: number): Abi {
 }
 
 function answer(s: FakeState, to: string, data: Hex, liar: Liar | undefined, url: string): Hex {
+  const item = READ_ITEMS.get(data.slice(0, 10).toLowerCase());
   let decoded: { functionName: string; args?: readonly unknown[] };
   try {
-    decoded = decodeFunctionData({ abi: READ_ABI, data }) as { functionName: string; args?: readonly unknown[] };
+    if (!item) throw new Error('unknown selector');
+    decoded = decodeFunctionData({ abi: [item], data }) as { functionName: string; args?: readonly unknown[] };
   } catch {
     // A function no contract here has (an older factory's allAccounts): revert, as a contract without it would.
     s.calls.push({ url, method: 'eth_call', fn: data.slice(0, 10), to: lc(to) });
@@ -309,7 +320,7 @@ function answer(s: FakeState, to: string, data: Hex, liar: Liar | undefined, url
   }
   const { functionName, args } = decoded;
   s.calls.push({ url, method: 'eth_call', fn: functionName, to: lc(to), args: JSON.stringify(args ?? [], (_, v) => (typeof v === 'bigint' ? v.toString() : v)) });
-  const r = (value: unknown, abi: Abi = READ_ABI) => encodeFunctionResult({ abi, functionName, result: value } as never);
+  const r = (value: unknown, abi: Abi = [item!]) => encodeFunctionResult({ abi, functionName, result: value } as never);
   const lied = liar?.(functionName, lc(to), args);
   if (lied) return r(lied.value);
   const a = args as readonly unknown[] | undefined;
@@ -320,11 +331,12 @@ function answer(s: FakeState, to: string, data: Hex, liar: Liar | undefined, url
   const fac = s.factories.get(lc(to));
   switch (functionName) {
     case 'accountCount':
-      if (!fac || fac.version < 5) throw new Revert();
+      if (!fac || fac.version < 5 || fac.unreadable) throw new Revert();
       return r(BigInt(fac.accounts.length));
     case 'accountsPage': {
-      if (!fac || fac.version < 5) throw new Revert();
+      if (!fac || fac.version < 5 || fac.unreadable) throw new Revert();
       const [start, count] = a as [bigint, bigint];
+      if (fac.failPagesFrom !== undefined && start >= BigInt(fac.failPagesFrom)) throw new Revert();
       return r(fac.accounts.slice(Number(start), Number(start + count)));
     }
     case 'isAccount':

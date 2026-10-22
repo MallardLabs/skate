@@ -12,7 +12,7 @@ import {
   type SkateDeployment,
   type TrimPlan,
 } from '@skate/sdk';
-import { encodeFunctionData, parseAbi, parseAbiItem, type Address, type Hex, type PublicClient } from 'viem';
+import { encodeFunctionData, parseAbiItem, type Address, type Hex, type PublicClient } from 'viem';
 import { robinhoodTestnet } from 'viem/chains';
 import type { Env } from '../env';
 import { shortError } from '../keeper/chain';
@@ -20,6 +20,17 @@ import { keeperAccount, normalizePrivateKey, signingSender } from '../keeper/run
 import type { Sender } from '../keeper/send';
 import { keeperStore, nextStart, pageOrder, rotateStart, type KeeperStore } from '../state';
 import { redeemAllShares } from '../vaults/run';
+import {
+  discoverBorrowers,
+  loadIndex,
+  PAGE,
+  pageAt,
+  readFactoryCounts,
+  saveIndex,
+  totalPages,
+  trimFactories,
+  withDebt,
+} from './accounts';
 
 /**
  * Gentle trimmer: every minute, find skate9 accounts inside a market's trim band (past where trims start, short of
@@ -34,19 +45,21 @@ import { redeemAllShares } from '../vaults/run';
  * keeper signs from (keeper/chain.ts signingClient). A market whose snapshot fails, whose trims can't be read or
  * aren't the pinned contract, or whose price its issuer paused, is left out; the others go on.
  *
- * Accounts are read a page at a time, with every trimmable market's positions for the page in one multicall. A run
- * stops reading pages after SCAN_BUDGET_MS and sending after RUN_BUDGET_MS, and the first page rotates between runs
- * (cursor in KEEPER KV when bound), so a large set of empty accounts can't hold up the rest of the cron or starve the
- * accounts after them. Trims are sent back to back and their receipts awaited together, never longer than the
- * budget's remainder. A position is skipped when its account has trims off or hasn't authorized the market's
- * PreLiquidation, and when its trim would seize nothing (dust). Accounts on the previous skate9 version are scanned
- * too until their owners move them.
+ * Which accounts it reads (./accounts.ts): every run, each borrower in its index, which it builds from Morpho's Borrow
+ * logs on the deployment's markets (kept to accounts a known factory made); then a few pages of every account of the
+ * current factory, the previous one and older ones from v5 on, as a background rotation that also finds borrowers
+ * from before the logs it read. Anyone can create accounts, so walking them all every run would let empty ones slow
+ * the trims down; a page that can't be read is read again next run. Every market's positions for a group of
+ * accounts come in one multicall. A run stops reading after SCAN_BUDGET_MS and sending after RUN_BUDGET_MS (cursor
+ * and index in KEEPER KV when bound). Trims are sent back to back and their receipts awaited together, never longer
+ * than the budget's remainder. A position is skipped when its account has trims off or hasn't authorized the market's
+ * PreLiquidation, and when its trim would seize nothing (dust).
  */
 
 const CHAIN_ID = robinhoodTestnet.id;
 const RECEIPT_TIMEOUT_MS = 20_000;
-/** Accounts per page. */
-const PAGE = 250;
+/** Pages of every account the background rotation reads a run, after the known borrowers. */
+const ROTATION_PAGES = 4;
 /** Stop reading pages this long into a run, leaving the rest of the budget for sending. */
 const SCAN_BUDGET_MS = 12_000;
 /** Stop sending trims this long into a run. */
@@ -61,9 +74,6 @@ const MULTICALL_BYTES = 32_768;
  * the run's planned repayments plus this much (bps).
  */
 const APPROVAL_SLACK_BPS = 10n;
-
-/** The previous account factory listed every account in one call. */
-const previousFactoryAbi = parseAbi(['function allAccounts() view returns (address[])']);
 
 export interface TrimAction {
   account: Address;
@@ -106,54 +116,105 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<TrimA
   const started = Date.now();
   const end = Math.min(started + RUN_BUDGET_MS, opts.deadline ?? Infinity);
   const scanEnd = Math.min(started + SCAN_BUDGET_MS, end);
-  const factory = d.accounts.factory;
   const store = keeperStore(env);
+  const factories = trimFactories(d);
 
-  const [count, previous, read] = await Promise.all([
-    client.readContract({ address: factory, abi: accountFactoryAbi, functionName: 'accountCount' }),
-    d.previousAccounts
-      ? client
-          .readContract({ address: d.previousAccounts.factory, abi: previousFactoryAbi, functionName: 'allAccounts' })
-          .catch(() => [] as readonly Address[])
-      : Promise.resolve([] as readonly Address[]),
+  const [counts, read, index, head] = await Promise.all([
+    readFactoryCounts(client, factories).catch((err) => {
+      console.error('[trims] factories unreadable:', shortError(err));
+      return factories.map(() => null);
+    }),
     readSnapshots(client, d),
+    loadIndex(store, d),
+    client.getBlockNumber(),
   ]);
   const snaps = read.snaps.filter((s): s is TrimSnap => {
     const reason = trimSkipReason(s);
     if (reason && reason !== 'no trims') console.warn(`[trims] ${s.market.symbol} left out: ${reason}`);
     return reason === null;
   });
+  // Each market's trimmable snapshot, in the deployment's order (null where it can't be trimmed this run).
+  const bySnap = new Map(snaps.map((s) => [s.market.id.toLowerCase(), s]));
+  const marketSnaps = d.markets.map((m) => bySnap.get(m.id.toLowerCase()) ?? null);
   const actions: TrimAction[] = [];
   const sent: { index: number; hash: Hex }[] = [];
 
   // Allowances the keeper gave contracts no market pins (an older trim contract, or one a lying RPC named once).
   await revokeUnpinned(client, send, d, keeper.address, store, end).catch((err) => console.error('[trims] approvals unreadable:', shortError(err)));
 
-  // Pages on the current factory first, then the previous version's accounts in pages of the same size.
-  const currentPages = Math.ceil(Number(count) / PAGE);
-  const pages = currentPages + Math.ceil(previous.length / PAGE);
+  // New borrowers since the last run, from Morpho's Borrow logs.
+  const blockBefore = index.block;
+  let indexChanged = false;
+  try {
+    indexChanged = (await discoverBorrowers(client, d, factories, index, head, scanEnd)) > 0;
+  } catch (err) {
+    console.error('[trims] borrow logs unreadable:', shortError(err));
+  }
+
+  // Every known borrower, every run. One whose debt is gone everywhere leaves the index.
   const planned: Planned[] = [];
-  let stoppedAt: number | null = null;
-  const saved = await store.get<number>(START_KEY);
-  const first = rotateStart(saved, pages);
-  if (pages > 0 && snaps.length > 0) {
-    const readPage = async (page: number): Promise<readonly Address[]> =>
-      page < currentPages
-        ? client.readContract({ address: factory, abi: accountFactoryAbi, functionName: 'accountsPage', args: [BigInt(page * PAGE), BigInt(PAGE)] })
-        : previous.slice((page - currentPages) * PAGE, (page - currentPages + 1) * PAGE);
-    for (const page of pageOrder(first, pages)) {
-      if (Date.now() > scanEnd) {
-        stoppedAt = page;
-        break;
+  const known = Object.keys(index.accounts) as Address[];
+  for (let i = 0; i < known.length; i += PAGE) {
+    if (Date.now() > scanEnd) {
+      console.warn(`[trims] budget spent after ${i}/${known.length} known borrowers`);
+      break;
+    }
+    const accounts = known.slice(i, i + PAGE);
+    try {
+      const positions = await readPositions(client, d, accounts);
+      planned.push(...planPage(marketSnaps, accounts, positions));
+      const { debtors, complete } = withDebt(accounts, positions, d.markets.length);
+      if (!complete) continue;
+      const owing = new Set(debtors.map((a) => a.toLowerCase()));
+      for (const a of accounts) {
+        if (owing.has(a)) continue;
+        delete index.accounts[a];
+        indexChanged = true;
       }
-      try {
-        const accounts = await readPage(page);
-        planned.push(...planPage(snaps, accounts, await readPositions(client, d, snaps, accounts)));
-      } catch (err) {
-        console.error(`[trims] page ${page} unreadable:`, shortError(err));
-      }
+    } catch (err) {
+      console.error('[trims] borrowers unreadable:', shortError(err));
     }
   }
+
+  // Then every account, a few pages a run, from where the last run stopped. A page that can't be read in full stops the
+  // rotation there, to be read again next run.
+  const indexed = new Set(Object.keys(index.accounts));
+  const pages = totalPages(counts);
+  const saved = await store.get<number>(START_KEY);
+  const first = rotateStart(saved, pages);
+  let stoppedAt: number | null = null;
+  let pagesRead = 0;
+  for (const page of pageOrder(first, pages)) {
+    if (pagesRead === ROTATION_PAGES || Date.now() > scanEnd) {
+      stoppedAt = page;
+      break;
+    }
+    const at = pageAt(factories, counts, page)!;
+    try {
+      const accounts = await client.readContract({
+        address: at.f.factory,
+        abi: accountFactoryAbi,
+        functionName: 'accountsPage',
+        args: [BigInt(at.start), BigInt(PAGE)],
+      });
+      const positions = await readPositions(client, d, accounts);
+      const { debtors, complete } = withDebt(accounts, positions, d.markets.length);
+      if (!complete) throw new Error('some positions unreadable');
+      for (const a of debtors) {
+        if (a.toLowerCase() in index.accounts) continue;
+        index.accounts[a.toLowerCase()] = at.f.version;
+        indexChanged = true;
+      }
+      // Borrowers the index already had were planned above.
+      planned.push(...planPage(marketSnaps, accounts, positions).filter((p) => !indexed.has(p.account.toLowerCase())));
+    } catch (err) {
+      console.error(`[trims] page ${page + 1}/${pages} (v${at.f.version} accounts from ${at.start}) unreadable:`, shortError(err));
+      stoppedAt = page;
+      break;
+    }
+    pagesRead++;
+  }
+  await saveIndex(store, index, indexChanged, blockBefore, head).catch((err) => console.error('[trims] index not saved:', shortError(err)));
 
   // Trims off, or the market's PreLiquidation not authorized yet (a new one waits for syncTrims): they would revert.
   let allowed: boolean[] = [];
@@ -225,9 +286,9 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<TrimA
     }
   }
 
-  const next = nextStart(first, stoppedAt, pages);
+  // When every page fits in a run, the start needn't move.
+  const next = stoppedAt === null && pages <= ROTATION_PAGES ? 0 : nextStart(first, stoppedAt, pages);
   if (next !== (saved ?? 0)) await store.put(START_KEY, next);
-  if (stoppedAt !== null) console.log(`[trims] budget spent on page ${stoppedAt + 1}/${pages}`);
   if (actions.length) {
     console.log(
       `[trims] ${actions.map((a) => `${a.symbol} ${a.account.slice(0, 8)} ${a.action}${a.repaid ? ` ${a.repaid} USDG` : ''}${a.reason ? ` (${a.reason})` : ''}`).join(' | ')}`,
@@ -364,25 +425,27 @@ async function revokeUnpinned(
   }
 }
 
-/** Every trimmable market's position for every account on the page, in one multicall (market-major order). */
-function readPositions(client: PublicClient, d: SkateDeployment, snaps: readonly TrimSnap[], accounts: readonly Address[]) {
+/** Every market's position for every account, in one multicall (market-major order). */
+function readPositions(client: PublicClient, d: SkateDeployment, accounts: readonly Address[]) {
   return client.multicall({
-    contracts: snaps.flatMap((snap) =>
-      accounts.map((a) => ({ address: d.morpho, abi: morphoAbi, functionName: 'position', args: [snap.market.id, a] }) as const),
-    ),
+    contracts: d.markets.flatMap((m) => accounts.map((a) => ({ address: d.morpho, abi: morphoAbi, functionName: 'position', args: [m.id, a] }) as const)),
     allowFailure: true,
     batchSize: MULTICALL_BYTES,
   });
 }
 
-/** The page's trims, market by market. A dust trim seizes nothing, which Morpho refuses, so it's left out. */
+/**
+ * The page's trims, market by market (`snaps` in the positions' market order, null for a market not trimmed this run).
+ * A dust trim seizes nothing, which Morpho refuses, so it's left out.
+ */
 export function planPage(
-  snaps: readonly TrimSnap[],
+  snaps: readonly (TrimSnap | null)[],
   accounts: readonly Address[],
   positions: readonly ({ status: 'success'; result: readonly [bigint, bigint, bigint] } | { status: 'failure' } | undefined)[],
 ): Planned[] {
   const planned: Planned[] = [];
   for (const [s, snap] of snaps.entries()) {
+    if (!snap) continue;
     for (const [i, account] of accounts.entries()) {
       const r = positions[s * accounts.length + i];
       if (!r || r.status !== 'success') continue;
