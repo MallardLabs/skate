@@ -13,8 +13,12 @@ contract SkateMockToken is ERC20, Ownable {
     uint256 public immutable faucetAmount;
 
     mapping(address => bool) public isMinter;
+    /// @notice Like a Robinhood stock token's issuer pause (corporate actions): skate9 refuses opens and fills while
+    /// it's set, so testnet can exercise a pause.
+    bool public oraclePaused;
 
     event MinterSet(address indexed minter, bool enabled);
+    event OraclePausedSet(bool paused);
 
     error NotMinter();
 
@@ -33,6 +37,11 @@ contract SkateMockToken is ERC20, Ownable {
     function setMinter(address minter, bool enabled) external onlyOwner {
         isMinter[minter] = enabled;
         emit MinterSet(minter, enabled);
+    }
+
+    function setOraclePaused(bool paused) external onlyOwner {
+        oraclePaused = paused;
+        emit OraclePausedSet(paused);
     }
 
     function mint(address to, uint256 amount) external {

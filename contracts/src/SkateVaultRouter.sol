@@ -15,8 +15,10 @@ import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/Reentrancy
 /// @dev Stateless and ownerless; it holds nothing between calls. Each call:
 ///  - spends exactly the amount it is given, and sends anything else it holds of the input back to the caller, so
 ///    tokens sent here outside a call can't change what a call buys (a skate9 account refunds them to its owner).
-///    type(uint256).max spends all of it instead: the caller pays in its whole balance (a full close, whose size
-///    can change between signing and landing, e.g. when a trim lands first) and the call takes what arrived;
+///    On a redeem, type(uint256).max spends all of it instead: the caller pays in its whole balance (a full close,
+///    whose size can change between signing and landing, e.g. when a trim lands first) and the call takes what
+///    arrived. A deposit refuses it: whatever sat here (anyone's donation) would join the buy and could trip the
+///    buyer's premium check;
 ///  - measures the output as the change in `receiver`'s balance, so a vault that reports more than it delivers
 ///    can't pass the minimum;
 ///  - approves the vault for exactly the deposit and resets the approval to zero;
@@ -36,9 +38,10 @@ contract SkateVaultRouter is ReentrancyGuardTransient {
     error NotPaid(uint256 held, uint256 needed);
     error TooLittleReceived(uint256 received, uint256 minimum);
     error LeftoverBalance(address token, uint256 amount);
+    error WholeBalanceOnRedeemOnly();
 
     /// @notice Deposit `assets` of `vault.asset()`, paid to this router beforehand, into `vault` for shares to
-    /// `receiver`. Any more of the asset held here goes back to the caller; type(uint256).max deposits all of it.
+    /// `receiver`. Any more of the asset held here goes back to the caller.
     /// @param minShares The fewest shares `receiver` must get; zero is refused.
     /// @return shares The shares `receiver` got.
     function deposit(IERC4626 vault, address receiver, uint256 assets, uint256 minShares)
@@ -46,6 +49,7 @@ contract SkateVaultRouter is ReentrancyGuardTransient {
         nonReentrant
         returns (uint256 shares)
     {
+        if (assets == type(uint256).max) revert WholeBalanceOnRedeemOnly();
         IERC20 asset = IERC20(vault.asset());
         IERC20 share = IERC20(address(vault));
         assets = _take(asset, assets, receiver, minShares);
