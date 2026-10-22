@@ -6,18 +6,18 @@ import { asKv, fakeKv, type FakeKv } from './fake-kv';
 // The alerts cron under pressure: a per-run budget of sends and time with a rotating start, private chats first,
 // chats that keep failing backed off then dropped, and Telegram's 429 retry_after obeyed.
 
-const health = vi.hoisted(() => ({ positions: new Map<string, PositionHealth[]>() }));
+const health = vi.hoisted(() => ({ positions: new Map<string, PositionHealth[]>(), onRead: undefined as (() => void) | undefined }));
 vi.mock('../src/alerts/chain', () => ({
   alertsDeployment: () => ({ chainId: 46630, markets: [] }),
   alertsClient: () => ({}),
-  readHealth: async (_client: unknown, _d: unknown, addresses: string[]) => ({
-    byAddress: new Map(addresses.map((a) => [a, health.positions.get(a) ?? []])),
-    errors: [],
-  }),
+  readHealth: async (_client: unknown, _d: unknown, addresses: string[]) => {
+    health.onRead?.();
+    return { byAddress: new Map(addresses.map((a) => [a, health.positions.get(a) ?? []])), errors: [] };
+  },
   readOpenPositions: async () => [],
 }));
 
-const { alertsDue, MAX_SEND_FAILURES } = await import('../src/alerts/config');
+const { ALERTS_RUN_BUDGET_MS, alertsDue, MAX_SEND_FAILURES } = await import('../src/alerts/config');
 const { runAlerts } = await import('../src/alerts/run');
 const { getSubscription, putSubscription } = await import('../src/alerts/store');
 
@@ -51,6 +51,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   health.positions.clear();
+  health.onRead = undefined;
 });
 
 const subscribe = (...chatIds: number[]) =>
@@ -82,6 +83,16 @@ describe('runAlerts under pressure', () => {
       return Response.json({ ok: true });
     });
     expect(await runAlerts(env, now, { budgetMs: 20_000 })).toMatchObject({ alerted: 2, deferred: 1 });
+  });
+
+  it('counts its time budget from the first send, so slow reads still let alerts out', async () => {
+    await subscribe(1, 2, 3);
+    health.onRead = () => (now += ALERTS_RUN_BUDGET_MS + 5_000); // the RPC hangs, then the fallback answers
+    for (let run = 0; run < 2; run++) {
+      expect(await runAlerts(env, now)).toMatchObject({ alerted: run ? 0 : 3, deferred: 0 });
+      now += 5 * MIN;
+    }
+    expect(sent).toEqual([1, 2, 3]);
   });
 
   it("stops sending when Telegram says to wait, leaving the rest for after retry_after", async () => {

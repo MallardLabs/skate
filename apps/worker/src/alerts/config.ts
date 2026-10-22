@@ -15,7 +15,7 @@ export const alertsDue = (scheduledTimeMs: number): boolean => new Date(schedule
 
 /** Telegram sends per run: each is a subrequest, and Workers Free allows 50 per invocation, reads included. */
 export const ALERTS_MAX_SENDS = 25;
-/** A run starts no send this long after it began. */
+/** A run starts no send this long after its reads are done. */
 export const ALERTS_RUN_BUDGET_MS = 20_000;
 /** A chat whose sends fail (other than blocked or gone) waits this long, doubling each time up to the cap. */
 export const SEND_BACKOFF_MS = 5 * 60 * 1000;

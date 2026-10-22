@@ -44,7 +44,7 @@ export interface AlertsRunSummary {
 export interface RunLimits {
   /** Telegram sends per run (ALERTS_MAX_SENDS). */
   maxSends: number;
-  /** No send starts this long into the run (ALERTS_RUN_BUDGET_MS). */
+  /** No send starts this long after the reads are done (ALERTS_RUN_BUDGET_MS). */
   budgetMs: number;
 }
 
@@ -84,6 +84,8 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
   const state = await getRunState(cfg.kv);
   let pauseUntil = state.pauseUntil !== undefined && state.pauseUntil > nowMs ? state.pauseUntil : undefined;
   let sends = 0;
+  // The time budget counts from here: reads that ran slow (a hung RPC, then its fallback) still leave time to send.
+  const sendsFrom = Date.now();
 
   /** One subscription. True when it had an alert due that must wait for a later run. */
   const handle = async (sub: ListedSubscription): Promise<boolean> => {
@@ -105,7 +107,7 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
       await keep(); // backing off
       return false;
     }
-    if (pauseUntil !== undefined || sends >= maxSends || Date.now() - startedAt >= budgetMs) {
+    if (pauseUntil !== undefined || sends >= maxSends || Date.now() - sendsFrom >= budgetMs) {
       await keep();
       return true;
     }
