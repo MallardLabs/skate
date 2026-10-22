@@ -144,3 +144,13 @@ describe("production bundle (B:L-43, A:H668)", () => {
     }
   }, 120_000);
 });
+
+describe("dependency licenses in the bundle (B:L-47)", () => {
+  it("ships no MetaMask SDK (non-commercial licence): EIP-6963 discovery finds the extension", () => {
+    expect(files(join(out, "assets")).filter((f) => /metamask/i.test(f))).toEqual([]);
+    const code = files(join(out, "assets"))
+      .filter((f) => f.endsWith(".js"))
+      .some((f) => readFileSync(f, "utf8").includes("metamask-sdk.api.cx.metamask.io"));
+    expect(code).toBe(false);
+  });
+});

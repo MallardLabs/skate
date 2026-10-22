@@ -2,7 +2,6 @@ import { connectorsForWallets, type Wallet, type WalletList } from "@rainbow-me/
 import {
   coinbaseWallet,
   injectedWallet,
-  metaMaskWallet,
   phantomWallet,
   rabbyWallet,
   rainbowWallet,
@@ -139,8 +138,8 @@ const wallets: WalletList = [
     wallets: [
       ...(DEV_WALLET_PK ? [devKeyWallet] : []),
       ...(ENABLE_ANVIL ? [anvilWallet] : []),
+      // No metaMaskWallet: the MetaMask SDK's licence is non-commercial, and EIP-6963 discovery lists the extension.
       injectedWallet,
-      metaMaskWallet,
       rabbyWallet,
       coinbaseWallet,
       // Phantom is injected-only, so it needs no WalletConnect id.

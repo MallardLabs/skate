@@ -8,5 +8,10 @@
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
     "dev": "pnpm --filter @skate/web dev"
+  },
+  "pnpm": {
+    "overrides": {
+      "@rainbow-me/rainbowkit>ua-parser-js": "^1.0.41"
+    }
   }
 }
