@@ -12,6 +12,7 @@ import {
   readWallet,
   marketQuoter,
   morphoAbi,
+  preLiquidationAbi,
   tokenAbi,
   type Holder,
   type HolderRef,
@@ -21,6 +22,7 @@ import {
   type MarketSnapshot,
   type SkateDeployment,
   type SkateMarket,
+  type TrimParams,
   type UserPosition,
   type WalletState,
 } from "@skate/sdk";
@@ -534,30 +536,76 @@ export function useMorphoIdle() {
 export interface TrimState {
   trimmer: Address | null;
   off: boolean;
+  /**
+   * For an account on an older factory: the trim contract that factory names for the market (null: none), when it
+   * isn't the deployment's pinned one. The account's trims sync to it, and its trim line is that contract's.
+   */
+  own?: TrimParams | null;
 }
 
-/**
- * Whether trims act on an account's position now: it authorized the market's pinned trim contract and its owner
- * hasn't switched them off. A trim contract the factory replaced (or one never synced) doesn't count.
- */
-export const trimsOn = (s: TrimState | undefined, snap: Pick<MarketSnapshot, "trims">): boolean =>
-  !!s && !s.off && !!snap.trims && !!s.trimmer && s.trimmer.toLowerCase() === snap.trims.address.toLowerCase();
+/** The trim contract an account's position answers to: its own factory's (TrimState.own), else the snapshot's. */
+export const trimsOf = (s: TrimState | undefined, snap: Pick<MarketSnapshot, "trims">): TrimParams | null =>
+  s?.own !== undefined ? s.own : snap.trims;
 
-/** `account`'s TrimState on `market` (trimmer and trimsOff share a selector on every version from v7). */
-export function useTrimState(account: Address | undefined, market: SkateMarket, enabled = true) {
+/**
+ * Whether trims act on an account's position now: it authorized the market's trim contract (its own factory's, for
+ * an older account) and its owner hasn't switched them off. A trim contract the factory replaced (or one never synced)
+ * doesn't count.
+ */
+export const trimsOn = (s: TrimState | undefined, snap: Pick<MarketSnapshot, "trims">): boolean => {
+  const t = trimsOf(s, snap);
+  return !!s && !s.off && !!t && !!s.trimmer && s.trimmer.toLowerCase() === t.address.toLowerCase();
+};
+
+/** `view` with the trims its holder answers to, so where trims start shows that contract's line. */
+export const withOwnTrims = <V extends { snap: MarketSnapshot }>(view: V, s: TrimState | undefined): V =>
+  s?.own === undefined ? view : { ...view, snap: { ...view.snap, trims: s.own } };
+
+/**
+ * A fresh snapshot for a build on `view`: with the trim contract withOwnTrims gave the view when it's an older
+ * factory's own (its parameters never change), else as read.
+ */
+export function keepOwnTrims(fresh: MarketSnapshot, view: { snap: MarketSnapshot; market: SkateMarket }): MarketSnapshot {
+  const t = view.snap.trims;
+  if (!t || t.address.toLowerCase() === view.market.preLiquidation?.toLowerCase()) return fresh;
+  return { ...fresh, trims: t, trimsUnknown: false };
+}
+
+/** The factory an account's trims sync to, when it isn't the current one: an older account's own. */
+export const trimsFactory = (v: Pick<PositionView, "role" | "ref">): Address | undefined =>
+  v.role === "current" ? undefined : (v.ref.factory ?? undefined);
+
+/**
+ * `account`'s TrimState on `market` (trimmer and trimsOff share a selector on every version from v7, as does the
+ * factory's trimmerFor). With `factory` (an older account's own), also the trim contract that factory names.
+ */
+export async function readTrimState(
+  client: Pick<PublicClient, "readContract">,
+  account: Address,
+  market: SkateMarket,
+  factory?: Address,
+): Promise<TrimState> {
+  const [trimmer, off, named] = await Promise.all([
+    client.readContract({ address: account, abi: accountAbi, functionName: "trimmer", args: [market.id] }),
+    client.readContract({ address: account, abi: accountAbi, functionName: "trimsOff", args: [market.id] }),
+    factory ? client.readContract({ address: factory, abi: accountFactoryAbi, functionName: "trimmerFor", args: [market.params] }) : undefined,
+  ]);
+  const s: TrimState = { trimmer: trimmer.toLowerCase() === ZERO_ADDRESS ? null : trimmer, off };
+  if (named === undefined || named.toLowerCase() === market.preLiquidation?.toLowerCase()) return s;
+  if (named.toLowerCase() === ZERO_ADDRESS) return { ...s, own: null };
+  const p = await client.readContract({ address: named, abi: preLiquidationAbi, functionName: "preLiquidationParams" });
+  return { ...s, own: { address: named, preLltv: p.preLltv, preLCF1: p.preLCF1, preLCF2: p.preLCF2, preLIF1: p.preLIF1, preLIF2: p.preLIF2 } };
+}
+
+/** `account`'s TrimState on `market`; with `factory`, through that older factory's trim contract (readTrimState). */
+export function useTrimState(account: Address | undefined, market: SkateMarket, enabled = true, factory?: Address) {
   const { chainId } = useNetwork();
   const client = useSkateClient(chainId);
   return useQuery({
-    queryKey: [...skateKeys.all(chainId), "trims", account, market.id],
+    queryKey: [...skateKeys.all(chainId), "trims", account, market.id, factory],
     enabled: enabled && !!client && !!account,
     staleTime: 30_000,
-    queryFn: async (): Promise<TrimState> => {
-      const [trimmer, off] = await Promise.all([
-        client!.readContract({ address: account!, abi: accountAbi, functionName: "trimmer", args: [market.id] }),
-        client!.readContract({ address: account!, abi: accountAbi, functionName: "trimsOff", args: [market.id] }),
-      ]);
-      return { trimmer: trimmer.toLowerCase() === ZERO_ADDRESS ? null : trimmer, off };
-    },
+    queryFn: () => readTrimState(client!, account!, market, factory),
   });
 }
 

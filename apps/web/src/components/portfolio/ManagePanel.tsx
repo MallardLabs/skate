@@ -4,7 +4,7 @@ import { ArrowRight, ArrowRightLeft, Info } from "lucide-react";
 import { useCallback, useState } from "react";
 import type { Hash } from "viem";
 import { cn } from "../../lib/cn";
-import { canAdd, exitsHere, placeOf, trimsOn, useTrimState, type PositionView } from "../../lib/skate";
+import { canAdd, exitsHere, placeOf, trimsFactory, trimsOn, useTrimState, withOwnTrims, type PositionView } from "../../lib/skate";
 import { FeeRiseNotice, FrozenPriceNotice, HolderFeeRiseNotice } from "../MarketNotices";
 import { Notice, Segmented } from "../ui";
 import { SLOT } from "./actions";
@@ -49,11 +49,12 @@ export function ManagePanel({
     },
     [onBusy],
   );
-  // Where trims start shows only where they act: the account's trimmer is the market's pinned one, and not off.
+  // Where trims start shows only where they act: the account's trimmer is the market's pinned one (an older account's
+  // own factory's), and not off. The line shown is that contract's.
   const account = view.holder.kind === "account" && view.holder.deployed ? view.holder.address : undefined;
-  const trimState = useTrimState(account, view.market, trimsApply(view));
+  const trimState = useTrimState(account, view.market, trimsApply(view), trimsFactory(view));
   const trims = trimsApply(view) && (account ? trimsOn(trimState.data, view.snap) : true);
-  const props = { view, metrics, trims, onBusy: reportBusy, onShare };
+  const props = { view: withOwnTrims(view, trimState.data), metrics, trims, onBusy: reportBusy, onShare };
   if (!exitsHere(view)) return <NothingHere view={view} />;
   const grows = canAdd(view);
   const shown = grows ? tab : tab === "add" ? "leverage" : tab;

@@ -5,6 +5,7 @@ import {
   belongsTo,
   feeOptions,
   freshFeeBps,
+  keepOwnTrims,
   useNetwork,
   useQuoter,
   useRefreshSkate,
@@ -36,7 +37,8 @@ export type ActionContext = ReturnType<typeof useActionContext>;
 /**
  * Re-read the market and the position right before building, so the transaction is planned on fresh numbers, with
  * skate9's fee on each trade as the holder's own factory charges it now, and its account version. An `exit` (no fee
- * cap) is sized for a rise that factory has scheduled before the plan's deadline (B:L-14).
+ * cap) is sized for a rise that factory has scheduled before the plan's deadline (B:L-14). An older account's trim
+ * line is its own factory's contract's, as the preview showed.
  */
 export async function freshState(ctx: ActionContext, o: { exit?: boolean } = {}) {
   const snap = await readMarketSnapshot(ctx.client!, ctx.deployment!, ctx.view.market);
@@ -44,7 +46,7 @@ export async function freshState(ctx: ActionContext, o: { exit?: boolean } = {})
     readPosition(ctx.client!, ctx.deployment!, snap, ctx.holder.address),
     freshFeeBps(ctx.client!, ctx.view, snap, o),
   ]);
-  return { snap, position, ...feeOptions(ctx.view, fee) };
+  return { snap: keepOwnTrims(snap, ctx.view), position, ...feeOptions(ctx.view, fee) };
 }
 
 export const round2 = (v: number) => Math.round(v * 100) / 100;

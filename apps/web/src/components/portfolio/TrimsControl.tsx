@@ -2,7 +2,7 @@ import { accountAbi, viaAccount, type AccountHolder, type SkateDeployment, type 
 import { Scissors } from "lucide-react";
 import { encodeFunctionData } from "viem";
 import { cn } from "../../lib/cn";
-import { trimsOn, useNetwork, useRefreshSkate, useSkateClient, useTrimState, type PositionView } from "../../lib/skate";
+import { trimsFactory, trimsOn, useNetwork, useRefreshSkate, useSkateClient, useTrimState, type PositionView } from "../../lib/skate";
 import { useTxRunner } from "../../lib/tx";
 import { Toggle } from "../ui";
 
@@ -18,8 +18,9 @@ export const trimsApply = (view: PositionView) =>
   view.holder.kind === "account" && view.ref.version !== null && view.ref.version >= 7 && (view.holder.deployed || view.role === "current") && !!view.snap.trims;
 
 /**
- * Gentle trims for one position, on or off. On means they act now: the account authorized the market's pinned trim
- * contract and the owner didn't switch them off. Switching on also picks up a trim contract the factory replaced.
+ * Gentle trims for one position, on or off. On means they act now: the account authorized the market's trim contract
+ * (an older account's own factory's) and the owner didn't switch them off. Switching on also picks up a trim contract
+ * the factory replaced.
  */
 export function TrimsControl({ view, className }: { view: PositionView; className?: string }) {
   const { chainId, deployment, address } = useNetwork();
@@ -27,7 +28,7 @@ export function TrimsControl({ view, className }: { view: PositionView; classNam
   const refresh = useRefreshSkate();
   const runner = useTxRunner(refresh);
   const account = view.holder.kind === "account" ? view.holder : null;
-  const state = useTrimState(account?.deployed ? account.address : undefined, view.market, trimsApply(view));
+  const state = useTrimState(account?.deployed ? account.address : undefined, view.market, trimsApply(view), trimsFactory(view));
   if (!account || !trimsApply(view) || !deployment || !client || !address) return null;
   // An account that isn't deployed yet syncs trims on its first trade.
   const on = account.deployed ? trimsOn(state.data, view.snap) : true;
