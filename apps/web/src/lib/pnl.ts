@@ -13,6 +13,9 @@ import { useNetwork, useSkateClient } from "./skate";
  *
  *   costBasis = Σ (collateralDelta × price − debtDelta)
  *
+ * A chunk order is one entry whose totals include its later fills: each fill is valued at its own block, and the
+ * placing transaction's own part at the entry's block.
+ *
  * Skipped: liquidations and gentle trims (they return nothing to the user, so what they cost shows up as lost
  * equity), moves into a skate9 account (the same position, nothing put in), and skate9's fee borrows on older
  * accounts (a cost, not money the user took out). skate9's fee on a trade is a cost too: it's added back to what the
@@ -26,16 +29,42 @@ import { useNetwork, useSkateClient } from "./skate";
 const signedValue = (collateral: bigint, price: bigint) =>
   collateral < 0n ? -collateralValue(-collateral, price) : collateralValue(collateral, price);
 
+const priced = (i: ActivityItem) => i.kind !== "liquidation" && i.kind !== "trim" && i.kind !== "move" && i.kind !== "fee";
+
+/** One transaction's part of an entry, at its own block. */
+interface Part {
+  blockNumber: bigint;
+  collateralDelta: bigint;
+  debtDelta: bigint;
+  fee: bigint;
+  feeCollateral: bigint;
+}
+
+/** An entry's parts: a chunk order's placing transaction (its totals less the fills) and each later fill. */
+function partsOf(i: ActivityItem): Part[] {
+  const fills = i.chunks?.fills ?? [];
+  const own: Part = { blockNumber: i.blockNumber, collateralDelta: i.collateralDelta, debtDelta: i.debtDelta, fee: i.fee ?? 0n, feeCollateral: i.feeCollateral ?? 0n };
+  for (const f of fills) {
+    own.collateralDelta -= f.collateralDelta;
+    own.debtDelta -= f.debtDelta;
+    own.fee -= f.fee;
+    own.feeCollateral -= f.feeCollateral;
+  }
+  return [own, ...fills];
+}
+
 /** Net USDG put in (raw units), or null if a price is missing. */
 export function costBasis(leg: readonly ActivityItem[], priceAt: (block: bigint) => bigint | undefined): bigint | null {
   let sum = 0n;
   for (const i of leg) {
-    if (i.kind === "liquidation" || i.kind === "trim" || i.kind === "move" || i.kind === "fee") continue;
-    const p = priceAt(i.blockNumber);
-    if (p === undefined) return null;
-    // skate9's fee is a cost, not money the user took out: in USDG it's debt they didn't receive or proceeds that
-    // didn't repay debt; in the asset it's collateral withdrawn that didn't reach them.
-    sum += signedValue(i.collateralDelta, p) + collateralValue(i.feeCollateral ?? 0n, p) - (i.debtDelta - (i.fee ?? 0n));
+    if (!priced(i)) continue;
+    for (const part of partsOf(i)) {
+      const p = priceAt(part.blockNumber);
+      if (p === undefined) return null;
+      // skate9's fee is a cost, not money the user took out: in USDG it's debt they didn't receive or proceeds that
+      // didn't repay debt; in the asset it's collateral withdrawn that didn't reach them.
+      sum += signedValue(part.collateralDelta, p) + collateralValue(part.feeCollateral, p) - (part.debtDelta - part.fee);
+    }
   }
   return sum;
 }
@@ -50,9 +79,8 @@ export interface PositionBasis {
   openedAt?: number;
 }
 
-const blocksOf = (leg: readonly ActivityItem[]) => [
-  ...new Set(leg.filter((i) => i.kind !== "liquidation" && i.kind !== "trim" && i.kind !== "move" && i.kind !== "fee").map((i) => i.blockNumber)),
-];
+/** Every block a leg's cost basis needs a price at: each priced entry's, and each chunk fill's. */
+export const basisBlocks = (leg: readonly ActivityItem[]) => [...new Set(leg.filter(priced).flatMap((i) => partsOf(i).map((p) => p.blockNumber)))];
 
 /** One open position to price: `key` names it in the result, `holder` is whose position it is. */
 export interface BasisInput {
@@ -83,7 +111,7 @@ export function useCostBasis(open: readonly BasisInput[]): Record<string, Positi
         ? open.map(({ market, holder, collateral }) => {
             const leg = positionLeg(activity.data, market, holder);
             const last = leg.at(-1);
-            return { market, leg, blocks: blocksOf(leg), synced: !!last?.after && last.after.collateral === collateral };
+            return { market, leg, blocks: basisBlocks(leg), synced: !!last?.after && last.after.collateral === collateral };
           })
         : null,
     [activity.data, open],
