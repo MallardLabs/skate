@@ -1,4 +1,4 @@
-import { deployments, nextChunkSwapIn, oracleAmountOut, type ChunkOrder } from '@skate/sdk';
+import { chunkOrdersFrom, deployments, nextChunkSwapIn, oracleAmountOut, type ChunkOrder } from '@skate/sdk';
 import type { Address, PublicClient } from 'viem';
 import { afterEach, describe, expect, it } from 'vitest';
 import { clearMemoryCache } from '../src/cache';
@@ -11,7 +11,6 @@ import {
   pruneBackoff,
   readOrderPositions,
   strike,
-  toChunkOrders,
   WAIT_BACKOFF_S,
   type Backoff,
 } from '../src/chunks/run';
@@ -143,7 +142,7 @@ describe('chunk orders from a liveOrders multicall', () => {
   };
 
   it('keeps listed markets only, so an unlisted order costs the run nothing', () => {
-    const orders = toChunkOrders(d, [listed.id, `0x${'ee'.repeat(32)}`], [raw, raw]);
+    const orders = chunkOrdersFrom(8, [[listed.id, `0x${'ee'.repeat(32)}`], [raw, raw]], d);
     expect(orders).toEqual([
       {
         market: listed,
@@ -157,6 +156,7 @@ describe('chunk orders from a liveOrders multicall', () => {
         deadline: 2_000,
         maxLtv: 10n ** 17n,
         feeBps: 10,
+        version: 8,
       },
     ]);
   });

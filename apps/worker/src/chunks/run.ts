@@ -10,8 +10,11 @@ import {
   marketQuoter,
   accountAbi,
   accountFactoryAbi,
+  chunkOrdersFrom,
+  liveOrdersAbiFor,
   morphoAbi,
   toAssetsUp,
+  type AccountVersion,
   type ChunkOrder,
   type MarketSnapshot,
   type Quoter,
@@ -137,7 +140,7 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
     let live: Awaited<ReturnType<typeof readLiveOrders>>;
     let positions: Awaited<ReturnType<typeof readOrderPositions>>;
     try {
-      live = await readLiveOrders(client as PublicClient, d, accounts);
+      live = await readLiveOrders(client as PublicClient, d, accounts, d.accounts.version);
       const due = (account: Address, o: ChunkOrder) =>
         !backingOff(backoff, backoffKey(account, o.market.id), now) && now <= o.deadline && now >= o.lastFill + o.minInterval;
       const markets = new Map(live.flatMap((orders, j) => (orders ?? []).filter((o) => due(accounts[j]!, o)).map((o) => [o.market.id, o.market])));
@@ -321,45 +324,6 @@ export function canBack(
   return (position.debt + borrow) * WAD <= value * ceiling;
 }
 
-/** Raw `liveOrders()` output as ChunkOrders, for markets this deployment lists (others are never filled). */
-export function toChunkOrders(
-  d: Pick<SkateDeployment, 'markets'>,
-  ids: readonly Hex[],
-  orders: readonly {
-    loanLeft: bigint;
-    borrowLeft: bigint;
-    chunksLeft: number | bigint;
-    chunksTotal: number | bigint;
-    maxOracleDeviationBps: number | bigint;
-    minInterval: number | bigint;
-    lastFill: number | bigint;
-    deadline: number | bigint;
-    maxLtv: bigint;
-    feeBps: number | bigint;
-  }[],
-): ChunkOrder[] {
-  const out: ChunkOrder[] = [];
-  ids.forEach((id, i) => {
-    const market = d.markets.find((m) => m.id.toLowerCase() === id.toLowerCase());
-    const o = orders[i];
-    if (!market || !o) return;
-    out.push({
-      market,
-      loanLeft: o.loanLeft,
-      borrowLeft: o.borrowLeft,
-      chunksLeft: Number(o.chunksLeft),
-      chunksTotal: Number(o.chunksTotal),
-      maxOracleDeviationBps: Number(o.maxOracleDeviationBps),
-      minInterval: Number(o.minInterval),
-      lastFill: Number(o.lastFill),
-      deadline: Number(o.deadline),
-      maxLtv: o.maxLtv,
-      feeBps: Number(o.feeBps),
-    });
-  });
-  return out;
-}
-
 /** Every account with a live order, a page per read, all at once; a page that can't be read sits this run out. */
 async function readOrderAccounts(client: PublicClient, factory: Address, count: number): Promise<Address[]> {
   const pages = await Promise.allSettled(
@@ -398,12 +362,21 @@ export async function readOrderPositions(
   return out;
 }
 
-/** Every account's live orders in one multicall; null where the read failed. */
-async function readLiveOrders(client: PublicClient, d: SkateDeployment, accounts: readonly Address[]): Promise<(ChunkOrder[] | null)[]> {
+/**
+ * Every account's live orders in one multicall, read with its version's ABI (only that version's decodes its answer:
+ * v9's can't read a v8 account's); null where the read failed.
+ */
+export async function readLiveOrders(
+  client: Pick<PublicClient, 'multicall'>,
+  d: Pick<SkateDeployment, 'markets'>,
+  accounts: readonly Address[],
+  version: AccountVersion,
+): Promise<(ChunkOrder[] | null)[]> {
   if (accounts.length === 0) return [];
+  const abi = liveOrdersAbiFor(version);
   const results = await client.multicall({
-    contracts: accounts.map((a) => ({ address: a, abi: accountAbi, functionName: 'liveOrders' }) as const),
+    contracts: accounts.map((a) => ({ address: a, abi, functionName: 'liveOrders' }) as const),
     allowFailure: true,
   });
-  return results.map((r) => (r.status === 'success' ? toChunkOrders(d, r.result[0], r.result[1]) : null));
+  return results.map((r) => (r.status === 'success' ? chunkOrdersFrom(version, r.result, d) : null));
 }
