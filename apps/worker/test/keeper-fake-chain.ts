@@ -181,6 +181,8 @@ export interface FakeState {
   vsr: Record<string, bigint>;
   /** Hashes whose receipt says reverted. */
   reverted: Set<string>;
+  /** The next this many sends are refused for their nonce, as when another run's transactions just landed. */
+  refuseNonce: number;
   sent: SentTx[];
   /** Every eth_call's function and every RPC method, with the URL that answered. */
   calls: { url: string; method: string; fn?: string; to?: string; args?: string }[];
@@ -241,6 +243,7 @@ export function fakeState(d: SkateDeployment): FakeState {
     rounds: new Map(),
     vsr: {},
     reverted: new Set(),
+    refuseNonce: 0,
     sent: [],
     calls: [],
   };
@@ -255,6 +258,50 @@ export function addAccount(s: FakeState, account: Address, which: 'current' | 'p
 }
 
 export const marketOf = (s: FakeState, symbol: string) => s.d.markets.find((m) => m.symbol === symbol)!;
+
+/** The fields of a chunk order, as liveOrders returns them; the version's own ones are filled in by addOrder. */
+export interface FakeOrder {
+  loanLeft: bigint;
+  borrowLeft: bigint;
+  chunksLeft: number;
+  chunksTotal: number;
+  maxOracleDeviationBps: number;
+  minInterval: number;
+  lastFill: number;
+  deadline: number;
+  maxLtv: bigint;
+  feeBps: number;
+  collateralAfter: bigint;
+  guard: number;
+}
+
+/**
+ * A live order on `symbol` in `account` (which addAccount made), due now: two of three chunks left, 1,000 USDG put in
+ * and 1,000 borrowed per chunk, a 1% tolerance, a 70% ceiling, an hour to go. Its factory lists the account.
+ */
+export function addOrder(s: FakeState, account: Address, symbol: string, o: Partial<FakeOrder> = {}): void {
+  const m = marketOf(s, symbol);
+  const version = s.accountVersion.get(lc(account))!;
+  const order: Record<string, unknown> = {
+    market: m.params,
+    loanLeft: 2_000n * 10n ** 6n,
+    borrowLeft: 2_000n * 10n ** 6n,
+    chunksLeft: 2,
+    chunksTotal: 3,
+    maxOracleDeviationBps: 100,
+    minInterval: 60,
+    lastFill: Number(s.now) - 120,
+    deadline: Number(s.now) + 3_600,
+    maxLtv: 7n * 10n ** 17n,
+    ...(version >= 8 && { feeBps: 10 }),
+    ...(version >= 9 && { collateralAfter: 0n, guard: 0 }),
+    ...o,
+  };
+  if (version < 8) delete order.feeBps;
+  s.orders.set(lc(account), [...(s.orders.get(lc(account)) ?? []), { id: m.id, order }]);
+  const fac = [...s.factories.values()].find((f) => f.accounts.some((a) => lc(a) === lc(account)))!;
+  if (!fac.withOrders.some((a) => lc(a) === lc(account))) fac.withOrders.push(account);
+}
 
 /** A position at `ltvBps` of its collateral's value (borrow shares at 1e6 per asset unit, as the fake market has). */
 export function setPosition(s: FakeState, symbol: string, account: Address, collateral: bigint, ltvBps: bigint): void {
@@ -581,6 +628,10 @@ async function rpc(s: FakeState, ep: Endpoint, url: string, method: string, para
       return numberToHex(s.gas(lc(to), functionName, args ?? []));
     }
     case 'eth_sendRawTransaction': {
+      if (s.refuseNonce > 0) {
+        s.refuseNonce--;
+        throw new RpcError(-32000, 'nonce too low');
+      }
       const raw = params[0] as Hex;
       const tx = parseTransaction(raw);
       const from = await recoverTransactionAddress({ serializedTransaction: raw as never });

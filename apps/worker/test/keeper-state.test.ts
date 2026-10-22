@@ -324,7 +324,7 @@ describe('chunk fills after the trade fee', () => {
 
   it('quotes and bounds the fill on what is swapped after the fee', async () => {
     const quoter = fakeQuoter();
-    const plan = await planFill(quoter, order(usdg(1_000), usdg(1_000)), { market, oraclePrice, tradeFeeBps: 10 }, position);
+    const plan = await planFill(quoter, order(usdg(1_000), usdg(1_000)), { market, oraclePrice, swapFeeBps: 5, tradeFeeBps: 10 }, position);
     // 2,000 USDG put in, 2 USDG fee: 1,998 swapped.
     expect(quoter.asked).toEqual([usdg(1_998)]);
     const fair = oracleAmountOut(usdg(1_998), oraclePrice, 'buyCollateral');
@@ -335,13 +335,13 @@ describe('chunk fills after the trade fee', () => {
   it("charges the order's locked fee when the market's has risen since", async () => {
     const quoter = fakeQuoter();
     // Placed at 1 bp; the market now charges 10: 2,000 USDG put in, 0.2 USDG fee.
-    await planFill(quoter, order(usdg(1_000), usdg(1_000), 0n, 1), { market, oraclePrice, tradeFeeBps: 10 }, position);
+    await planFill(quoter, order(usdg(1_000), usdg(1_000), 0n, 1), { market, oraclePrice, swapFeeBps: 5, tradeFeeBps: 10 }, position);
     expect(quoter.asked).toEqual([usdg(2_000) - 200_000n]);
   });
 
   it('quotes the whole chunk with no fee', async () => {
     const quoter = fakeQuoter();
-    await planFill(quoter, order(usdg(1_000), usdg(1_000)), { market, oraclePrice, tradeFeeBps: 0 }, position);
+    await planFill(quoter, order(usdg(1_000), usdg(1_000)), { market, oraclePrice, swapFeeBps: 5, tradeFeeBps: 0 }, position);
     expect(quoter.asked).toEqual([usdg(2_000)]);
   });
 
@@ -354,7 +354,7 @@ describe('chunk fills after the trade fee', () => {
     expect(canBack(backing, snap, o, usdg(1_000), usdg(1_000))).toBe(true);
     expect(canBack(backing, snap, o, usdg(1_000), nextChunkSwapIn(o, 10))).toBe(false);
     const quoter = fakeQuoter();
-    expect(await planFill(quoter, o, { ...snap, tradeFeeBps: 10 }, backing)).toEqual({ wait: 'over the LTV ceiling' });
+    expect(await planFill(quoter, o, { ...snap, swapFeeBps: 5, tradeFeeBps: 10 }, backing)).toEqual({ wait: 'over the LTV ceiling' });
     expect(quoter.asked).toEqual([]);
   });
 });

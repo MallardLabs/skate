@@ -1,64 +1,76 @@
 import {
+  accountAbi,
+  accountFactoryAbi,
+  chunkOrdersFrom,
   deployments,
   fillChunkTx,
+  liveOrdersAbiFor,
+  marketLeg,
+  marketQuoter,
+  morphoAbi,
   nextChunk,
   nextChunkSwapIn,
   oracleAmountOut,
   oracleFloorX36,
+  poolFeeBps,
   readMarketSnapshot,
-  marketLeg,
-  marketQuoter,
-  accountAbi,
-  accountFactoryAbi,
-  chunkOrdersFrom,
-  liveOrdersAbiFor,
-  morphoAbi,
   toAssetsUp,
+  type AccountsDeployment,
   type AccountVersion,
   type ChunkOrder,
   type MarketSnapshot,
   type Quoter,
   type SkateDeployment,
+  type SkateMarket,
+  type SwapLeg,
 } from '@skate/sdk';
-import { encodeFunctionData, type Address, type Hex, type PublicClient } from 'viem';
+import { encodeFunctionData, zeroAddress, type Address, type Hex, type PublicClient } from 'viem';
 import { robinhoodTestnet } from 'viem/chains';
 import type { Env } from '../env';
 import { shortError } from '../keeper/chain';
+import { alertOperator, eth, KEEPER_ETH_FLOOR_WEI } from '../keeper/ops';
 import { keeperAccount, normalizePrivateKey, signingSender } from '../keeper/run';
-import type { SendKind } from '../keeper/send';
+import { NonceError, type SendKind } from '../keeper/send';
 import { keeperStore, nextEntry, rotateStart } from '../state';
 import { sequencerGate } from './sequencer';
 
 /**
  * Chunk filler: every minute, after the price keeper has pulled the pools back to the oracle, fill the next chunk of
  * every live order whose wait is over, whose market's price passes the factory's guard, whose pool has recovered and
- * whose fill stays under the order's LTV ceiling. Each fill is bounded on-chain by the order's own oracle tolerance
- * and ceiling (SkateAccount.fillChunk); this side only picks when and how. Orders past their deadline are ended, and
- * so are orders on a delisted market or a position that's gone (the fill ends them), which returns the unused deposit
- * to the owner. A run stops sending after RUN_BUDGET_MS so the next minute's trims aren't held up.
+ * whose fill stays under the order's LTV ceiling and the market's trim line. Each fill is bounded on-chain by the
+ * order's own oracle tolerance and ceiling (SkateAccount.fillChunk); this side only picks when and how, and never
+ * takes a quote far under the oracle. Orders past their deadline are ended, and so are orders the fill would end (a
+ * delisted market; on v9 a position a trim or liquidation took collateral from; before v9 a position that's gone),
+ * through a leg that can't buy anything, which returns the unused deposit to the owner.
  *
- * The factory's order set is read whole before anything is sent (an order that ends moves the set's last account
- * into its slot, which a page read later would skip), then scanned PAGE accounts at a time, each page's orders and
- * their positions in one multicall each, and the budget is checked before every account and order. The scan starts
- * at the account the last run's budget ran out on (cursor in KEEPER KV when bound), so accounts that eat the budget
- * can't keep the ones after them from ever being filled. Fills pause while the sequencer is down and for an hour
- * after it resumes (./sequencer.ts); expiries still run.
+ * The factory's order set is read from the account the last run couldn't finish (cursor in KEEPER KV when bound), a
+ * page at a time while READ_BUDGET_MS lasts; a page that can't be read is read again next run. Each page's accounts
+ * are checked against the factory (isAccount) and their orders read with their version's ABI. Due fills then go out
+ * longest-waiting first, one per account a run, until RUN_BUDGET_MS, so no group of orders can take every run's
+ * fills. Older versions' factories are read for past-deadline orders only (expireOrder is anyone's call).
+ *
+ * Fills pause while the sequencer is down and for an hour after it resumes (./sequencer.ts), and on a market that keeps
+ * exchange hours while the v9 factory says its session is closed; expiries still run. Nothing is sent when the
+ * filler's ETH is under KEEPER_ETH_FLOOR_WEI, so the feeds and trims keep their gas, and no fill when the fill key
+ * (KEEPER_FILL_PK, else KEEPER_PK) isn't the factory's keeper or has code (v9 accepts only a plain address).
  *
  * Orders are cheap to place (a first chunk can be a few wei of collateral), so an order costs the run as little as
- * possible until it looks fillable: each market's snapshot is read once a run, an order the position can't back at
- * the market's LLTV waits without a quote, an order that waits on its own terms (its LTV ceiling or oracle tolerance)
- * is skipped for WAIT_BACKOFF_S, doubling each time in a row up to BACKOFF_S, and an order whose fill failed is
- * skipped for BACKOFF_S.
+ * possible until it looks fillable: each market's snapshot is read once a run (and once more if that fails, which
+ * only makes its orders wait), an order the position can't back waits without a quote, an order that waits on its own
+ * terms (its LTV ceiling or oracle tolerance) is skipped for WAIT_BACKOFF_S, doubling each time in a row up to
+ * BACKOFF_S, and an order whose fill failed is skipped for BACKOFF_S. A nonce the chain refused twice only waits.
  */
 
 const CHAIN_ID = robinhoodTestnet.id;
 /** Fill only once the pool is back within this many bps of the oracle. */
-const RECOVERED_BPS = 15;
+const RECOVERED_BPS = 15n;
 /** Slippage allowed against the keeper's own quote. */
 const SLIPPAGE_BPS = 30n;
 const RECEIPT_TIMEOUT_MS = 20_000;
 /** Stop sending fills this long into a run; the rest wait for the next minute. */
 const RUN_BUDGET_MS = 30_000;
+/** Stop reading the order set this long into a run, leaving the rest of the budget for sending. */
+const READ_BUDGET_MS = 10_000;
 /** Accounts per page of the factory's order set. */
 const PAGE = 200;
 /** Multicall calldata per eth_call: a few hundred position reads to a subrequest. */
@@ -70,8 +82,15 @@ export const BACKOFF_S = 15 * 60;
 /** An order that waits on its own terms is skipped this long, doubling each time in a row. */
 export const WAIT_BACKOFF_S = 2 * 60;
 const BACKOFF_KEY = 'chunks:backoff:v2';
+/** Fills per account a run, so orders on several markets in one account can't take the run. */
+const FILLS_PER_ACCOUNT = 1;
+/** Older factories whose accounts' orders can be read (accountAbiFor): from v7 on. */
+const ORDERS_FROM_VERSION = 7;
 const WAD = 10n ** 18n;
 const ORACLE_PRICE_SCALE = 10n ** 36n;
+
+/** The leg of a fill that ends its order: it never reaches the route, and couldn't buy anything if it did. */
+export const NO_ROUTE: SwapLeg = { target: zeroAddress, spender: zeroAddress, prefund: false, data: '0x' };
 
 export interface ChunkAction {
   account: Address;
@@ -82,28 +101,77 @@ export interface ChunkAction {
   txHash?: Hex;
 }
 
-export async function runChunks(env: Env): Promise<ChunkAction[]> {
-  const d: SkateDeployment | undefined = deployments[CHAIN_ID];
-  const pk = normalizePrivateKey(env.KEEPER_PK);
-  if (!d?.accounts || !pk) return [];
-  const { client, send: sendTx } = signingSender(env, keeperAccount(pk));
+export interface ChunksOptions {
+  /** Overrides the SDK's testnet deployment (tests). */
+  deployment?: SkateDeployment;
+  /** Unix ms the minute's whole chain must be done by: the run's budgets end no later. */
+  deadline?: number;
+}
 
-  const factory = d.accounts.factory;
+/** The key chunk fills are sent from: KEEPER_FILL_PK, else KEEPER_PK (the factory's keeper must be its address). */
+export function fillKey(env: Pick<Env, 'KEEPER_FILL_PK' | 'KEEPER_PK'>): Hex | null {
+  return normalizePrivateKey(env.KEEPER_FILL_PK) ?? normalizePrivateKey(env.KEEPER_PK);
+}
+
+/** An account with live orders: its version, its orders (null when unreadable), and where it sits in the order set. */
+interface Entry {
+  account: Address;
+  version: AccountVersion;
+  orders: ChunkOrder[] | null;
+  /** The current factory's accounts only: how far from the run's first account (others are only expired). */
+  offset?: number;
+}
+
+interface Task {
+  e: Entry;
+  o: ChunkOrder;
+  key: string;
+  chunk: string;
+  /** Seconds since the order's next chunk became due. */
+  late: number;
+}
+
+export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<ChunkAction[]> {
+  const d: SkateDeployment | undefined = opts.deployment ?? deployments[CHAIN_ID];
+  const pk = fillKey(env);
+  if (!d?.accounts || !pk) return [];
+  const filler = keeperAccount(pk);
+  const { client, send: sendTx } = signingSender(env, filler);
   const store = keeperStore(env);
+  const started = Date.now();
+  const end = Math.min(started + RUN_BUDGET_MS, opts.deadline ?? Infinity);
+  const readEnd = Math.min(started + READ_BUDGET_MS, end);
+  const overBudget = () => Date.now() > end;
+  const current = d.accounts;
+
   // The sequencer check runs even with no orders, so an outage and its end are always recorded.
   const block = await client.getBlock();
   const now = Number(block.timestamp);
   const gate = await sequencerGate(store, now, Date.now());
-  if (gate.down) {
-    console.log(`[chunks] skipped (${gate.reason})`);
+  if (gate.down) console.log(`[chunks] no fills (${gate.reason}); expiries only`);
+
+  // Who fills: the factory's keeper, an address with no code (v9 accepts nothing else), with ETH above the floor.
+  const [keeperOf, code, balance, sessionClosed] = await Promise.all([
+    client.readContract({ address: current.factory, abi: accountFactoryAbi, functionName: 'keeper' }).catch(() => null),
+    client.getCode({ address: filler.address }).catch(() => undefined),
+    client.getBalance({ address: filler.address }).catch(() => null),
+    current.version >= 9
+      ? client.readContract({ address: current.factory, abi: accountFactoryAbi, functionName: 'sessionClosed' }).catch(() => null)
+      : Promise.resolve(false),
+  ]);
+  if (balance === null || balance < KEEPER_ETH_FLOOR_WEI) {
+    const text = balance === null ? "Chunk fills stopped: the keeper's ETH can't be read." : `Chunk fills stopped: the keeper has ${eth(balance)} ETH.`;
+    await alertOperator(env, store, [{ key: 'chunks:eth', text }]);
     return [];
   }
-  const count = Number(await client.readContract({ address: factory, abi: accountFactoryAbi, functionName: 'ordersCount' }));
-  if (count === 0) return [];
-  const quoter = marketQuoter(client, d);
-  const actions: ChunkAction[] = [];
-  const started = Date.now();
-  const overBudget = () => Date.now() - started > RUN_BUDGET_MS;
+  let fillsOff: string | null = null;
+  if (keeperOf === null || keeperOf.toLowerCase() !== filler.address.toLowerCase()) {
+    fillsOff = 'fill key not the keeper';
+    console.error(`[chunks] ${filler.address} isn't the factory's keeper (${keeperOf ?? 'unreadable'}); no fills`);
+  } else if (code && code !== '0x') {
+    fillsOff = 'fill key has code';
+    console.error(`[chunks] ${filler.address} has code, which v9 refuses as a filler; no fills`);
+  }
 
   const send = async (to: Address, data: Hex, kind: SendKind): Promise<Hex> => {
     const hash = await sendTx(to, data, kind);
@@ -112,144 +180,268 @@ export async function runChunks(env: Env): Promise<ChunkAction[]> {
     return hash;
   };
 
-  const snaps = new Map<Hex, Promise<MarketSnapshot>>();
-  const snapshot = (market: ChunkOrder['market']) => {
-    let s = snaps.get(market.id);
-    if (!s) snaps.set(market.id, (s = readMarketSnapshot(client as PublicClient, d, market)));
-    return s;
-  };
   const backoff = pruneBackoff((await store.get<Backoff>(BACKOFF_KEY)) ?? {}, now);
   const backoffBefore = JSON.stringify(backoff);
+  const actions: ChunkAction[] = [];
 
-  const all = await readOrderAccounts(client as PublicClient, factory, count);
-  if (all.length === 0) return [];
+  // The current factory's order set, from the cursor, a page at a time while the read budget lasts.
+  const count = Number(
+    await client.readContract({ address: current.factory, abi: accountFactoryAbi, functionName: 'ordersCount' }).catch((err) => {
+      console.error('[chunks] order count unreadable:', shortError(err));
+      return 0n;
+    }),
+  );
   const saved = await store.get<number>(START_KEY);
-  const first = rotateStart(saved, all.length);
-  let stoppedAt: number | null = null;
-  scan: for (let done = 0; done < all.length; done += PAGE) {
-    // This page's indexes into the order set, from the cursor, wrapping around.
-    const at = Array.from({ length: Math.min(PAGE, all.length - done) }, (_, j) => (first + done + j) % all.length);
-    if (overBudget()) {
-      stoppedAt = at[0]!;
+  const first = rotateStart(saved, count);
+  const entries: Entry[] = [];
+  let readTo = 0;
+  while (readTo < count && Date.now() <= readEnd) {
+    const start = (first + readTo) % count;
+    const len = Math.min(PAGE, count - readTo, count - start);
+    try {
+      const page = await readOrderPage(client, d, current, start, len);
+      entries.push(...page.map((e) => ({ ...e, offset: readTo + e.index })));
+    } catch (err) {
+      console.error(`[chunks] accounts from ${start + 1} unreadable:`, shortError(err));
       break;
     }
-    const accounts = at.map((i) => all[i]!);
-    let live: Awaited<ReturnType<typeof readLiveOrders>>;
-    let positions: Awaited<ReturnType<typeof readOrderPositions>>;
+    readTo += len;
+  }
+  // Older versions' orders, for their deadlines only: their sets only shrink.
+  for (const a of [d.previousAccounts, ...d.olderAccounts]) {
+    if (!a || a.version < 6 || Date.now() > readEnd) continue;
     try {
-      live = await readLiveOrders(client as PublicClient, d, accounts, d.accounts.version);
-      const due = (account: Address, o: ChunkOrder) =>
-        !backingOff(backoff, backoffKey(account, o.market.id), now) && now <= o.deadline && now >= o.lastFill + o.minInterval;
-      const markets = new Map(live.flatMap((orders, j) => (orders ?? []).filter((o) => due(accounts[j]!, o)).map((o) => [o.market.id, o.market])));
-      // The due markets' snapshots alongside; one that fails fails its orders below.
-      [positions] = await Promise.all([
-        readOrderPositions(client as PublicClient, d, accounts, live, due),
-        ...[...markets.values()].map((m) => snapshot(m).catch(() => null)),
-      ]);
-    } catch (err) {
-      console.error(`[chunks] accounts from ${at[0]! + 1} unreadable:`, shortError(err));
-      continue;
-    }
-    for (const [j, account] of accounts.entries()) {
-      if (overBudget()) {
-        stoppedAt = at[j]!;
-        break scan;
-      }
-      const orders = live[j];
-      if (!orders) {
-        actions.push({ account, symbol: '?', action: 'failed', reason: 'orders unreadable' });
+      const n = Number(await client.readContract({ address: a.factory, abi: accountFactoryAbi, functionName: 'ordersCount' }));
+      if (n === 0) continue;
+      if (a.version < ORDERS_FROM_VERSION) {
+        console.error(`[chunks] v${a.version} accounts hold ${n} orders the keeper can't read`);
         continue;
       }
-      for (const o of orders) {
-        const symbol = o.market.symbol;
-        const chunk = `${o.chunksTotal - o.chunksLeft + 1}/${o.chunksTotal}`;
-        const key = backoffKey(account, o.market.id);
-        if (backingOff(backoff, key, now)) {
-          actions.push({ account, symbol, action: 'waiting', chunk, reason: 'backing off' });
-          continue;
-        }
-        // The rest of this account's orders go first next run.
-        if (overBudget()) {
-          stoppedAt = at[j]!;
-          break scan;
-        }
-        try {
-          if (now > o.deadline) {
-            const txHash = await send(account, encodeFunctionData({ abi: accountAbi, functionName: 'expireOrder', args: [o.market.id] }), 'expire');
-            delete backoff[key];
-            actions.push({ account, symbol, action: 'expired', chunk, txHash });
-            continue;
-          }
-          if (now < o.lastFill + o.minInterval) {
-            actions.push({ account, symbol, action: 'waiting', chunk, reason: 'interval' });
-            continue;
-          }
-          const snap = await snapshot(o.market);
-          const read = positions.get(key);
-          if (!read) throw new Error('position unreadable');
-          const position = { ...read, debt: toAssetsUp(read.borrowShares, snap.state.totalBorrowAssets, snap.state.totalBorrowShares) };
-          // A delisted market or a position that's gone: the fill ends the order and refunds the deposit.
-          if (snap.openCheck === 'unlisted' || (position.collateral === 0n && position.borrowShares === 0n)) {
-            // Nothing is bought: the leg is a placeholder the account never calls.
-            const tx = fillChunkTx(account, o.market, 0n, marketLeg(d, o.market, o.market.loan.address, account, { minAmountOut: 1n, minPriceX36: 1n, deadline: block.timestamp + 300n }, 1n));
-            const txHash = await send(tx.to, tx.data, 'fill');
-            delete backoff[key];
-            actions.push({ account, symbol, action: 'expired', chunk, txHash, reason: 'order ended' });
-            continue;
-          }
-          if (!gate.fill) {
-            actions.push({ account, symbol, action: 'waiting', chunk, reason: gate.reason });
-            continue;
-          }
-          const blocked = snap.openCheck !== null ? snap.openCheck !== 'ok' : snap.priceStale;
-          if (blocked) {
-            actions.push({ account, symbol, action: 'waiting', chunk, reason: snap.openCheck === 'paused' ? 'price paused' : 'price frozen' });
-            continue;
-          }
-          if (snap.poolDeviationBps > RECOVERED_BPS) {
-            actions.push({ account, symbol, action: 'waiting', chunk, reason: `pool ${snap.poolDeviationBps} bps off the oracle` });
-            continue;
-          }
-          const plan = await planFill(quoter, o, snap, position);
-          if ('wait' in plan) {
-            // The order's own terms hold it (its LTV ceiling or oracle tolerance): try it less often each time.
-            strike(backoff, key, now);
-            actions.push({ account, symbol, action: 'waiting', chunk, reason: plan.wait });
-            continue;
-          }
-          const { minOut, swapIn } = plan;
-          // swapIn is exactly what the account sends the route (the chunk less skate9's fee): the vault router needs it.
-          const leg = marketLeg(
-            d,
-            o.market,
-            o.market.loan.address,
-            account,
-            {
-              minAmountOut: minOut,
-              minPriceX36: oracleFloorX36(snap.oraclePrice, 'buyCollateral', o.maxOracleDeviationBps),
-              deadline: block.timestamp + 300n,
-            },
-            swapIn,
-          );
-          const tx = fillChunkTx(account, o.market, minOut, leg);
-          const txHash = await send(tx.to, tx.data, 'fill');
-          delete backoff[key];
-          actions.push({ account, symbol, action: 'filled', chunk, txHash });
-        } catch (err) {
-          strike(backoff, key, now, true);
-          actions.push({ account, symbol, action: 'failed', chunk, reason: shortError(err) });
-        }
+      for (let start = 0; start < n && Date.now() <= readEnd; start += PAGE) {
+        const page = await readOrderPage(client, d, a, start, Math.min(PAGE, n - start));
+        entries.push(...page.map(({ index: _index, ...e }) => e));
       }
+    } catch (err) {
+      console.error(`[chunks] v${a.version} orders unreadable:`, shortError(err));
     }
   }
+
+  const expiries: Task[] = [];
+  const due: Task[] = [];
+  for (const e of entries) {
+    if (!e.orders) {
+      actions.push({ account: e.account, symbol: '?', action: 'failed', reason: 'orders unreadable' });
+      continue;
+    }
+    for (const o of e.orders) {
+      const chunk = `${o.chunksTotal - o.chunksLeft + 1}/${o.chunksTotal}`;
+      const t: Task = { e, o, key: backoffKey(e.account, o.market.id), chunk, late: now - (o.lastFill + o.minInterval) };
+      if (backingOff(backoff, t.key, now)) actions.push(waiting(t, 'backing off'));
+      else if (now > o.deadline) expiries.push(t);
+      else if (e.offset === undefined) continue;
+      else if (t.late < 0) actions.push(waiting(t, 'interval'));
+      else due.push(t);
+    }
+  }
+
+  // Where the next run starts: the first account of the current factory this one couldn't finish.
+  let unfinished: number | null = null;
+  const leftForLater = (t: Task) => {
+    if (t.e.offset !== undefined) unfinished = Math.min(unfinished ?? Infinity, t.e.offset);
+  };
+  const failed = (t: Task, err: unknown) => {
+    if (err instanceof NonceError) {
+      actions.push(waiting(t, 'nonce refused'));
+      return;
+    }
+    strike(backoff, t.key, now, true);
+    actions.push({ account: t.e.account, symbol: t.o.market.symbol, action: 'failed', chunk: t.chunk, reason: shortError(err) });
+  };
+
+  for (const t of expiries) {
+    if (overBudget()) {
+      leftForLater(t);
+      continue;
+    }
+    try {
+      const txHash = await send(t.e.account, encodeFunctionData({ abi: accountAbi, functionName: 'expireOrder', args: [t.o.market.id] }), 'expire');
+      delete backoff[t.key];
+      actions.push({ account: t.e.account, symbol: t.o.market.symbol, action: 'expired', chunk: t.chunk, txHash });
+    } catch (err) {
+      failed(t, err);
+    }
+  }
+
+  // Due fills, the longest-waiting first.
+  due.sort((a, b) => b.late - a.late || a.o.deadline - b.o.deadline);
+  const quoter = marketQuoter(client, d);
+  const snapshot = snapshots(client, d);
+  let positions = new Map<string, { collateral: bigint; borrowShares: bigint }>();
+  if (due.length) {
+    try {
+      positions = await readOrderPositions(client, d, due.map((t) => t.e.account), due.map((t) => [t.o]), () => true);
+    } catch (err) {
+      console.error('[chunks] positions unreadable:', shortError(err));
+    }
+  }
+  const fills = new Map<string, number>();
+  for (const t of due) {
+    const { e, o, key } = t;
+    if (overBudget()) {
+      leftForLater(t);
+      continue;
+    }
+    const snap = await snapshot(o.market);
+    if (!snap) {
+      actions.push(waiting(t, 'market unreadable'));
+      continue;
+    }
+    const read = positions.get(key);
+    if (!read) {
+      actions.push(waiting(t, 'position unreadable'));
+      continue;
+    }
+    try {
+      if (orderEnds(o, snap.openCheck !== 'unlisted', read)) {
+        if (fillsOff) {
+          actions.push(waiting(t, fillsOff));
+          continue;
+        }
+        const tx = fillChunkTx(e.account, o.market, 0n, NO_ROUTE);
+        const txHash = await send(tx.to, tx.data, 'fill');
+        delete backoff[key];
+        actions.push({ account: e.account, symbol: o.market.symbol, action: 'expired', chunk: t.chunk, txHash, reason: 'order ended' });
+        continue;
+      }
+      const reason = fillsOff ?? (!gate.fill ? (gate.reason ?? 'sequencer') : null) ?? holdReason(snap, sessionClosed);
+      if (reason) {
+        actions.push(waiting(t, reason));
+        continue;
+      }
+      const account = e.account.toLowerCase();
+      if ((fills.get(account) ?? 0) >= FILLS_PER_ACCOUNT) {
+        actions.push(waiting(t, 'one fill per account a run'));
+        continue;
+      }
+      const position = { ...read, debt: toAssetsUp(read.borrowShares, snap.state.totalBorrowAssets, snap.state.totalBorrowShares) };
+      const plan = await planFill(quoter, o, snap, position);
+      if ('wait' in plan) {
+        // The order's own terms hold it (its LTV ceiling or oracle tolerance): try it less often each time.
+        strike(backoff, key, now);
+        actions.push(waiting(t, plan.wait));
+        continue;
+      }
+      const { minOut, swapIn } = plan;
+      // swapIn is exactly what the account sends the route (the chunk less skate9's fee): the vault router needs it.
+      const leg = marketLeg(
+        d,
+        o.market,
+        o.market.loan.address,
+        e.account,
+        { minAmountOut: minOut, minPriceX36: oracleFloorX36(snap.oraclePrice, 'buyCollateral', o.maxOracleDeviationBps), deadline: block.timestamp + 300n },
+        swapIn,
+      );
+      const tx = fillChunkTx(e.account, o.market, minOut, leg);
+      const txHash = await send(tx.to, tx.data, 'fill');
+      fills.set(account, (fills.get(account) ?? 0) + 1);
+      delete backoff[key];
+      actions.push({ account: e.account, symbol: o.market.symbol, action: 'filled', chunk: t.chunk, txHash });
+    } catch (err) {
+      failed(t, err);
+    }
+  }
+
   if (JSON.stringify(backoff) !== backoffBefore) await store.put(BACKOFF_KEY, backoff, 2 * BACKOFF_S);
-  const next = nextEntry(first, stoppedAt, all.length);
-  if (next !== (saved ?? 0)) await store.put(START_KEY, next);
-  if (stoppedAt !== null) console.log(`[chunks] budget spent at account ${stoppedAt + 1}/${all.length}`);
-  console.log(
-    `[chunks] ${actions.map((a) => `${a.symbol} ${a.chunk ?? ''} ${a.action}${a.reason ? ` (${a.reason})` : ''}${a.txHash ? ` ${a.txHash}` : ''}`).join(' | ')}`,
-  );
+  const stopped = Math.min(unfinished ?? Infinity, readTo < count ? readTo : Infinity);
+  const stoppedAt = Number.isFinite(stopped) ? (first + stopped) % count : null;
+  const next = nextEntry(first, stoppedAt, count);
+  if (count > 0 && next !== (saved ?? 0)) await store.put(START_KEY, next);
+  if (stoppedAt !== null) console.log(`[chunks] budget spent at account ${stoppedAt + 1}/${count}`);
+  if (actions.length) {
+    console.log(`[chunks] ${actions.map((a) => `${a.symbol} ${a.chunk ?? ''} ${a.action}${a.reason ? ` (${a.reason})` : ''}${a.txHash ? ` ${a.txHash}` : ''}`).join(' | ')}`);
+  }
   return actions;
+}
+
+const waiting = (t: Task, reason: string): ChunkAction => ({ account: t.e.account, symbol: t.o.market.symbol, action: 'waiting', chunk: t.chunk, reason });
+
+/** Why the market holds every fill right now, or null: its exchange shut (v9), its price frozen or paused, its pool off. */
+function holdReason(snap: MarketSnapshot, sessionClosed: boolean | null): string | null {
+  // An unreadable session flag counts as closed: a fill would revert SessionClosed.
+  if (snap.guard?.session && sessionClosed !== false) return 'market closed';
+  const blocked = snap.openCheck !== null ? snap.openCheck !== 'ok' : snap.priceStale;
+  if (blocked) return snap.openCheck === 'paused' ? 'price paused' : 'price frozen';
+  if (snap.poolDeviationBps > Number(RECOVERED_BPS)) return `pool ${snap.poolDeviationBps} bps off the oracle`;
+  return null;
+}
+
+/** Each market's snapshot, read once a run; one that fails is read once more, then its orders wait. */
+function snapshots(client: PublicClient, d: SkateDeployment): (m: SkateMarket) => Promise<MarketSnapshot | null> {
+  const memo = new Map<string, Promise<MarketSnapshot | null>>();
+  const retried = new Set<string>();
+  return (m) => {
+    const id = m.id.toLowerCase();
+    let p = memo.get(id);
+    if (!p) {
+      p = readMarketSnapshot(client, d, m).catch((err) => {
+        console.error(`[chunks] ${m.symbol} unreadable:`, shortError(err));
+        if (!retried.has(id)) {
+          retried.add(id);
+          memo.delete(id);
+        }
+        return null;
+      });
+      memo.set(id, p);
+    }
+    return p;
+  };
+}
+
+/**
+ * `count` accounts of a factory's order set from `start` (`index` is each one's place in the page): each checked
+ * against the factory (an address it doesn't know as its account is never sent anything), with its orders read with
+ * the factory version's ABI.
+ */
+async function readOrderPage(
+  client: PublicClient,
+  d: SkateDeployment,
+  f: AccountsDeployment,
+  start: number,
+  count: number,
+): Promise<(Entry & { index: number })[]> {
+  const accounts = await client.readContract({
+    address: f.factory,
+    abi: accountFactoryAbi,
+    functionName: 'accountsWithOrdersPage',
+    args: [BigInt(start), BigInt(count)],
+  });
+  const [known, live] = await Promise.all([
+    client.multicall({
+      contracts: accounts.map((a) => ({ address: f.factory, abi: accountFactoryAbi, functionName: 'isAccount', args: [a] }) as const),
+      allowFailure: true,
+    }),
+    readLiveOrders(client, d, accounts, f.version),
+  ]);
+  return accounts.flatMap((account, index) => {
+    const k = known[index]!;
+    if (k.status !== 'success') return [{ account, version: f.version, orders: null, index }];
+    if (k.result !== true) {
+      console.error(`[chunks] the v${f.version} factory lists ${account} with an order, but it's not one of its accounts; skipped`);
+      return [];
+    }
+    return [{ account, version: f.version, orders: live[index] ?? null, index }];
+  });
+}
+
+/**
+ * Whether the next fill would end `o` instead of buying: the market was delisted; on v9, the position holds less
+ * collateral than the order's last fill left (a trim or a liquidation took some, since an owner can only add while an
+ * order is live); before v9, the position is gone.
+ */
+export function orderEnds(o: Pick<ChunkOrder, 'collateralAfter'>, listed: boolean, position: { collateral: bigint; borrowShares: bigint }): boolean {
+  if (!listed) return true;
+  if (o.collateralAfter !== undefined) return position.collateral < o.collateralAfter;
+  return position.collateral === 0n && position.borrowShares === 0n;
 }
 
 /**
@@ -275,16 +467,31 @@ export function pruneBackoff(b: Backoff, now: number): Backoff {
 }
 
 /**
+ * The highest LTV (WAD) a fill may leave the position at: the order's ceiling, never past Morpho's liquidation line or
+ * the point where the market's trims start (a fill there would only be trimmed back, at the owner's cost).
+ */
+export function ltvCeiling(snap: Pick<MarketSnapshot, 'market'> & Partial<Pick<MarketSnapshot, 'trims'>>, o: Pick<ChunkOrder, 'maxLtv'>): bigint {
+  let ceiling = snap.market.params.lltv;
+  if (o.maxLtv > 0n && o.maxLtv < ceiling) ceiling = o.maxLtv;
+  const line = snap.trims?.preLltv;
+  if (line !== undefined && line < ceiling) ceiling = line;
+  return ceiling;
+}
+
+/**
  * The next chunk's fill, or why it waits. The account takes skate9's fee (`tradeFeeBps`) from what the chunk puts in
  * and swaps the rest, so the quote, the minimum out and the oracle floor are all on that net amount, while the whole
- * borrow joins the debt.
+ * borrow joins the debt. An honest quote sits within the pool fee, the recovery gate and the slippage of the oracle:
+ * one further under (a bad read, or an RPC that lies) waits, and no fill takes less than that bound.
  */
 export async function planFill(
   quoter: Pick<Quoter, 'quote'>,
   o: ChunkOrder,
-  snap: Pick<MarketSnapshot, 'oraclePrice' | 'market' | 'tradeFeeBps'>,
+  snap: Pick<MarketSnapshot, 'oraclePrice' | 'market' | 'tradeFeeBps' | 'swapFeeBps'> & Partial<Pick<MarketSnapshot, 'trims' | 'trimsUnknown' | 'swapFeePips'>>,
   position: { collateral: bigint; debt: bigint },
 ): Promise<{ minOut: bigint; swapIn: bigint } | { wait: string }> {
+  // Without the trim line a fill could land past it.
+  if (snap.trimsUnknown) return { wait: 'trims unknown' };
   const { borrow } = nextChunk(o);
   const swapIn = nextChunkSwapIn(o, snap.tradeFeeBps);
   if (!canBack(position, snap, o, borrow, swapIn)) return { wait: 'over the LTV ceiling' };
@@ -292,47 +499,31 @@ export async function planFill(
   const fair = oracleAmountOut(swapIn, snap.oraclePrice, 'buyCollateral');
   const floor = (fair * BigInt(10_000 - o.maxOracleDeviationBps)) / 10_000n;
   if (quoted < floor) return { wait: 'quote under the order limit' };
+  const sane = (fair * (10_000n - poolFeeBps(snap) - RECOVERED_BPS - SLIPPAGE_BPS)) / 10_000n;
+  if (quoted < sane) return { wait: 'quote far under the oracle' };
   const planned = (quoted * (10_000n - SLIPPAGE_BPS)) / 10_000n;
-  // The order's LTV ceiling, at the expected fill: past it the account would refuse (the price fell since the order
-  // was placed), so wait for it to recover or the order to expire.
-  if (o.maxLtv > 0n) {
-    const value = ((position.collateral + quoted) * snap.oraclePrice) / ORACLE_PRICE_SCALE;
-    if ((position.debt + borrow) * WAD > value * o.maxLtv) return { wait: 'over the LTV ceiling' };
-  }
-  return { minOut: planned > floor ? planned : floor, swapIn };
+  // The ceiling at the expected fill: past it the account would refuse (the price fell since the order was placed), so
+  // wait for it to recover or the order to expire.
+  const value = ((position.collateral + quoted) * snap.oraclePrice) / ORACLE_PRICE_SCALE;
+  if ((position.debt + borrow) * WAD > value * ltvCeiling(snap, o)) return { wait: 'over the LTV ceiling' };
+  const minOut = [planned, sane, floor].reduce((a, b) => (b > a ? b : a));
+  return { minOut, swapIn };
 }
 
 /**
- * Whether the position could back the next chunk at the oracle price, under the order's LTV ceiling or, without one,
- * the market's LLTV: the whole `borrow` joins the debt, and `swapIn` (after the fee) buys the collateral. Optimistic
- * (a real fill gets less than the oracle amount), so it only rules out orders that can't fill: those wait without a
- * quote.
+ * Whether the position could back the next chunk at the oracle price, under ltvCeiling: the whole `borrow` joins the
+ * debt, and `swapIn` (after the fee) buys the collateral. Optimistic (a real fill gets less than the oracle amount), so
+ * it only rules out orders that can't fill: those wait without a quote.
  */
 export function canBack(
   position: { collateral: bigint; debt: bigint },
-  snap: Pick<MarketSnapshot, 'oraclePrice' | 'market'>,
+  snap: Pick<MarketSnapshot, 'oraclePrice' | 'market'> & Partial<Pick<MarketSnapshot, 'trims'>>,
   o: Pick<ChunkOrder, 'maxLtv'>,
   borrow: bigint,
   swapIn: bigint,
 ): boolean {
-  const lltv = snap.market.params.lltv;
-  const ceiling = o.maxLtv > 0n && o.maxLtv < lltv ? o.maxLtv : lltv;
   const value = ((position.collateral + oracleAmountOut(swapIn, snap.oraclePrice, 'buyCollateral')) * snap.oraclePrice) / ORACLE_PRICE_SCALE;
-  return (position.debt + borrow) * WAD <= value * ceiling;
-}
-
-/** Every account with a live order, a page per read, all at once; a page that can't be read sits this run out. */
-async function readOrderAccounts(client: PublicClient, factory: Address, count: number): Promise<Address[]> {
-  const pages = await Promise.allSettled(
-    Array.from({ length: Math.ceil(count / PAGE) }, (_, p) =>
-      client.readContract({ address: factory, abi: accountFactoryAbi, functionName: 'accountsWithOrdersPage', args: [BigInt(p * PAGE), BigInt(PAGE)] }),
-    ),
-  );
-  return pages.flatMap((r, p) => {
-    if (r.status === 'fulfilled') return [...r.value];
-    console.error(`[chunks] page ${p} unreadable:`, shortError(r.reason));
-    return [];
-  });
+  return (position.debt + borrow) * WAD <= value * ltvCeiling(snap, o);
 }
 
 /** The Morpho position behind every order `wanted` picks, in one multicall, keyed like the backoff; missing where the read failed. */

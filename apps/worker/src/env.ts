@@ -44,6 +44,11 @@ export interface Env {
   /** Secret. Testnet keeper key: updater on every mock feed, and the rate keeper's borrower (SetupRateKeeper). */
   KEEPER_PK?: string;
   /**
+   * Secret, optional. A key of its own for chunk fills, so a flood of orders can only spend its ETH. The factory must
+   * name its address as keeper (setKeeper) before fills go out. Unset = KEEPER_PK.
+   */
+  KEEPER_FILL_PK?: string;
+  /**
    * USDG (whole units) the trims step leaves in the keeper for the rate keeper's repays. Unset = what one run of the
    * rate keeper could repay: per market in RATE_TARGETS, the keeper's debt there or a tenth of its supply, if less.
    */
