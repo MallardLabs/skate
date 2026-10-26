@@ -26,6 +26,12 @@ export interface KeeperChain {
    * third-party fallback.
    */
   signingUrl(env: Env): string;
+  /**
+   * The RPCs signing may fall back to, in order (the signing URL first). Robinhood Chain testnet: the signing URL only.
+   * Base Sepolia: every listed RPC, since Base's own refuses Cloudflare's egress about half the time; a testnet mirror
+   * risks no more than a send that fails (gas and fees stay capped).
+   */
+  signingUrls(env: Env): string[];
   /** The widest eth_getLogs span the signing RPC answers, and the least a scan backs off to before giving up. */
   logSpan: bigint;
   minLogSpan: bigint;
@@ -48,6 +54,7 @@ export const ROBINHOOD_TESTNET: KeeperChain = {
   kvPrefix: '',
   readUrls: (env) => rpcList(env.TESTNET_RPC_URL, DEFAULT_TESTNET_RPC),
   signingUrl: (env) => signingUrl(env),
+  signingUrls: (env) => [signingUrl(env)],
   // The first-party RPC answers eth_getLogs over at most 10M blocks.
   logSpan: 10_000_000n,
   minLogSpan: 100_000n,
@@ -66,6 +73,7 @@ export const BASE_SEPOLIA: KeeperChain = {
   kvPrefix: `${baseSepolia.id}:`,
   readUrls: (env) => rpcList(env.BASE_SEPOLIA_RPC_URL || DEFAULT_BASE_SEPOLIA_RPC, DEFAULT_BASE_SEPOLIA_RPC),
   signingUrl: (env) => rpcList(env.BASE_SEPOLIA_RPC_URL || DEFAULT_BASE_SEPOLIA_RPC, DEFAULT_BASE_SEPOLIA_RPC)[0]!,
+  signingUrls: (env) => rpcList(env.BASE_SEPOLIA_RPC_URL || DEFAULT_BASE_SEPOLIA_RPC, DEFAULT_BASE_SEPOLIA_RPC),
   // Base Sepolia's own RPC answers eth_getLogs over 200 blocks at most: three windows a run read ten minutes of blocks,
   // well ahead of the chain's 30 a minute.
   logSpan: 200n,
@@ -89,9 +97,9 @@ export function keeperChain(chainId: number): KeeperChain | null {
  * what keeper/run.ts signingSender is on Robinhood Chain testnet, for any chain.
  */
 export function chainSigningSender(env: Env, account: PrivateKeyAccount, chain: KeeperChain): { client: PublicClient; send: Sender } {
-  const url = chain.signingUrl(env);
-  const client = createPublicClient({ chain: chain.chain, transport: keeperTransport([url]), pollingInterval: chain.pollingMs }) as PublicClient;
-  const wallet = createWalletClient({ account, chain: chain.chain, transport: keeperTransport([url]) });
+  const urls = chain.signingUrls(env);
+  const client = createPublicClient({ chain: chain.chain, transport: keeperTransport(urls), pollingInterval: chain.pollingMs }) as PublicClient;
+  const wallet = createWalletClient({ account, chain: chain.chain, transport: keeperTransport(urls) });
   return { client, send: keeperSender(client, account.address, (tx) => wallet.sendTransaction(tx)) };
 }
 

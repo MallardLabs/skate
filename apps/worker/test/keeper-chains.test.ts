@@ -31,7 +31,7 @@ import {
 const lc = (a: string) => a.toLowerCase();
 const A = acct(0xa1);
 /** Base Sepolia's settings, on the fake chain. */
-const FAKE_BASE: KeeperChain = { ...BASE_SEPOLIA, chain: robinhoodTestnet, readUrls: () => [PRIMARY], signingUrl: () => PRIMARY };
+const FAKE_BASE: KeeperChain = { ...BASE_SEPOLIA, chain: robinhoodTestnet, readUrls: () => [PRIMARY], signingUrl: () => PRIMARY, signingUrls: () => [PRIMARY] };
 
 beforeEach(() => {
   forgetKeeperRpcFailures();
@@ -56,6 +56,9 @@ describe('the chains', () => {
     expect(BASE_SEPOLIA.signingUrl({} as never)).toBe('https://sepolia.base.org');
     expect(BASE_SEPOLIA.signingUrl({ BASE_SEPOLIA_RPC_URL: 'https://a.example, https://b.example' } as never)).toBe('https://a.example');
     expect(BASE_SEPOLIA.readUrls({} as never)).toEqual(['https://sepolia.base.org', 'https://base-sepolia.gateway.tenderly.co']);
+    // Base Sepolia signs through every listed RPC in order (Base's own first); Robinhood Chain testnet through one.
+    expect(BASE_SEPOLIA.signingUrls({ BASE_SEPOLIA_RPC_URL: 'https://a.example, https://b.example' } as never)).toEqual(['https://a.example', 'https://b.example']);
+    expect(ROBINHOOD_TESTNET.signingUrls({ KEEPER_RPC_URL: 'https://private.example' } as never)).toEqual(['https://private.example']);
     expect(ROBINHOOD_TESTNET.signingUrl({ KEEPER_RPC_URL: 'https://private.example' } as never)).toBe('https://private.example');
   });
 

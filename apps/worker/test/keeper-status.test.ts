@@ -53,9 +53,10 @@ describe('/v1/keeper/status', () => {
     expect(status.sequencer).toEqual({ fill: false, down: true, reason: 'sequencer down for 2 min', downSince, seenAt: downSince - 60_000 });
   });
 
-  it('says fills are on with no outage recorded, and no session on a factory without one', async () => {
+  it("says fills are on with no outage recorded, and the v9 session as unknown when the chain can't be read", async () => {
     const status = await keeperStatus({ KEEPER: asKv(fakeKv()), TESTNET_RPC_URL: RPC, MAINNET_RPC_URL: RPC });
     expect(status.sequencer).toEqual({ fill: true, down: false });
-    expect(status.session).toBeNull();
+    // The current factory is v9, which has a session; this RPC answers nothing, so it's unknown, not absent.
+    expect(status.session).toEqual({ closed: null });
   });
 });

@@ -2,19 +2,19 @@
 // (contracts/script/BaseMirror.sol): feed rounds, the borrow rate (SkateMirrorIrm), the supplied and borrowed USDC
 // (from the keeper's own position, net of testers'), each B20 stock's multiplier, and the pools back to the oracle.
 // It signs on its own chain, so it runs beside the Robinhood keeper chain, under a lease of its own.
-import { baseSepolia, deployments, morphoAbi, oracleAbi, accrue, toAssetsDown, toAssetsUp, ORACLE_PRICE_SCALE, type SkateDeployment, type SkateMarket } from '@skate/sdk';
-import { createPublicClient, createWalletClient, encodeFunctionData, maxUint256, parseAbi, type Address, type Hex, type PrivateKeyAccount, type PublicClient } from 'viem';
+import { deployments, morphoAbi, oracleAbi, accrue, toAssetsDown, toAssetsUp, ORACLE_PRICE_SCALE, type SkateDeployment, type SkateMarket } from '@skate/sdk';
+import { createPublicClient, encodeFunctionData, maxUint256, parseAbi, type Address, type Hex, type PrivateKeyAccount, type PublicClient } from 'viem';
 import { base } from 'viem/chains';
 import { cacheGet, cachePut } from '../cache';
 import type { Env } from '../env';
 import { runChunks } from '../chunks/run';
 import { keeperTransport, rpcList, shortError } from '../keeper/chain';
-import { keeperChain } from '../keeper/chains';
+import { BASE_SEPOLIA, chainSigningSender, keeperChain } from '../keeper/chains';
 import { runTrims } from '../trims/run';
 import { DEFAULT_BASE_RPC, DEFAULT_BASE_SEPOLIA_RPC } from '../keeper/config';
 import { CHAIN_DEADLINE_MS, step, takeLease, type Lease } from '../keeper/schedule';
 import { keeperAccount, normalizePrivateKey } from '../keeper/run';
-import { keeperSender, receiptWait, type Sender } from '../keeper/send';
+import { receiptWait, type Sender } from '../keeper/send';
 import { keeperStore } from '../state';
 import type { MirrorAction, MirrorRunSummary } from '../types';
 import { decideFeed, decidePosition, rateDiffers, type Round } from './decide';
@@ -252,11 +252,8 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
   const keeper = account.address;
 
   const mainnet = createPublicClient({ chain: base, transport: keeperTransport(rpcList(env.BASE_RPC_URL || DEFAULT_BASE_RPC, DEFAULT_BASE_RPC), true) }) as PublicClient;
-  // Signing state comes from the first entry only (as the Robinhood keeper's does): never a third-party fallback.
-  const signUrl = rpcList(env.BASE_SEPOLIA_RPC_URL || DEFAULT_BASE_SEPOLIA_RPC, DEFAULT_BASE_SEPOLIA_RPC)[0]!;
-  const client = createPublicClient({ chain: baseSepolia, transport: keeperTransport([signUrl]), pollingInterval: 1_000 }) as PublicClient;
-  const wallet = createWalletClient({ account, chain: baseSepolia, transport: keeperTransport([signUrl]) });
-  const send: Sender = keeperSender(client, keeper, (tx) => wallet.sendTransaction(tx));
+  // Base Sepolia signs through its listed RPCs in order (keeper/chains.ts BASE_SEPOLIA): Base's own first.
+  const { client, send } = chainSigningSender(env, account, BASE_SEPOLIA);
   const wait = async (hash: Hex) => {
     const r = await client.waitForTransactionReceipt({ hash, timeout: receiptWait(RECEIPT_TIMEOUT_MS, opts.deadline) });
     if (r.status !== 'success') throw new Error(`tx ${hash} reverted`);

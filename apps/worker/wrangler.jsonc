@@ -40,8 +40,10 @@
     // its own lease, it copies Base mainnet's Morpho stock markets onto their Base Sepolia mirror (feed rounds, borrow
     // rates, supply and borrow, B20 multipliers, pools back to the oracle). It reads mainnet from BASE_RPC_URL and signs
     // on the first entry of BASE_SEPOLIA_RPC_URL, with KEEPER_PK. Off until @skate/sdk lists a mirror deployment.
-    "BASE_RPC_URL": "https://mainnet.base.org,https://base-rpc.publicnode.com",
-    "BASE_SEPOLIA_RPC_URL": "https://sepolia.base.org,https://base-sepolia.gateway.tenderly.co",
+    "BASE_RPC_URL": "https://mainnet.base.org,https://base-rpc.publicnode.com,https://base.drpc.org",
+    // Base's own RPC first (the only one signing reads), then fallbacks for reads: like Robinhood's, Base's public RPCs
+    // don't always answer Cloudflare's egress.
+    "BASE_SEPOLIA_RPC_URL": "https://sepolia.base.org,https://base-sepolia-rpc.publicnode.com,https://base-sepolia.drpc.org,https://base-sepolia.gateway.tenderly.co",
     "KEEPER_REFRESH_SECONDS": "300",
     // Testnet SkateMockFeed addresses. Empty = that feed is skipped.
     "FEED_NVDA": "0xf5EBF95beB1797Ab0Ff573B81bE16F3d777E71AC",
