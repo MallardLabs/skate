@@ -4,6 +4,7 @@ import {
   accountAbiV71,
   accountAbiV8,
   accountFactoryAbi,
+  mirrorRouterAbi,
   morphoAbi,
   tokenAbi,
   vaultRouterAbi,
@@ -135,8 +136,37 @@ export function vaultLeg(
 }
 
 /**
- * The route for any market: its vault (vaultLeg, which needs `amountIn`, the plan's `routeIn`) or its Uniswap pool
- * (uniswapLeg).
+ * A mirror deployment's SkateMirrorRouter, aggregator style: the account approves exactly `amountIn` (the plan's
+ * `routeIn`; maxUint256 sells all it approves, its whole balance), the router pulls it and pays `recipient` at
+ * mainnet's aggregator price, held to the minimum, the per-unit floor and the deadline.
+ */
+export function mirrorRouterLeg(
+  d: SkateDeployment,
+  m: SkateMarket,
+  tokenIn: Address,
+  recipient: Address,
+  amountIn: bigint,
+  b: SwapBounds,
+): SwapLeg {
+  if (!d.mirrorRouter) throw new Error("This deployment has no mirror router");
+  if (m.vault) throw new Error(`${m.symbol} is a vault market`);
+  if (amountIn <= 0n) throw new Error("Swap has no amount");
+  if (b.minAmountOut <= 0n || b.minPriceX36 <= 0n) throw new Error("Swap has no price floor");
+  if (b.deadline <= 0n) throw new Error("Swap has no deadline");
+  const selling = tokenIn.toLowerCase() === m.collateral.address.toLowerCase();
+  if (!selling && tokenIn.toLowerCase() !== m.loan.address.toLowerCase()) throw new Error(`Token ${tokenIn} is not in ${m.symbol}`);
+  const tokenOut = selling ? m.loan.address : m.collateral.address;
+  const data = encodeFunctionData({
+    abi: mirrorRouterAbi,
+    functionName: "swap",
+    args: [tokenIn, tokenOut, amountIn, b.minAmountOut, b.minPriceX36, recipient, b.deadline],
+  });
+  return { target: d.mirrorRouter, spender: d.mirrorRouter, prefund: false, data };
+}
+
+/**
+ * The route for any market: its vault (vaultLeg), the mirror router on a mirror deployment (mirrorRouterLeg), or its
+ * Uniswap pool (uniswapLeg). The vault and the mirror router need `amountIn`, the plan's `routeIn`.
  */
 export function marketLeg(
   d: SkateDeployment,
@@ -146,8 +176,9 @@ export function marketLeg(
   b: SwapBounds,
   amountIn?: bigint,
 ): SwapLeg {
-  if (!m.vault) return uniswapLeg(d, m, tokenIn, recipient, b);
-  if (amountIn === undefined) throw new Error(`${m.symbol} needs the amount the account sends its vault`);
+  if (!m.vault && !d.mirrorRouter) return uniswapLeg(d, m, tokenIn, recipient, b);
+  if (amountIn === undefined) throw new Error(`${m.symbol} needs the amount the account sends its route`);
+  if (!m.vault) return mirrorRouterLeg(d, m, tokenIn, recipient, amountIn, b);
   return vaultLeg(d, m, tokenIn, recipient, amountIn, b.minAmountOut);
 }
 

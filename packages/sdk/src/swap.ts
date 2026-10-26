@@ -6,7 +6,7 @@ import {
   type Hex,
   type PublicClient,
 } from "viem";
-import { poolManagerAbi, tokenAbi, universalRouterAbi, v4QuoterAbi, vaultAbi } from "./abis";
+import { mirrorRouterAbi, poolManagerAbi, tokenAbi, universalRouterAbi, v4QuoterAbi, vaultAbi } from "./abis";
 import type { PoolKey, SkateDeployment, SkateMarket } from "./deployments";
 import { BPS, ORACLE_PRICE_SCALE } from "./math";
 
@@ -222,15 +222,32 @@ export function vaultQuoter(client: PublicClient, loanToken: Address): Quoter {
 }
 
 /**
- * Quotes for any of the deployment's markets: the vault's own rate for a vault market (see `isVaultPool`), Uniswap's
- * V4Quoter for the rest. Use it wherever a plan may be for any market.
+ * Quotes for any of the deployment's markets: the vault's own rate for a vault market (see `isVaultPool`), the mirror
+ * router on a mirror deployment (mainnet's aggregator prices), Uniswap's V4Quoter for the rest. Use it wherever a plan
+ * may be for any market.
  */
-export function marketQuoter(client: PublicClient, d: Pick<SkateDeployment, "uniswap" | "usdg">): Quoter {
-  const pools = uniswapQuoter(client, d);
+export function marketQuoter(client: PublicClient, d: Pick<SkateDeployment, "uniswap" | "usdg" | "mirrorRouter">): Quoter {
+  const pools = d.mirrorRouter ? mirrorRouterQuoter(client, d.mirrorRouter) : uniswapQuoter(client, d);
   const vaults = vaultQuoter(client, d.usdg);
   return {
     quote: (pool, tokenIn, amountIn) => (isVaultPool(pool) ? vaults : pools).quote(pool, tokenIn, amountIn),
     quoteIn: (pool, tokenIn, amountOut) => (isVaultPool(pool) ? vaults : pools).quoteIn(pool, tokenIn, amountOut),
+  };
+}
+
+/**
+ * Quotes from a mirror deployment's SkateMirrorRouter (eth_call), which prices a market's collateral against the loan
+ * token as mainnet's aggregators do: the pool key only names the two tokens.
+ */
+export function mirrorRouterQuoter(client: PublicClient, router: Address): Quoter {
+  const other = (pool: PoolKey, tokenIn: Address) => (isZeroForOne(pool, tokenIn) ? pool.currency1 : pool.currency0);
+  const call = (functionName: "quote" | "quoteIn", pool: PoolKey, tokenIn: Address, amount: bigint) =>
+    amount === 0n
+      ? Promise.resolve(0n)
+      : client.readContract({ address: router, abi: mirrorRouterAbi, functionName, args: [tokenIn, other(pool, tokenIn), amount] });
+  return {
+    quote: (pool, tokenIn, amountIn) => call("quote", pool, tokenIn, amountIn),
+    quoteIn: (pool, tokenIn, amountOut) => call("quoteIn", pool, tokenIn, amountOut),
   };
 }
 

@@ -100,6 +100,15 @@ export const tokenAbi = parseAbi([
 ]);
 
 /** Chainlink AggregatorV3 (real feeds on mainnet, SkateMockFeed on testnet). */
+/** SkateMirrorRouter: an aggregator stand-in on a mirror deployment, quoting mainnet's aggregator prices. */
+export const mirrorRouterAbi = parseAbi([
+  "function quote(address tokenIn, address tokenOut, uint256 amountIn) view returns (uint256)",
+  "function quoteIn(address tokenIn, address tokenOut, uint256 amountOut) view returns (uint256)",
+  "function quoteOf(address collateral) view returns ((uint256 mid, uint64 buySpread, uint64 sellSpread, uint64 buySlope, uint64 sellSlope, uint40 updatedAt))",
+  "function swap(address tokenIn, address tokenOut, uint256 amountIn, uint256 minOut, uint256 minPriceX36, address recipient, uint256 deadline) returns (uint256)",
+  "function setQuotes(address[] collaterals, (uint256 mid, uint64 buySpread, uint64 sellSpread, uint64 buySlope, uint64 sellSlope, uint40 updatedAt)[] quotes)",
+]);
+
 /** SkateFaucet: mints a fixed amount of each token it lists (the Base mirror's B20 stocks, which have no faucet()). */
 export const skateFaucetAbi = parseAbi([
   "function faucet(address token)",

@@ -71,6 +71,11 @@ export interface RawDeployment {
   faucet?: string | null;
   /** "mirror": the markets' IRM charges a rate the keeper copies from mainnet (SkateMirrorIrm). Absent: adaptive. */
   irmKind?: "adaptive" | "mirror" | null;
+  /**
+   * SkateMirrorRouter: on a mirror deployment, where every non-vault market trades, at mainnet's aggregator prices (null:
+   * the markets' Uniswap pools).
+   */
+  mirrorRouter?: string | null;
   /** A mirror deployment's mainnet: chain, Morpho and the loan token's USD feed there. */
   mirrorChainId?: number | null;
   mirrorMorpho?: string | null;
@@ -178,6 +183,11 @@ export interface SkateDeployment {
   irmKind?: "adaptive" | "mirror";
   /** For a mirror deployment, the mainnet it copies: chain, Morpho and the loan token's USD feed. Absent or null: none. */
   mirror?: { chainId: number; morpho: Address; loanFeed: Address } | null;
+  /**
+   * SkateMirrorRouter, which stands in for mainnet's aggregators on a mirror deployment: every non-vault market's swaps
+   * and quotes go to it instead of the market's Uniswap pool. Absent or null: none.
+   */
+  mirrorRouter?: Address | null;
   markets: SkateMarket[];
 }
 
@@ -260,6 +270,7 @@ function toDeployment(r: RawDeployment): SkateDeployment {
     vaultRouter: r.vaultRouter ? a(r.vaultRouter) : null,
     loanSymbol: r.loanSymbol ?? "USDG",
     faucet: r.faucet ? a(r.faucet) : null,
+    mirrorRouter: r.mirrorRouter ? a(r.mirrorRouter) : null,
     irmKind: r.irmKind ?? "adaptive",
     mirror:
       r.mirrorChainId && r.mirrorMorpho && r.mirrorLoanFeed

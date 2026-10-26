@@ -113,6 +113,7 @@ export function toRawDeployment(file, d) {
       ? {
           loanSymbol: d.loanSymbol,
           faucet: d.faucet,
+          mirrorRouter: d.mirrorRouter ?? null,
           irmKind: d.irmKind,
           mirrorChainId: Number(d.mirrorChainId),
           mirrorMorpho: d.mirrorMorpho,

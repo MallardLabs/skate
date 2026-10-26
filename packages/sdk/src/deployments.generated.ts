@@ -16,13 +16,18 @@ export const rawDeployments: RawDeployment[] = [
     "usdg": "0x17BEC468DE58279d5e8Fc73b27913dcD9F88C184",
     "usdgFeed": "0xFae9CB07598c5693fb73940AD0A7aDC23F6e6c92",
     "keeper": "0xed2F6344889DcFeCd9E56cA536035C300c8F00eb",
-    "accountFactory": "0x4C6ae21e12f2962DC74b03469b57F8f1D591C9cE",
-    "accountImplementation": "0x35b79450E94573BE415A6203dC98A7619B170667",
-    "previousAccountFactory": "0x6b61B3f1289814D72e49847051aEEb6eA955Ea0D",
-    "previousAccountImplementation": "0x5C90B01Be58AFd592292B8cf21cF1844B0677FfF",
-    "accountVersion": 8,
-    "previousAccountVersion": 7.1,
+    "accountFactory": "0xE21D48b6a135DC56a45CF584925b783e7357205b",
+    "accountImplementation": "0x0AE76B33445263A4A45f1EE35fFE77859169060e",
+    "previousAccountFactory": "0x4C6ae21e12f2962DC74b03469b57F8f1D591C9cE",
+    "previousAccountImplementation": "0x35b79450E94573BE415A6203dC98A7619B170667",
+    "accountVersion": 9,
+    "previousAccountVersion": 8,
     "olderAccountFactories": [
+      {
+        "factory": "0x6b61B3f1289814D72e49847051aEEb6eA955Ea0D",
+        "implementation": "0x5C90B01Be58AFd592292B8cf21cF1844B0677FfF",
+        "version": 7.1
+      },
       {
         "factory": "0x34d35a52b73F6f8eC547722fe4358fA6EF1767Ac",
         "implementation": "0xECcCD668d307a27DBac537f76405f5B89a4A7C49",
@@ -49,7 +54,7 @@ export const rawDeployments: RawDeployment[] = [
         "version": 3
       }
     ],
-    "vaultRouter": "0x8f339Bb0972A450e9F671318A063aaC451052180",
+    "vaultRouter": "0xbF8e32AC2c84f062D3910141a586327E38BBc8B1",
     "markets": [
       {
         "symbol": "cbBTC",
@@ -147,6 +152,7 @@ export const rawDeployments: RawDeployment[] = [
     "vaultRouter": null,
     "loanSymbol": "USDC",
     "faucet": "0x17BEC468DE58279d5e8Fc73b27913dcD9F88C184",
+    "mirrorRouter": "0xE27de4ab63340f5404B2c332CfEDA104be0E6e3A",
     "irmKind": "mirror",
     "mirrorChainId": 8453,
     "mirrorMorpho": "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb",

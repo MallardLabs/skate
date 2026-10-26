@@ -4,6 +4,7 @@ import {
   accountFactoryAbiFor,
   feedAbi,
   irmAbi,
+  mirrorRouterAbi,
   morphoAbi,
   oracleAbi,
   preLiquidationAbi,
@@ -210,7 +211,14 @@ export async function readMarketSnapshot(
   d: SkateDeployment,
   market: SkateMarket,
 ): Promise<MarketSnapshot> {
-  const swapFeePips = market.vault ? 0 : market.pool.fee;
+  // On a mirror deployment the market trades through the mirror router: its mid is the market price (mainnet's, which
+  // keeps moving while a stock feed is frozen) and the larger of its spreads stands in for the pool fee.
+  const routed = !market.vault && !!d.mirrorRouter;
+  const quote = routed
+    ? await client.readContract({ address: d.mirrorRouter!, abi: mirrorRouterAbi, functionName: "quoteOf", args: [market.collateral.address] })
+    : null;
+  const spread = quote ? (quote.buySpread > quote.sellSpread ? quote.buySpread : quote.sellSpread) : 0n;
+  const swapFeePips = market.vault ? 0 : quote ? Number((spread + 999_999_999_999n) / 1_000_000_000_000n) : market.pool.fee;
   const swapFeeBps = Number(poolFeePipsToBps(swapFeePips, market.symbol));
   // The block first: when the RPC is down, that's the one read that fails, and nothing else starts.
   const block = await client.getBlock();
@@ -223,7 +231,7 @@ export async function readMarketSnapshot(
     market.vault
       ? Promise.resolve(null)
       : client.readContract({ address: market.collateral.feed, abi: feedAbi, functionName: "latestRoundData" }),
-    market.vault ? Promise.resolve(0n) : readPoolSqrtPrice(client, d, market.pool),
+    market.vault || routed ? Promise.resolve(0n) : readPoolSqrtPrice(client, d, market.pool),
     d.accounts
       ? client.readContract({ address: d.accounts.factory, abi: accountFactoryAbi, functionName: "feeBps", args: [market.id] })
       : Promise.resolve(0),
@@ -234,7 +242,7 @@ export async function readMarketSnapshot(
     readOpenCheck(client, d, market),
     readGuard(client, d, market).catch(() => null),
   ]);
-  const poolPrice = market.vault ? oraclePrice : sqrtPriceToOraclePrice(market, sqrtPriceX96);
+  const poolPrice = market.vault ? oraclePrice : quote ? quote.mid : sqrtPriceToOraclePrice(market, sqrtPriceX96);
   const priceUpdatedAt = feed ? feed[3] : block.timestamp;
   const stored = marketTuple(raw);
   const borrowRatePerSecond = await client.readContract({
