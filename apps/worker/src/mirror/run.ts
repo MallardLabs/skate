@@ -7,16 +7,20 @@ import { createPublicClient, createWalletClient, encodeFunctionData, maxUint256,
 import { base } from 'viem/chains';
 import { cacheGet, cachePut } from '../cache';
 import type { Env } from '../env';
+import { runChunks } from '../chunks/run';
 import { keeperTransport, rpcList, shortError } from '../keeper/chain';
+import { keeperChain } from '../keeper/chains';
+import { runTrims } from '../trims/run';
+import { DEFAULT_BASE_RPC, DEFAULT_BASE_SEPOLIA_RPC } from '../keeper/config';
 import { CHAIN_DEADLINE_MS, step, takeLease, type Lease } from '../keeper/schedule';
 import { keeperAccount, normalizePrivateKey } from '../keeper/run';
 import { keeperSender, receiptWait, type Sender } from '../keeper/send';
 import { keeperStore } from '../state';
 import type { MirrorAction, MirrorRunSummary } from '../types';
 import { decideFeed, decidePosition, rateDiffers, type Round } from './decide';
+import { runMirrorQuotes } from './quotes';
 
-export const DEFAULT_BASE_RPC = 'https://mainnet.base.org,https://base-rpc.publicnode.com';
-export const DEFAULT_BASE_SEPOLIA_RPC = 'https://sepolia.base.org,https://base-sepolia.gateway.tenderly.co';
+export { DEFAULT_BASE_RPC, DEFAULT_BASE_SEPOLIA_RPC } from '../keeper/config';
 const LEASE_KEY = 'mirror:lease:v1';
 const LAST_RUN_KEY = 'mirror:lastRun:v1';
 const RECEIPT_TIMEOUT_MS = 20_000;
@@ -71,7 +75,17 @@ export async function runMirrorChain(env: Env): Promise<void> {
   }
   const deadline = Date.now() + CHAIN_DEADLINE_MS;
   try {
-    for (const d of mirrorDeployments()) await step('mirror', () => runMirror(env, d, { deadline }), deadline);
+    for (const d of mirrorDeployments()) {
+      await step('mirror', () => runMirror(env, d, { deadline }), deadline);
+      // The mirror router's quotes, from mainnet's aggregator, every few minutes.
+      await step(`quotes ${d.chainId}`, () => runMirrorQuotes(env, d, { deadline }), deadline);
+      // Then the mirror's own skate9 keeping, as the keeper chain does on Robinhood Chain testnet: gentle trims first,
+      // then chunk fills once the pools are back at the oracle. The alerts run there covers this chain too.
+      const chain = keeperChain(d.chainId);
+      if (!chain) continue;
+      await step(`trims ${chain.id}`, () => runTrims(env, { chain, deployment: d, deadline }), deadline);
+      await step(`chunks ${chain.id}`, () => runChunks(env, { chain, deployment: d, deadline }), deadline);
+    }
   } finally {
     await lease?.release().catch((err) => console.error('[mirror] lease not released:', shortError(err)));
   }

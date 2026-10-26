@@ -16,12 +16,12 @@ import {
   type SkateMarket,
   type TrimPlan,
 } from '@skate/sdk';
-import { encodeFunctionData, parseAbiItem, zeroAddress, type Address, type Hex, type PublicClient } from 'viem';
-import { robinhoodTestnet } from 'viem/chains';
+import { encodeFunctionData, parseAbi, parseAbiItem, zeroAddress, type Address, type Hex, type PublicClient } from 'viem';
 import type { Env } from '../env';
 import { shortError } from '../keeper/chain';
+import { chainAlerts, chainSigningSender, chainStore, chainTag, ROBINHOOD_TESTNET, type KeeperChain } from '../keeper/chains';
 import { alertOperator, eth, KEEPER_ETH_LOW_WEI, type OpsAlert } from '../keeper/ops';
-import { keeperAccount, normalizePrivateKey, signingSender } from '../keeper/run';
+import { keeperAccount, normalizePrivateKey } from '../keeper/run';
 import { receiptWait, type Sender } from '../keeper/send';
 import { RATE_LIMITS, rateTargets, targetFor } from '../rates/config';
 import { keeperStore, nextStart, pageOrder, rotateStart, type KeeperStore } from '../state';
@@ -67,9 +67,12 @@ import {
  *
  * Each run's summary goes to KEEPER KV for /v1/keeper/status, and short or failed trims, unreadable markets or
  * factories and low balances to the operator (keeper/ops.ts).
+ *
+ * It runs on each chain it's given (keeper/chains.ts), with that chain's deployment, signing RPC, log windows and
+ * KEEPER KV keys. On Base Sepolia no rate keeper needs a reserve kept, and the keeper mints the mock USDC a run's trims
+ * need rather than report them short.
  */
 
-const CHAIN_ID = robinhoodTestnet.id;
 const RECEIPT_TIMEOUT_MS = 20_000;
 /** Pages of every account the background rotation reads a run, after the known borrowers. */
 const ROTATION_PAGES = 4;
@@ -100,7 +103,9 @@ const APPROVAL_SLACK_BPS = 10n;
 export type TrimSnap = MarketSnapshot & { trims: NonNullable<MarketSnapshot['trims']> };
 
 export interface TrimsOptions {
-  /** Overrides the SDK's testnet deployment (tests). */
+  /** The chain to trim on (default Robinhood Chain testnet). */
+  chain?: KeeperChain;
+  /** Overrides the SDK's deployment on that chain (tests). */
   deployment?: SkateDeployment;
   /** Unix ms the minute's whole chain must be done by: the run's budgets end no later. */
   deadline?: number;
@@ -127,11 +132,15 @@ type Positions = readonly ({ status: 'success'; result: readonly [bigint, bigint
 
 const short = (a: Address) => a.slice(0, 10);
 const wholeUsdg = (raw: bigint) => Number(raw / 10n ** 6n);
+/** A testnet mock loan token's mint (the keeper is one of its minters on chains that let it mint). */
+const MINT_ABI = parseAbi(['function mint(address to, uint256 amount)']);
 
 export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<TrimsRunSummary> {
   const startedAt = Date.now();
-  const d: SkateDeployment | undefined = opts.deployment ?? deployments[CHAIN_ID];
-  const store = keeperStore(env);
+  const chain = opts.chain ?? ROBINHOOD_TESTNET;
+  const tag = chainTag('trims', chain);
+  const d: SkateDeployment | undefined = opts.deployment ?? deployments[chain.id];
+  const store = chainStore(keeperStore(env), chain);
   const summary: TrimsRunSummary = {
     startedAt,
     durationMs: 0,
@@ -148,7 +157,7 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   const pk = normalizePrivateKey(env.KEEPER_PK);
   if (!d?.accounts || !pk) return { ...summary, error: !pk ? 'KEEPER_PK not set or malformed' : 'no account factory' };
   const keeper = keeperAccount(pk);
-  const { client, send } = signingSender(env, keeper);
+  const { client, send } = chainSigningSender(env, keeper, chain);
   const end = Math.min(startedAt + RUN_BUDGET_MS, opts.deadline ?? Infinity);
   const scanEnd = Math.min(startedAt + SCAN_BUDGET_MS, end);
   const factories = trimFactories(d);
@@ -164,13 +173,14 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   try {
     [counts, read, index, head, funds] = await Promise.all([
       readFactoryCounts(client, factories),
-      readSnapshots(client, d),
+      readSnapshots(client, d, tag),
       loadIndex(store, d),
       client.getBlockNumber(),
       readFunds(client, d, keeper.address),
     ]);
   } catch (err) {
-    return finish(env, store, { ...summary, error: `testnet RPC unavailable: ${shortError(err)}` }, [], d);
+    const rpc = chain.kvPrefix ? `${chain.name} RPC` : 'testnet RPC';
+    return finish(env, store, { ...summary, error: `${rpc} unavailable: ${shortError(err)}` }, [], d, chain);
   }
   summary.factories = factories.map((f, i) => ({ version: f.version, accounts: counts[i]! }));
   summary.keeperUsdg = funds.usdg === null ? null : wholeUsdg(funds.usdg);
@@ -179,7 +189,7 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   const snaps = read.snaps.filter((s): s is TrimSnap => {
     const reason = trimSkipReason(s);
     if (reason && reason !== 'no trims') {
-      console.warn(`[trims] ${s.market.symbol} left out: ${reason}`);
+      console.warn(`${tag} ${s.market.symbol} left out: ${reason}`);
       summary.skipped.push({ symbol: s.market.symbol, reason });
     }
     return reason === null;
@@ -187,19 +197,20 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   // Each market's trimmable snapshot, in the deployment's order (null where it can't be trimmed this run).
   const bySnap = new Map(snaps.map((s) => [s.market.id.toLowerCase(), s]));
   const marketSnaps = d.markets.map((m) => bySnap.get(m.id.toLowerCase()) ?? null);
-  const reserve = trimsReserve(env, funds);
+  // Only a chain with a rate keeper needs USDG kept back for its repays.
+  const reserve = chain.rateKeeper ? trimsReserve(env, funds) : 0n;
   summary.reserveUsdg = wholeUsdg(reserve);
 
   // Allowances the keeper gave contracts no market pins (an older trim contract, or one a lying RPC named once).
-  await revokeUnpinned(client, send, d, keeper.address, store, end).catch((err) => console.error('[trims] approvals unreadable:', shortError(err)));
+  await revokeUnpinned(client, send, d, keeper.address, store, end, chain).catch((err) => console.error(`${tag} approvals unreadable:`, shortError(err)));
 
   // New borrowers since the last run, from Morpho's Borrow logs.
   const blockBefore = index.block;
   let indexChanged = false;
   try {
-    indexChanged = (await discoverBorrowers(client, d, factories, index, head, scanEnd)) > 0;
+    indexChanged = (await discoverBorrowers(client, d, factories, index, head, scanEnd, { span: chain.logSpan, min: chain.minLogSpan })) > 0;
   } catch (err) {
-    console.error('[trims] borrow logs unreadable:', shortError(err));
+    console.error(`${tag} borrow logs unreadable:`, shortError(err));
   }
 
   // Every known borrower, every run. One whose debt is gone everywhere leaves the index.
@@ -209,7 +220,7 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   const known = Object.keys(index.accounts) as Address[];
   for (let i = 0; i < known.length; i += PAGE) {
     if (Date.now() > scanEnd) {
-      console.warn(`[trims] budget spent after ${i}/${known.length} known borrowers`);
+      console.warn(`${tag} budget spent after ${i}/${known.length} known borrowers`);
       break;
     }
     const accounts = known.slice(i, i + PAGE);
@@ -227,7 +238,7 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
         indexChanged = true;
       }
     } catch (err) {
-      console.error('[trims] borrowers unreadable:', shortError(err));
+      console.error(`${tag} borrowers unreadable:`, shortError(err));
     }
   }
 
@@ -264,7 +275,7 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
       planned.push(...planPage(marketSnaps, accounts, positions).filter((p) => fresh(p.account)).map((p) => ({ ...p, version: at.f.version })));
       noteDebtors(debtorsOn, accounts, positions, (a) => (fresh(a) ? at.f.version : undefined));
     } catch (err) {
-      console.error(`[trims] page ${page + 1}/${pages} (v${at.f.version} accounts from ${at.start}) unreadable:`, shortError(err));
+      console.error(`${tag} page ${page + 1}/${pages} (v${at.f.version} accounts from ${at.start}) unreadable:`, shortError(err));
       stoppedAt = page;
       break;
     }
@@ -272,7 +283,7 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   }
   summary.pages.total = pages;
   summary.borrowers = Object.keys(index.accounts).length;
-  await saveIndex(store, index, indexChanged, blockBefore, head).catch((err) => console.error('[trims] index not saved:', shortError(err)));
+  await saveIndex(store, index, indexChanged, blockBefore, head).catch((err) => console.error(`${tag} index not saved:`, shortError(err)));
 
   // Which trims can go through (trims on, the pinned contract authorized), and which accounts should follow the
   // listing first: trims on, but the listed contract not authorized (a new one, before anyone's syncTrims).
@@ -280,11 +291,16 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   try {
     state = await readTrimState(client, d, planned);
   } catch (err) {
-    console.error('[trims] authorizations unreadable:', shortError(err));
+    console.error(`${tag} authorizations unreadable:`, shortError(err));
   }
   const syncable = planned.filter((p, t) => state[t]!.sync && (p.version ?? 0) >= SYNC_FROM_VERSION);
   // The closest to liquidation first, while the USDG past the rate keeper's reserve lasts.
   const ready = planned.filter((_, t) => state[t]!.allowed).sort((a, b) => (b.risk > a.risk ? 1 : b.risk < a.risk ? -1 : 0));
+  // A chain whose mock loan token the keeper mints: it mints what the run's trims need instead of reporting them short.
+  if (chain.mintsLoan && funds.usdg !== null && ready.length) {
+    const minted = await mintShortfall(client, send, d, keeper.address, ready, funds.usdg, end, tag);
+    funds.usdg += minted;
+  }
   let available = funds.usdg === null ? 0n : funds.usdg > reserve ? funds.usdg - reserve : 0n;
   const funded: Planned[] = [];
   for (const p of ready) {
@@ -344,7 +360,7 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
       );
     }
   } catch (err) {
-    console.error('[trims] trim permissions unreadable:', shortError(err));
+    console.error(`${tag} trim permissions unreadable:`, shortError(err));
   }
 
   // A vault market's trimmed collateral goes back into USDG through its vault, as much as the vault can pay out now
@@ -353,47 +369,85 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
     try {
       const r = await redeemShares(client, send, m.collateral.address, keeper.address);
       if (r.action === 'short') {
-        console.error(`[trims] ${m.symbol}: the vault can't pay out any of the keeper's ${r.shares} shares now; retrying next run`);
+        console.error(`${tag} ${m.symbol}: the vault can't pay out any of the keeper's ${r.shares} shares now; retrying next run`);
       } else if (r.action === 'sent') {
-        if (r.left > 0n) console.warn(`[trims] ${m.symbol}: redeemed ${r.redeemed} shares, ${r.left} left for later runs`);
+        if (r.left > 0n) console.warn(`${tag} ${m.symbol}: redeemed ${r.redeemed} shares, ${r.left} left for later runs`);
         const receipt = await client.waitForTransactionReceipt({ hash: r.hash, timeout: receiptWait(MIN_RECEIPT_WAIT_MS, opts.deadline) });
-        if (receipt.status !== 'success') console.error(`[trims] ${m.symbol}: redeem ${r.hash} reverted; retrying next run`);
+        if (receipt.status !== 'success') console.error(`${tag} ${m.symbol}: redeem ${r.hash} reverted; retrying next run`);
       }
     } catch (err) {
-      console.error(`[trims] ${m.symbol}: redeem failed (${shortError(err)}); retrying next run`);
+      console.error(`${tag} ${m.symbol}: redeem failed (${shortError(err)}); retrying next run`);
     }
   }
 
   // When every page fits in a run, the start needn't move.
   const next = stoppedAt === null && pages <= ROTATION_PAGES ? 0 : nextStart(first, stoppedAt, pages);
-  if (next !== (saved ?? 0)) await store.put(START_KEY, next).catch((err) => console.error('[trims] cursor not saved:', shortError(err)));
+  if (next !== (saved ?? 0)) await store.put(START_KEY, next).catch((err) => console.error(`${tag} cursor not saved:`, shortError(err)));
   summary.actions = actions.slice(0, SUMMARY_ACTIONS).map(({ full: _full, ...a }) => a);
   for (const a of actions) summary.counts[a.action]++;
   if (actions.length) {
+    const loan = d.loanSymbol ?? 'USDG';
     console.log(
-      `[trims] ${actions.map((a) => `${a.symbol} ${a.account} ${a.action}${a.repaid ? ` ${a.repaid.toFixed(2)} USDG` : ''}${a.reason ? ` (${a.reason})` : ''}`).join(' | ')}`,
+      `${tag} ${actions.map((a) => `${a.symbol} ${a.account} ${a.action}${a.repaid ? ` ${a.repaid.toFixed(2)} ${loan}` : ''}${a.reason ? ` (${a.reason})` : ''}`).join(' | ')}`,
     );
   }
-  return finish(env, store, summary, read.failed, d);
+  return finish(env, store, summary, read.failed, d, chain);
 }
 
 /** Saves the summary and tells the operator what needs a look. */
-async function finish(env: Env, store: KeeperStore, summary: TrimsRunSummary, failedSnaps: readonly string[], d: SkateDeployment): Promise<TrimsRunSummary> {
+async function finish(
+  env: Env,
+  store: KeeperStore,
+  summary: TrimsRunSummary,
+  failedSnaps: readonly string[],
+  d: SkateDeployment,
+  chain: KeeperChain,
+): Promise<TrimsRunSummary> {
   summary.durationMs = Date.now() - summary.startedAt;
-  await store.put(SUMMARY_KEY, summary, 86_400).catch((err) => console.error('[trims] summary not saved:', shortError(err)));
-  await alertOperator(env, store, trimAlerts(summary, failedSnaps, d));
+  await store.put(SUMMARY_KEY, summary, 86_400).catch((err) => console.error(`${chainTag('trims', chain)} summary not saved:`, shortError(err)));
+  await alertOperator(env, store, chainAlerts(chain, trimAlerts(summary, failedSnaps, d)));
   return summary;
 }
 
+/**
+ * Mints the keeper the loan token the run's trims need past what it holds, plus a little for interest, and waits for
+ * it, until `end` at most. Returns what it minted (none when the mint fails: the trims it can't pay for are short).
+ */
+async function mintShortfall(
+  client: Pick<PublicClient, 'waitForTransactionReceipt'>,
+  send: Sender,
+  d: Pick<SkateDeployment, 'usdg'>,
+  keeper: Address,
+  trims: readonly Planned[],
+  balance: bigint,
+  end: number,
+  tag: string,
+): Promise<bigint> {
+  const need = trims.reduce((sum, t) => sum + t.plan.repaidAssets, 0n);
+  const want = (need * (10_000n + APPROVAL_SLACK_BPS)) / 10_000n + 1n;
+  if (balance >= want) return 0n;
+  const amount = want - balance;
+  try {
+    const hash = await send(d.usdg, encodeFunctionData({ abi: MINT_ABI, functionName: 'mint', args: [keeper, amount] }), 'mint');
+    const receipt = await client.waitForTransactionReceipt({ hash, timeout: receiptWait(RECEIPT_TIMEOUT_MS, end) });
+    if (receipt.status !== 'success') throw new Error(`mint ${hash} reverted`);
+    return amount;
+  } catch (err) {
+    console.error(`${tag} minting the loan token failed:`, shortError(err));
+    return 0n;
+  }
+}
+
 /** What in a run's summary the operator should hear about. */
-export function trimAlerts(s: TrimsRunSummary, failedSnaps: readonly string[], d: Pick<SkateDeployment, 'previousAccounts'>): OpsAlert[] {
+export function trimAlerts(s: TrimsRunSummary, failedSnaps: readonly string[], d: Pick<SkateDeployment, 'previousAccounts' | 'loanSymbol'>): OpsAlert[] {
   const out: OpsAlert[] = [];
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const loan = d.loanSymbol ?? 'USDG';
   if (s.error) out.push({ key: 'trims:error', text: `Trims didn't run: ${s.error}.` });
   if (s.counts.short) {
     out.push({
       key: 'trims:short',
-      text: `${plural(s.counts.short, 'trim')} short of USDG. The keeper holds ${s.keeperUsdg ?? '?'} USDG, ${s.reserveUsdg} kept for rates.`,
+      text: `${plural(s.counts.short, 'trim')} short of ${loan}. The keeper holds ${s.keeperUsdg ?? '?'} ${loan}, ${s.reserveUsdg} kept for rates.`,
     });
   }
   if (s.counts.failed) {
@@ -474,11 +528,11 @@ export function trimsReserve(env: Pick<Env, 'TRIMS_USDG_RESERVE' | 'RATE_TARGETS
 }
 
 /** Every market's snapshot, each on its own: one that fails is logged and left out, and the others go on. */
-async function readSnapshots(client: PublicClient, d: SkateDeployment): Promise<{ snaps: MarketSnapshot[]; failed: string[] }> {
+async function readSnapshots(client: PublicClient, d: SkateDeployment, tag = '[trims]'): Promise<{ snaps: MarketSnapshot[]; failed: string[] }> {
   const results = await Promise.all(
     d.markets.map((m) =>
       readMarketSnapshot(client, d, m).catch((err) => {
-        console.error(`[trims] ${m.symbol} snapshot failed:`, shortError(err));
+        console.error(`${tag} ${m.symbol} snapshot failed:`, shortError(err));
         return m.symbol;
       }),
     ),
@@ -621,10 +675,7 @@ async function syncTrims(
 
 const APPROVAL = parseAbiItem('event Approval(address indexed owner, address indexed spender, uint256 value)');
 const APPROVALS_KEY = 'trims:approvals:v1';
-/** The first-party RPC answers eth_getLogs over at most 10M blocks. */
-const LOG_SPAN = 10_000_000n;
-const MIN_LOG_SPAN = 100_000n;
-/** eth_getLogs requests a run may spend catching up on the keeper's approvals. */
+/** eth_getLogs requests a run may spend catching up on the keeper's approvals (each the chain's logSpan at most). */
 const MAX_APPROVAL_LOG_READS = 3;
 /** Once caught up, the approvals cursor is written at most this often while no new spender turns up. */
 const CURSOR_WRITE_MS = 10 * 60_000;
@@ -638,8 +689,8 @@ interface ApprovalsState {
 
 /**
  * Revokes every USDG allowance the keeper holds to a spender other than Morpho (the rate keeper repays there) and the
- * trim contracts the deployment pins. Spenders come from the keeper's own Approval logs, read from block 0 a few
- * requests a run until caught up.
+ * trim contracts the deployment pins. Spenders come from the keeper's own Approval logs, read from block 0 (on a chain
+ * whose logs start at the deployment, its block) a few requests a run until caught up.
  */
 async function revokeUnpinned(
   client: PublicClient,
@@ -648,12 +699,14 @@ async function revokeUnpinned(
   keeper: Address,
   store: KeeperStore,
   end: number,
+  chain: KeeperChain = ROBINHOOD_TESTNET,
 ): Promise<void> {
-  const state = (await store.get<ApprovalsState>(APPROVALS_KEY)) ?? { block: -1, spenders: [], at: 0 };
+  const start = chain.logsFromDeployment ? d.deployedAtBlock - 1 : -1;
+  const state = (await store.get<ApprovalsState>(APPROVALS_KEY)) ?? { block: start, spenders: [], at: 0 };
   const head = await client.getBlockNumber();
   const seen = new Set(state.spenders);
   let from = BigInt(state.block + 1);
-  let span = LOG_SPAN;
+  let span = chain.logSpan;
   for (let reads = 0; reads < MAX_APPROVAL_LOG_READS && from <= head && Date.now() < end; reads++) {
     const to = from + span - 1n < head ? from + span - 1n : head;
     try {
@@ -661,7 +714,7 @@ async function revokeUnpinned(
       for (const l of logs) if (l.args.spender) seen.add(l.args.spender.toLowerCase());
       from = to + 1n;
     } catch (err) {
-      if (span <= MIN_LOG_SPAN) throw err;
+      if (span <= chain.minLogSpan) throw err;
       span /= 4n;
     }
   }

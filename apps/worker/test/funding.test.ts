@@ -143,6 +143,8 @@ describe('parseAssets', () => {
   it("covers every Skate market's funding asset", () => {
     // cbBTC compares against BTC perps. syrupUSDG has no perp to compare with.
     expect(parseAssets('btc,nvda,mstr').unknown).toEqual([]);
+    // Base: Coinbase's stock tokens (SPCXc is SpaceX) and deSPXA, an S&P 500 fund.
+    expect(parseAssets('nvda,aapl,amzn,meta,tsla,msft,spcx,sp500').unknown).toEqual([]);
     expect(SUPPORTED_ASSETS).toEqual(Object.keys(MARKETS));
   });
 });

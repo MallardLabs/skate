@@ -5,6 +5,12 @@ import { isUsEquity24x5Open } from './decide';
 
 export const DEFAULT_MAINNET_RPC = 'https://rpc.mainnet.chain.robinhood.com';
 export const DEFAULT_TESTNET_RPC = 'https://rpc.testnet.chain.robinhood.com';
+/**
+ * Base mainnet (the mirror keeper reads the markets it copies there) and Base Sepolia (the mirror, signed on through the
+ * first entry). Base Sepolia's own RPC answers eth_getLogs over 200 blocks at most; Tenderly's gateway over a million.
+ */
+export const DEFAULT_BASE_RPC = 'https://mainnet.base.org,https://base-rpc.publicnode.com';
+export const DEFAULT_BASE_SEPOLIA_RPC = 'https://sepolia.base.org,https://base-sepolia.gateway.tenderly.co';
 
 /**
  * Robinhood Chain mainnet (4663) Chainlink feeds the keeper mirrors, 8 decimals unless noted. Stock feeds only publish

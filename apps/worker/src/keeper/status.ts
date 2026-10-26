@@ -15,6 +15,7 @@ import { isStale } from './decide';
 import { rateStatus } from '../rates/status';
 import { getLastRun } from './run';
 import { getLastMirrorRun } from '../mirror/run';
+import { chainStore, KEEPER_CHAINS } from './chains';
 
 /** Short cache: both RPCs are public and rate-limited. A failed read is remembered as long. */
 const STATUS_TTL_S = 15;
@@ -23,7 +24,7 @@ const STATUS_STALE_S = 60;
 
 export async function keeperStatus(env: Env, ctx?: WaitUntil): Promise<KeeperStatusResponse> {
   const store = keeperStore(env);
-  const [feeds, lastRun, rates, trims, sequencer, session, mirror] = await Promise.all([
+  const [feeds, lastRun, rates, trims, sequencer, session, mirror, others] = await Promise.all([
     cached('keeper:status:v1', STATUS_TTL_S, () => readStatus(env), { ctx, failSeconds: STATUS_TTL_S, staleSeconds: STATUS_STALE_S }),
     getLastRun(),
     rateStatus(env, ctx),
@@ -31,8 +32,29 @@ export async function keeperStatus(env: Env, ctx?: WaitUntil): Promise<KeeperSta
     store.get<SequencerState>(SEQUENCER_KEY).catch(() => null),
     sessionStatus(env, ctx),
     getLastMirrorRun().catch(() => null),
+    // The other chains' trims and chunk gate, under their own keys.
+    Promise.all(
+      KEEPER_CHAINS.filter((c) => c.kvPrefix).map(async (c) => {
+        const s = chainStore(store, c);
+        const [t, q] = await Promise.all([
+          s.get<TrimsRunSummary>(SUMMARY_KEY).catch(() => null),
+          s.get<SequencerState>(SEQUENCER_KEY).catch(() => null),
+        ]);
+        return [String(c.id), { trims: t, sequencer: sequencerStatus(q ?? {}) }] as const;
+      }),
+    ),
   ]);
-  return { updatedAt: Date.now(), lastRun, feeds, rates, trims, sequencer: sequencerStatus(sequencer ?? {}), session, mirror };
+  return {
+    updatedAt: Date.now(),
+    lastRun,
+    feeds,
+    rates,
+    trims,
+    sequencer: sequencerStatus(sequencer ?? {}),
+    session,
+    mirror,
+    chains: Object.fromEntries(others),
+  };
 }
 
 /** The chunk keeper's gate as it stands now, from what it last recorded. */

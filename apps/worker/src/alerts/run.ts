@@ -1,8 +1,8 @@
 import type { Env } from '../env';
 import { errorMessage } from '../http';
-import { alertsClient, alertsDeployment, readHealth } from './chain';
+import { alertsChains, alertsClient, readHealth } from './chain';
 import {
-  ALERTS_CHAIN_ID,
+  ALERTS_CHAIN_IDS,
   ALERTS_MAX_SENDS,
   ALERTS_RUN_BUDGET_MS,
   alertsConfig,
@@ -12,7 +12,7 @@ import {
   SEND_BACKOFF_MS,
   SUB_REFRESH_BEFORE_S,
 } from './config';
-import { alertMessage, chatTag, checkSubscription } from './rules';
+import { alertMessage, chatTag, checkSubscription, type PositionHealth } from './rules';
 import {
   applyChanges,
   deleteSubscription,
@@ -51,8 +51,9 @@ export interface RunLimits {
 }
 
 /**
- * The alerts run, every ALERTS_EVERY_MIN minutes. Reads every market once and each subscriber's positions in batched
- * multicalls, then messages the chats whose positions crossed below their threshold.
+ * The alerts run, every ALERTS_EVERY_MIN minutes. Reads every market once on every chain alerts watch, and each
+ * subscriber's positions there in batched multicalls, then messages the chats whose positions crossed below their
+ * threshold. A chain that can't be read keeps its markets' alert state, as a market that can't be read does.
  *
  * Under pressure it stays bounded and fair: at most `maxSends` sends and `budgetMs` per run, private chats before
  * groups, and each kind starting where the last run left off (RunState in KV, written only when it changes). A send
@@ -73,8 +74,8 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
 
   const cfg = alertsConfig(env);
   if (!cfg) return done('alerts not configured');
-  const d = alertsDeployment();
-  if (!d) return done(`no Skate deployment for chain ${ALERTS_CHAIN_ID} in @skate/sdk`);
+  const chains = alertsChains();
+  if (!chains.length) return done(`no Skate deployment for chains ${ALERTS_CHAIN_IDS.join(', ')} in @skate/sdk`);
 
   const listed = await listSubscriptions(cfg.kv);
   s.subscriptions = listed.length;
@@ -101,8 +102,21 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
   }
   if (!subs.length) return done();
 
-  const { byAddress, errors } = await readHealth(alertsClient(env), d, [...new Set(subs.map((x) => x.address))]);
-  s.errors.push(...errors);
+  const wallets = [...new Set(subs.map((x) => x.address))];
+  const reads = await Promise.all(
+    chains.map(({ chain, d }) =>
+      readHealth(alertsClient(env, chain), d, wallets, chain).catch((err: unknown) => ({
+        byAddress: new Map<string, never[]>(),
+        errors: [`chain ${chain.id}: ${errorMessage(err)}`],
+      })),
+    ),
+  );
+  // Each wallet's readings on every chain: symbols (and, off Robinhood Chain testnet, their keys) name the chain.
+  const byAddress = new Map<string, PositionHealth[]>();
+  for (const r of reads) {
+    s.errors.push(...r.errors);
+    for (const [address, list] of r.byAddress) byAddress.set(address, [...(byAddress.get(address) ?? []), ...list]);
+  }
 
   const state = await getRunState(cfg.kv);
   let pauseUntil = state.pauseUntil !== undefined && state.pauseUntil > nowMs ? state.pauseUntil : undefined;

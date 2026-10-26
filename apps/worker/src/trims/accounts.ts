@@ -61,7 +61,7 @@ export interface BorrowerIndex {
 
 export const INDEX_KEY = 'trims:borrowers:v1';
 const BORROW = parseAbiItem('event Borrow(bytes32 indexed id, address caller, address indexed onBehalf, address indexed receiver, uint256 assets, uint256 shares)');
-/** The first-party RPC answers eth_getLogs over at most 10M blocks. */
+/** Robinhood Chain's first-party RPC answers eth_getLogs over at most 10M blocks (other chains: keeper/chains.ts). */
 const LOG_SPAN = 10_000_000n;
 const MIN_LOG_SPAN = 100_000n;
 /** eth_getLogs requests a run may spend catching up. */
@@ -77,7 +77,8 @@ export async function loadIndex(store: KeeperStore, d: Pick<SkateDeployment, 'de
 /**
  * Adds the accounts Morpho's Borrow logs name on the deployment's markets since the index's block, keeping only those a
  * known factory made (the rate keeper and wallets borrow too). A few log windows a run, until caught up with `head`.
- * When an account can't be checked, the index stays where it was, to read those logs again next run.
+ * When an account can't be checked, the index stays where it was, to read those logs again next run. `spans`: the
+ * widest window the RPC answers and the least it backs off to (default Robinhood Chain's).
  */
 export async function discoverBorrowers(
   client: Pick<PublicClient, 'getLogs' | 'multicall'>,
@@ -86,9 +87,10 @@ export async function discoverBorrowers(
   index: BorrowerIndex,
   head: bigint,
   end: number,
+  spans: { span: bigint; min: bigint } = { span: LOG_SPAN, min: MIN_LOG_SPAN },
 ): Promise<number> {
   let from = BigInt(index.block + 1);
-  let span = LOG_SPAN;
+  let span = spans.span;
   let added = 0;
   const ids = d.markets.map((m) => m.id);
   for (let reads = 0; reads < MAX_LOG_READS && from <= head && Date.now() < end; reads++) {
@@ -97,7 +99,7 @@ export async function discoverBorrowers(
     try {
       logs = await client.getLogs({ address: d.morpho, event: BORROW, args: { id: ids }, fromBlock: from, toBlock: to });
     } catch (err) {
-      if (span <= MIN_LOG_SPAN) throw err;
+      if (span <= spans.min) throw err;
       span /= 4n;
       continue;
     }

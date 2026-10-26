@@ -4,9 +4,11 @@ import { getAddress, isAddress, isAddressEqual, isErc6492Signature, isHex, recov
 import type { Env } from '../env';
 import { json } from '../http';
 import type { AlertsConfigResponse, AlertsLinkResponse, AlertThreshold } from '../types';
+import { keeperChain } from '../keeper/chains';
 import { alertsReader, readOpenPositions } from './chain';
 import {
   ALERTS_CHAIN_ID,
+  ALERTS_CHAIN_IDS,
   alertsConfig,
   isAlertsDomain,
   isThreshold,
@@ -54,7 +56,7 @@ async function alertsNonce(env: Env, nowMs: number): Promise<Response> {
   const cfg = alertsConfig(env);
   if (!cfg) return notConfigured();
   const { nonce, expires } = await issueNonce(cfg.webhookSecret, Math.floor(nowMs / 1000));
-  const res: AlertsNonceResponse = { nonce, expires, chainId: ALERTS_CHAIN_ID };
+  const res: AlertsNonceResponse = { nonce, expires, chainId: ALERTS_CHAIN_ID, chainIds: [...ALERTS_CHAIN_IDS] };
   return json(res);
 }
 
@@ -64,9 +66,11 @@ const CLOCK_SKEW_S = 60;
 const MAX_SIGNATURE_BYTES = 3 * 1024;
 
 /**
- * POST { address, threshold, domain, nonce, expires, signature } → a one-time t.me link that subscribes whichever chat
- * presses Start. `signature` is the wallet's EIP-191 signature over alertsMessage with action "link", the app's domain,
- * chain 46630 and a nonce from GET /v1/alerts/telegram/nonce, so only the wallet's owner can link it, once.
+ * POST { address, threshold, domain, chainId?, nonce, expires, signature } → a one-time t.me link that subscribes
+ * whichever chat presses Start. `signature` is the wallet's EIP-191 signature over alertsMessage with action "link",
+ * the app's domain, the chain the app is on (one of ALERTS_CHAIN_IDS; 46630 when `chainId` is left out) and a nonce from
+ * GET /v1/alerts/telegram/nonce, so only the wallet's owner can link it, once. The subscription watches the wallet on
+ * every chain alerts cover.
  */
 export async function linkTelegram(request: Request, env: Env, nowMs = Date.now()): Promise<Response> {
   const cfg = alertsConfig(env);
@@ -127,10 +131,23 @@ async function readSigned(
     return json({ error: 'Too many requests. Try again in a few minutes.' }, { status: 429 });
   }
 
-  const body = read.value as { address?: unknown; threshold?: unknown; domain?: unknown; nonce?: unknown; expires?: unknown; signature?: unknown } | null;
+  const body = read.value as {
+    address?: unknown;
+    threshold?: unknown;
+    domain?: unknown;
+    chainId?: unknown;
+    nonce?: unknown;
+    expires?: unknown;
+    signature?: unknown;
+  } | null;
   const address = body?.address;
   if (typeof address !== 'string' || !isAddress(address)) {
     return json({ error: 'address must be a valid 0x address' }, { status: 400 });
+  }
+  // The chain the app signed on; an older app names none and signed for ALERTS_CHAIN_ID.
+  const chainId = body?.chainId ?? ALERTS_CHAIN_ID;
+  if (typeof chainId !== 'number' || !ALERTS_CHAIN_IDS.includes(chainId)) {
+    return json({ error: `chainId must be one of ${ALERTS_CHAIN_IDS.join(', ')}` }, { status: 400 });
   }
   const withLevel = action !== 'unlink';
   if (withLevel && !isThreshold(body?.threshold)) {
@@ -156,8 +173,8 @@ async function readSigned(
 
   const signer = getAddress(address);
   const threshold = withLevel ? (body!.threshold as AlertThreshold) : undefined;
-  const message = alertsMessage({ action, domain, chainId: ALERTS_CHAIN_ID, address: signer, threshold, nonce, expires });
-  const valid = await signatureValid(env, signer, message, signature);
+  const message = alertsMessage({ action, domain, chainId, address: signer, threshold, nonce, expires });
+  const valid = await signatureValid(env, signer, message, signature, chainId);
   if (valid === null) return json({ error: "Couldn't check the signature. Try again." }, { status: 503 });
   if (!valid) return json({ error: 'Signature not accepted. Sign with the connected wallet.' }, { status: 401 });
 
@@ -173,16 +190,18 @@ async function readSigned(
 
 /**
  * Whether `signature` is `address`'s over `message`: an EOA (or an EIP-7702 account) by ecrecover, without any RPC
- * call; a contract wallet by ERC-1271 on chain, or ERC-6492 when it isn't deployed yet. Null when the chain couldn't be
- * asked.
+ * call; a contract wallet by ERC-1271 on the chain it signed for (`chainId`), or ERC-6492 when it isn't deployed yet.
+ * Null when the chain couldn't be asked.
  */
-async function signatureValid(env: Env, address: Address, message: string, signature: Hex): Promise<boolean | null> {
+async function signatureValid(env: Env, address: Address, message: string, signature: Hex, chainId = ALERTS_CHAIN_ID): Promise<boolean | null> {
   try {
     if (isAddressEqual(await recoverMessageAddress({ message, signature }), address)) return true;
   } catch {
     // Not a plain ECDSA signature: a contract wallet's, or junk.
   }
-  const client = alertsReader(env);
+  const chain = keeperChain(chainId);
+  if (!chain) return null;
+  const client = alertsReader(env, chain);
   let code: Hex | undefined;
   try {
     code = await client.getCode({ address });

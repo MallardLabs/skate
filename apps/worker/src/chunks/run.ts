@@ -25,11 +25,11 @@ import {
   type SwapLeg,
 } from '@skate/sdk';
 import { encodeFunctionData, zeroAddress, type Address, type Hex, type PublicClient } from 'viem';
-import { robinhoodTestnet } from 'viem/chains';
 import type { Env } from '../env';
 import { shortError } from '../keeper/chain';
+import { chainAlerts, chainSigningSender, chainStore, chainTag, ROBINHOOD_TESTNET, type KeeperChain } from '../keeper/chains';
 import { alertOperator, eth, KEEPER_ETH_FLOOR_WEI } from '../keeper/ops';
-import { keeperAccount, normalizePrivateKey, signingSender } from '../keeper/run';
+import { keeperAccount } from '../keeper/run';
 import { NonceError, receiptWait, type SendKind } from '../keeper/send';
 import { keeperStore, nextEntry, rotateStart } from '../state';
 import { readHeads, sequencerGate } from './sequencer';
@@ -59,9 +59,11 @@ import { readHeads, sequencerGate } from './sequencer';
  * only makes its orders wait), an order the position can't back waits without a quote, an order that waits on its own
  * terms (its LTV ceiling or oracle tolerance) is skipped for WAIT_BACKOFF_S, doubling each time in a row up to
  * BACKOFF_S, and an order whose fill failed is skipped for BACKOFF_S. A nonce the chain refused twice only waits.
+ *
+ * It runs on each chain it's given (keeper/chains.ts): Robinhood Chain testnet in the keeper chain, Base Sepolia in the
+ * mirror chain, each with its own deployment, signing RPC, sequencer gate and KEEPER KV keys.
  */
 
-const CHAIN_ID = robinhoodTestnet.id;
 /** Fill only once the pool is back within this many bps of the oracle. */
 const RECOVERED_BPS = 15n;
 /** Slippage allowed against the keeper's own quote. */
@@ -102,15 +104,20 @@ export interface ChunkAction {
 }
 
 export interface ChunksOptions {
-  /** Overrides the SDK's testnet deployment (tests). */
+  /** The chain to fill on (default Robinhood Chain testnet). */
+  chain?: KeeperChain;
+  /** Overrides the SDK's deployment on that chain (tests). */
   deployment?: SkateDeployment;
   /** Unix ms the minute's whole chain must be done by: the run's budgets end no later. */
   deadline?: number;
 }
 
-/** The key chunk fills are sent from: KEEPER_FILL_PK, else KEEPER_PK (the factory's keeper must be its address). */
+/**
+ * The key chunk fills are sent from on Robinhood Chain testnet: KEEPER_FILL_PK, else KEEPER_PK (the factory's keeper
+ * must be its address). Each chain names its own (keeper/chains.ts).
+ */
 export function fillKey(env: Pick<Env, 'KEEPER_FILL_PK' | 'KEEPER_PK'>): Hex | null {
-  return normalizePrivateKey(env.KEEPER_FILL_PK) ?? normalizePrivateKey(env.KEEPER_PK);
+  return ROBINHOOD_TESTNET.fillKey(env as Env);
 }
 
 /** An account with live orders: its version, its orders (null when unreadable), and where it sits in the order set. */
@@ -132,12 +139,14 @@ interface Task {
 }
 
 export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<ChunkAction[]> {
-  const d: SkateDeployment | undefined = opts.deployment ?? deployments[CHAIN_ID];
-  const pk = fillKey(env);
+  const chain = opts.chain ?? ROBINHOOD_TESTNET;
+  const tag = chainTag('chunks', chain);
+  const d: SkateDeployment | undefined = opts.deployment ?? deployments[chain.id];
+  const pk = chain.fillKey(env);
   if (!d?.accounts || !pk) return [];
   const filler = keeperAccount(pk);
-  const { client, send: sendTx } = signingSender(env, filler);
-  const store = keeperStore(env);
+  const { client, send: sendTx } = chainSigningSender(env, filler, chain);
+  const store = chainStore(keeperStore(env), chain);
   const started = Date.now();
   const end = Math.min(started + RUN_BUDGET_MS, opts.deadline ?? Infinity);
   const readEnd = Math.min(started + READ_BUDGET_MS, end);
@@ -146,10 +155,10 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
 
   // The sequencer check runs even with no orders, so an outage and its end are always recorded. It takes every
   // configured RPC's head; the chain's time for deadlines comes from the RPC the keeper sends through.
-  const [block, heads] = await Promise.all([client.getBlock(), readHeads(env)]);
+  const [block, heads] = await Promise.all([client.getBlock(), readHeads(env, chain)]);
   const now = Number(block.timestamp);
   const gate = await sequencerGate(store, heads, Date.now());
-  if (gate.down) console.log(`[chunks] no fills (${gate.reason}); expiries only`);
+  if (gate.down) console.log(`${tag} no fills (${gate.reason}); expiries only`);
 
   // Who fills: the factory's keeper, an address with no code (v9 accepts nothing else), with ETH above the floor.
   const [keeperOf, code, balance, sessionClosed] = await Promise.all([
@@ -162,16 +171,16 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
   ]);
   if (balance === null || balance < KEEPER_ETH_FLOOR_WEI) {
     const text = balance === null ? "Chunk fills stopped: the keeper's ETH can't be read." : `Chunk fills stopped: the keeper has ${eth(balance)} ETH.`;
-    await alertOperator(env, store, [{ key: 'chunks:eth', text }]);
+    await alertOperator(env, store, chainAlerts(chain, [{ key: 'chunks:eth', text }]));
     return [];
   }
   let fillsOff: string | null = null;
   if (keeperOf === null || keeperOf.toLowerCase() !== filler.address.toLowerCase()) {
     fillsOff = 'fill key not the keeper';
-    console.error(`[chunks] ${filler.address} isn't the factory's keeper (${keeperOf ?? 'unreadable'}); no fills`);
+    console.error(`${tag} ${filler.address} isn't the factory's keeper (${keeperOf ?? 'unreadable'}); no fills`);
   } else if (code && code !== '0x') {
     fillsOff = 'fill key has code';
-    console.error(`[chunks] ${filler.address} has code, which v9 refuses as a filler; no fills`);
+    console.error(`${tag} ${filler.address} has code, which v9 refuses as a filler; no fills`);
   }
 
   const send = async (to: Address, data: Hex, kind: SendKind): Promise<Hex> => {
@@ -357,9 +366,9 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
   const stoppedAt = Number.isFinite(stopped) ? (first + stopped) % count : null;
   const next = nextEntry(first, stoppedAt, count);
   if (count > 0 && next !== (saved ?? 0)) await store.put(START_KEY, next);
-  if (stoppedAt !== null) console.log(`[chunks] budget spent at account ${stoppedAt + 1}/${count}`);
+  if (stoppedAt !== null) console.log(`${tag} budget spent at account ${stoppedAt + 1}/${count}`);
   if (actions.length) {
-    console.log(`[chunks] ${actions.map((a) => `${a.symbol} ${a.chunk ?? ''} ${a.action}${a.reason ? ` (${a.reason})` : ''}${a.txHash ? ` ${a.txHash}` : ''}`).join(' | ')}`);
+    console.log(`${tag} ${actions.map((a) => `${a.symbol} ${a.chunk ?? ''} ${a.action}${a.reason ? ` (${a.reason})` : ''}${a.txHash ? ` ${a.txHash}` : ''}`).join(' | ')}`);
   }
   return actions;
 }

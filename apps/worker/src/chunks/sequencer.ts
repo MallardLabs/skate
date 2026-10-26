@@ -1,16 +1,15 @@
-// Sequencer pause for chunk fills. There is no uptime feed for this chain, so the keeper watches the chain's own
+// Sequencer pause for chunk fills, per chain. Robinhood Chain has no uptime feed, so the keeper watches each chain's own
 // clock, from every RPC it is configured with, and takes the newest head: one RPC that lags (or lies) can't stop fills.
 // When every one's head lags wall-clock time by more than SEQUENCER_LAG_S the sequencer is taken as down (a lone RPC's
 // lag needs a second run to agree), and fills stay off until it has been back for SEQUENCER_GRACE_MS, so prices and
 // pools can catch up first. An outage no run saw (every RPC failing, or the worker not running) shows in the blocks the
 // chain didn't make meanwhile, at the rate it makes them while watched: the grace starts then too. Expiries run
-// throughout. The state is one KEEPER KV key.
+// throughout. The state is one KEEPER KV key per chain (keeper/chains.ts chainStore).
 // Runbook for a long outage: delist the affected markets so opens stop on-chain too.
 import { createPublicClient } from 'viem';
-import { robinhoodTestnet } from 'viem/chains';
 import type { Env } from '../env';
-import { keeperTransport, rpcList } from '../keeper/chain';
-import { DEFAULT_TESTNET_RPC } from '../keeper/config';
+import { keeperTransport } from '../keeper/chain';
+import { ROBINHOOD_TESTNET, type KeeperChain } from '../keeper/chains';
 import type { KeeperStore } from '../state';
 
 export const SEQUENCER_LAG_S = 300;
@@ -44,11 +43,11 @@ export interface SequencerState {
   rate?: number;
 }
 
-/** Every configured testnet RPC's latest block (KEEPER_RPC_URL too), each on its own; those that fail are left out. */
-export async function readHeads(env: Pick<Env, 'TESTNET_RPC_URL' | 'KEEPER_RPC_URL'>): Promise<Head[]> {
-  const urls = [...new Set([...(env.KEEPER_RPC_URL?.trim() ? [env.KEEPER_RPC_URL.trim()] : []), ...rpcList(env.TESTNET_RPC_URL, DEFAULT_TESTNET_RPC)])];
+/** Every RPC configured for `chain` (its signing RPC too), each on its own: its latest block; those that fail are left out. */
+export async function readHeads(env: Env, chain: KeeperChain = ROBINHOOD_TESTNET): Promise<Head[]> {
+  const urls = [...new Set([chain.signingUrl(env), ...chain.readUrls(env)])];
   const blocks = await Promise.allSettled(
-    urls.map((url) => createPublicClient({ chain: robinhoodTestnet, transport: keeperTransport([url]) }).getBlock({ blockTag: 'latest' })),
+    urls.map((url) => createPublicClient({ chain: chain.chain, transport: keeperTransport([url]) }).getBlock({ blockTag: 'latest' })),
   );
   return blocks.flatMap((b) => (b.status === 'fulfilled' && b.value.number !== null ? [{ number: b.value.number, timestamp: Number(b.value.timestamp) }] : []));
 }

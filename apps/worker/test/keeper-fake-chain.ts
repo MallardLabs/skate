@@ -83,7 +83,9 @@ const READ_ABI = [
 /** Each read's ABI item by selector, the first of a name winning: decoding against the whole merged ABI hashes it all. */
 const READ_ITEMS = new Map<string, AbiFunction>();
 for (const item of READ_ABI) if (item.type === 'function' && !READ_ITEMS.has(toFunctionSelector(item))) READ_ITEMS.set(toFunctionSelector(item), item);
-const SEND_ABI = [...tokenAbi, ...preLiquidationAbi, ...accountAbi, ...FEED_ABI, ...MARKET_MAKER_ABI, ...MORPHO_RATES_ABI, ...SPARK_VAULT_ABI] as Abi;
+/** A testnet mock loan token's mint, which the keeper may call where it's a minter (Base Sepolia's USDC). */
+const MINT_ABI = parseAbi(['function mint(address to, uint256 amount)']);
+const SEND_ABI = [...tokenAbi, ...preLiquidationAbi, ...accountAbi, ...FEED_ABI, ...MARKET_MAKER_ABI, ...MORPHO_RATES_ABI, ...SPARK_VAULT_ABI, ...MINT_ABI] as Abi;
 
 /** Oracle prices (loan raw per collateral raw, 1e36) per market symbol. */
 export const PRICES: Record<string, bigint> = {
@@ -598,6 +600,9 @@ function apply(s: FakeState, tx: SentTx): void {
     s.rounds.set(lc(tx.to), { ...s.rounds.get(lc(tx.to)), answer: tx.args[0] as bigint, updatedAt: tx.args[1] as bigint });
   } else if (tx.fn === 'expireOrder') {
     s.orders.set(lc(tx.to), (s.orders.get(lc(tx.to)) ?? []).filter((o) => lc(o.id) !== lc(tx.args[0] as string)));
+  } else if (tx.fn === 'mint' && lc(tx.to) === lc(s.d.usdg)) {
+    const to = lc(tx.args[0] as string);
+    s.usdg.set(to, (s.usdg.get(to) ?? 0n) + (tx.args[1] as bigint));
   }
 }
 

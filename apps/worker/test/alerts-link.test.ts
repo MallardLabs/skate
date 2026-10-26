@@ -112,6 +112,22 @@ describe('POST /v1/alerts/telegram/link', () => {
     expect(links()).toEqual([]);
   });
 
+  it('takes a signature for Base Sepolia when the body names it, and no chain alerts don’t watch', async () => {
+    const n = await nonce();
+    expect(n.chainIds).toEqual([46630, 84532]);
+    const fields = { action: 'link' as const, domain: DOMAIN, chainId: 84532, address: wallet.address, threshold: 1.15, nonce: n.nonce, expires: n.expires };
+    const signature = await wallet.signMessage({ message: alertsMessage(fields) });
+    const body = { address: wallet.address, threshold: 1.15, domain: DOMAIN, chainId: 84532, nonce: n.nonce, expires: n.expires, signature };
+    expect((await post('/v1/alerts/telegram/link', body)).status).toBe(200);
+    expect(links()).toHaveLength(1);
+    // Signed for Base but posted without its chain: checked as 46630, so refused.
+    const unnamed = await signedLink(1.15, { chainId: 84532 });
+    expect((await post('/v1/alerts/telegram/link', unnamed)).status).toBe(401);
+    // A chain alerts don't watch is refused before any signature check.
+    const other = await signedLink(1.15, { chainId: 1 });
+    expect((await post('/v1/alerts/telegram/link', { ...other, chainId: 1 })).status).toBe(400);
+  });
+
   it('refuses another app, another chain, another wallet or other terms', async () => {
     expect((await post('/v1/alerts/telegram/link', await signedLink(1.15, { domain: 'evil.example' }))).status).toBe(400);
     const status = async (body: unknown) => (await post('/v1/alerts/telegram/link', body)).status;

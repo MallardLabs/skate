@@ -11,34 +11,38 @@ import {
   type UserPosition,
 } from '@skate/sdk';
 import { createPublicClient, type Address, type PublicClient } from 'viem';
-import { robinhoodTestnet } from 'viem/chains';
 import type { Env } from '../env';
 import { publicTransport } from '../http';
-import { shortError, testnetTransport } from '../keeper/chain';
-import { DEFAULT_TESTNET_RPC } from '../keeper/config';
-import { ALERTS_CHAIN_ID } from './config';
+import { keeperTransport, shortError } from '../keeper/chain';
+import { keeperChain, ROBINHOOD_TESTNET, type KeeperChain } from '../keeper/chains';
+import { ALERTS_CHAIN_ID, ALERTS_CHAIN_IDS } from './config';
 import type { PositionHealth } from './rules';
 
-/** Skate's testnet deployment in @skate/sdk; null until `pnpm sync-deployments` has picked up the Uniswap migration. */
+/** Skate's Robinhood Chain testnet deployment in @skate/sdk; null until `pnpm sync-deployments` has picked it up. */
 export function alertsDeployment(): SkateDeployment | null {
   return deployments[ALERTS_CHAIN_ID] ?? null;
+}
+
+/** Every chain alerts watch (ALERTS_CHAIN_IDS) that has a deployment in @skate/sdk, with it. */
+export function alertsChains(): { chain: KeeperChain; d: SkateDeployment }[] {
+  return ALERTS_CHAIN_IDS.flatMap((id) => {
+    const chain = keeperChain(id);
+    const d = deployments[id];
+    return chain && d ? [{ chain, d }] : [];
+  });
 }
 
 /** Folds concurrent reads into Multicall3 calls (a few hundred position reads per call). */
 const MULTICALL = { multicall: { batchSize: 32_768 } };
 
-/** Testnet client for the alerts cron: the keeper's transport, with its retries. */
-export function alertsClient(env: Env): PublicClient {
-  return createPublicClient({ chain: robinhoodTestnet, transport: testnetTransport(env), batch: MULTICALL });
+/** A chain's client for the alerts cron: the keeper's transport over its read RPCs, with its retries. */
+export function alertsClient(env: Env, chain: KeeperChain = ROBINHOOD_TESTNET): PublicClient {
+  return createPublicClient({ chain: chain.chain, transport: keeperTransport(chain.readUrls(env)), batch: MULTICALL }) as PublicClient;
 }
 
-/** Testnet client for reads a request waits on (/status, link signatures): no retries (see publicTransport). */
-export function alertsReader(env: Env): PublicClient {
-  return createPublicClient({
-    chain: robinhoodTestnet,
-    transport: publicTransport(env.TESTNET_RPC_URL || DEFAULT_TESTNET_RPC),
-    batch: MULTICALL,
-  }) as PublicClient;
+/** A chain's client for reads a request waits on (/status, link signatures): no retries (see publicTransport). */
+export function alertsReader(env: Env, chain: KeeperChain = ROBINHOOD_TESTNET): PublicClient {
+  return createPublicClient({ chain: chain.chain, transport: publicTransport(chain.readUrls(env).join(',')), batch: MULTICALL }) as PublicClient;
 }
 
 /**
@@ -65,9 +69,16 @@ export interface HealthReading {
 /**
  * Reads every market once, then each wallet's holders' positions in it (all through batched multicalls), and reports
  * per market the least healthy open position any holder has there, or a closed reading when none has one. A market
- * where any holder can't be read is left out, so its alert state is kept rather than reset.
+ * where any holder can't be read is left out, so its alert state is kept rather than reset. On a chain other than
+ * Robinhood Chain testnet each reading's `key` names the chain, so its alert state never mixes with another chain's.
  */
-export async function readHealth(client: PublicClient, d: SkateDeployment, wallets: readonly Address[]): Promise<HealthReading> {
+export async function readHealth(
+  client: PublicClient,
+  d: SkateDeployment,
+  wallets: readonly Address[],
+  chain: KeeperChain = ROBINHOOD_TESTNET,
+): Promise<HealthReading> {
+  const keyed = (p: PositionHealth): PositionHealth => (chain.kvPrefix ? { ...p, key: `${chain.id}:${p.symbol}` } : p);
   const errors: string[] = [];
   const snapshots = await Promise.allSettled(d.markets.map((m) => readMarketSnapshot(client, d, m)));
   const snaps: MarketSnapshot[] = [];
@@ -97,7 +108,7 @@ export async function readHealth(client: PublicClient, d: SkateDeployment, walle
           return (await trimsAllowed(client, d, snap, holder)) ? { ...h, trimsAt: trimLine(snap) } : h;
         }),
       );
-      byAddress.set(wallet, perMarket.filter((p): p is PositionHealth => p !== null));
+      byAddress.set(wallet, perMarket.filter((p): p is PositionHealth => p !== null).map(keyed));
     }),
   );
   return { byAddress, errors };
@@ -130,16 +141,20 @@ function toHealth(snap: MarketSnapshot, p: UserPosition): PositionHealth {
   };
 }
 
-/** Open positions of a wallet (any holder), for /status. Throws when nothing could be read. */
+/**
+ * Open positions of a wallet (any holder) on every chain alerts watch, for /status. Throws when nothing could be read.
+ * `deps` reads one deployment through one client instead (tests).
+ */
 export async function readOpenPositions(
   env: Env,
   wallet: Address,
   deps: { client?: PublicClient; deployment?: SkateDeployment } = {},
 ): Promise<PositionHealth[]> {
-  const d = deps.deployment ?? alertsDeployment();
-  if (!d) throw new Error(`no Skate deployment for chain ${ALERTS_CHAIN_ID}`);
-  const { byAddress, errors } = await readHealth(deps.client ?? alertsReader(env), d, [wallet]);
-  const all = byAddress.get(wallet) ?? [];
+  const targets = deps.deployment ? [{ chain: ROBINHOOD_TESTNET, d: deps.deployment }] : alertsChains();
+  if (!targets.length) throw new Error(`no Skate deployment for chains ${ALERTS_CHAIN_IDS.join(', ')}`);
+  const reads = await Promise.all(targets.map(({ chain, d }) => readHealth(deps.client ?? alertsReader(env, chain), d, [wallet], chain)));
+  const all = reads.flatMap((r) => r.byAddress.get(wallet) ?? []);
+  const errors = reads.flatMap((r) => r.errors);
   if (!all.length && errors.length) throw new Error(errors[0]);
   return all.filter((p) => p.open);
 }

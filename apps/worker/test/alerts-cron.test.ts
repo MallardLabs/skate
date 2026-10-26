@@ -8,7 +8,7 @@ import { asKv, fakeKv, type FakeKv } from './fake-kv';
 
 const health = vi.hoisted(() => ({ positions: new Map<string, PositionHealth[]>(), onRead: undefined as (() => void) | undefined }));
 vi.mock('../src/alerts/chain', () => ({
-  alertsDeployment: () => ({ chainId: 46630, markets: [] }),
+  alertsChains: () => [{ chain: { id: 46630, kvPrefix: '' }, d: { chainId: 46630, markets: [] } }],
   alertsClient: () => ({}),
   readHealth: async (_client: unknown, _d: unknown, addresses: string[]) => {
     health.onRead?.();

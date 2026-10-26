@@ -16,6 +16,8 @@ export interface PositionHealth {
   distanceToLiquidation: number | null;
   /** Health where trims start (lltv / preLltv), when the position's account lets the market's trim contract act. */
   trimsAt?: number;
+  /** Its alert state's key in `below`: the symbol on Robinhood Chain testnet, `<chainId>:<symbol>` elsewhere. */
+  key?: string;
 }
 
 /**
@@ -59,10 +61,11 @@ export function checkSubscription(
   const below = { ...sub.below };
   const alerts: PositionHealth[] = [];
   for (const p of positions) {
-    const r = evaluateHealth(p.healthFactor, thresholdFor(sub.threshold, p.symbol, p.trimsAt), sub.below[p.symbol], nowMs);
+    const key = p.key ?? p.symbol;
+    const r = evaluateHealth(p.healthFactor, thresholdFor(sub.threshold, p.symbol, p.trimsAt), sub.below[key], nowMs);
     if (r.alert) alerts.push(p);
-    if (r.lastAlertAt === undefined) delete below[p.symbol];
-    else below[p.symbol] = r.lastAlertAt;
+    if (r.lastAlertAt === undefined) delete below[key];
+    else below[key] = r.lastAlertAt;
   }
   const keys = new Set([...Object.keys(sub.below), ...Object.keys(below)]);
   const changed = [...keys].some((k) => sub.below[k] !== below[k]);

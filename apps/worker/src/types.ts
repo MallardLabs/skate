@@ -170,6 +170,8 @@ export interface KeeperStatusResponse {
   session?: SessionStatus | null;
   /** The Base mirror keeper's last run (src/mirror); null before the first one. */
   mirror?: MirrorRunSummary | null;
+  /** The other chains' trims and chunk-fill gate (Base Sepolia's), by chain id; `trims` and `sequencer` are Robinhood's. */
+  chains?: Record<string, { trims: TrimsRunSummary | null; sequencer: SequencerStatus }>;
 }
 
 /** One thing the Base mirror keeper did (or failed to) on a market: a feed, a rate, a supply, a borrow… */
@@ -319,12 +321,14 @@ export type AlertThreshold = 1.25 | 1.15 | 1.05;
  * in @skate/worker/client) and its signature. The same shape as AlertsSignedBody in src/alerts/message.ts.
  */
 export interface AlertsLinkRequest {
-  /** Wallet whose testnet positions to watch, checksummed. */
+  /** Wallet whose testnet positions to watch (on every chain alerts cover), checksummed. */
   address: string;
   /** link and threshold only: one of the AlertThreshold levels. */
   threshold?: number;
   /** The app's host the wallet signs on. */
   domain: string;
+  /** The chain the wallet signed for (the app's, one of ALERTS_CHAIN_IDS); absent: 46630. */
+  chainId?: number;
   /** From GET /v1/alerts/telegram/nonce, good for one request. */
   nonce: string;
   /** Unix seconds, the nonce's own expiry. */

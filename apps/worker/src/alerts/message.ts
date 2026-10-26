@@ -11,7 +11,7 @@ export interface AlertsMessageFields {
   action: AlertsAction;
   /** The app's host the wallet signs on, e.g. skate.mallard.workers.dev (one of ALERTS_DOMAINS). */
   domain: string;
-  /** Where the positions are watched: Robinhood Chain testnet, 46630. */
+  /** The chain the app was on (one of the worker's ALERTS_CHAIN_IDS): 46630, Robinhood Chain testnet, or 84532, Base Sepolia. */
   chainId: number;
   /** Checksummed (viem getAddress). */
   address: string;
@@ -41,7 +41,10 @@ export interface AlertsNonceResponse {
   nonce: string;
   /** Unix seconds; sign it as `expires`. */
   expires: number;
+  /** The chain to sign for when the body names none (an older app). */
   chainId: number;
+  /** Every chain a body may name as its `chainId`. */
+  chainIds?: number[];
 }
 
 /** POST body of /v1/alerts/telegram/link, /unlink and /threshold: the message's fields and the wallet's signature. */
@@ -50,6 +53,8 @@ export interface AlertsSignedBody {
   /** link and threshold only. */
   threshold?: number;
   domain: string;
+  /** The chain signed for; absent: the nonce response's `chainId`. */
+  chainId?: number;
   nonce: string;
   expires: number;
   signature: string;

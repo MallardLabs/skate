@@ -28,6 +28,8 @@ export const GAS_CAPS = {
   collateral: 400_000n,
   rate: 1_500_000n,
   multiplier: 200_000n,
+  // The mirror router's setQuotes, every market at once.
+  quotes: 600_000n,
 } as const;
 
 export type SendKind = keyof typeof GAS_CAPS;

@@ -56,7 +56,13 @@ export function thresholdFor(level: number, symbol: string, trimsAt?: number): n
   return trimsAt === undefined ? base : Math.max(base, trimsAt + TRIM_ALERT_MARGIN);
 }
 
-/** Positions are watched on Robinhood Chain testnet, where Skate's markets live. */
+/**
+ * The chains alerts watch: a subscription follows its wallet on each (the same address everywhere), so one link
+ * covers its positions on Robinhood Chain testnet and on the Base Sepolia mirror. A signed request names the chain the
+ * app was on (ALERTS_CHAIN_ID when it names none, as older apps don't), which is where a contract wallet's signature
+ * is checked.
+ */
+export const ALERTS_CHAIN_IDS: readonly number[] = [46630, 84532];
 export const ALERTS_CHAIN_ID = 46630;
 
 export const PORTFOLIO_URL = 'https://skate.mallard.workers.dev/portfolio';
