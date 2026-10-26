@@ -37,7 +37,7 @@ The markets the mirror copies: on each asset, Base mainnet's largest Morpho mark
 | Supply | The market's USDC | The keeper's own supply, following mainnet up and down |
 | Borrowing | Mainnet's borrowers | The keeper's own borrow, equal to mainnet's. Testers borrow on top, out of what mainnet has free |
 | Borrow rate | AdaptiveCurveIrm | `SkateMirrorIrm`, a rate the keeper copies from mainnet every minute |
-| Swaps | Aggregators over Aerodrome, Uniswap and market makers | `SkateMirrorRouter`, an aggregator stand-in: the account approves exactly what it sells, as it would KyberSwap's router. It fills at mainnet's aggregator prices, which the keeper copies every few minutes: the mid (mainnet's market price, which keeps moving while the feeds are frozen), and each side's spread and cost per dollar, fitted to KyberSwap's quotes at $10k and $100k |
+| Swaps | Aggregators over Aerodrome, Uniswap and market makers | `SkateMirrorRouter`, an aggregator stand-in: the account approves exactly what it sells, as it would KyberSwap's router. It fills at mainnet's aggregator prices, which the keeper copies every ten minutes: the mid (mainnet's market price, which keeps moving while the feeds are frozen), and each side's spread and cost per dollar, fitted to Velora's quotes at $10k and $100k |
 | Pools | Uniswap and Aerodrome pools | Uniswap v4 full-range pools on the official PoolManager, held at the oracle by `SkateMarketMaker`, for the account factory's pool check. Trades don't go through them |
 | skate9 | Not deployed | Account factory v9, gentle-trim contracts, the 10 bps fee, chunk fills, trims and Telegram alerts |
 
@@ -49,7 +49,7 @@ Notes:
 
 ## What it doesn't copy
 
-- **Real routes.** The mirror router fills at mainnet's prices but holds no liquidity: it mints what it pays out. Mainnet's depth can change between the keeper's copies (every four minutes).
+- **Real routes.** The mirror router fills at mainnet's prices but holds no liquidity: it mints what it pays out. Mainnet's depth can change between the keeper's copies (every ten minutes).
 - **B20 pauses.** The account factory's issuer-pause probe (`oraclePaused()`) is Robinhood's. B20 tokens pause transfers instead, which fails a trade outright.
 
 ## Deploy
@@ -97,7 +97,7 @@ Two anvil quirks need working around before the keeper or a wallet sends there:
 3. **Multipliers.** Copies each B20 multiplier that changed.
 4. **Pools.** Aligns them to the oracle.
 5. **Positions.** Moves the keeper's supply to mainnet's supply (less anyone else's) and its borrow to mainnet's borrow. It mints USDC and collateral as it needs them, and keeps its LTV under half the way to liquidation. Gaps under 10 USDC or 0.5% are left alone.
-6. **Router quotes** (`quotes.ts`), once they're four minutes old. For each market, KyberSwap's quotes on Base mainnet for a $10k and a $100k buy and sale. The fit is one `setQuotes`. A market with no route, or a mid over 25% from the oracle, keeps its old quote.
+6. **Router quotes** (`quotes.ts`): one market a run, the one whose quote is oldest, once it's ten minutes old. Velora's quotes on Base mainnet for a $10k and a $100k buy and sale, a second apart, fit into one `setQuotes`. That stays within Velora's public limits (1 a second, 5,000 a day). KyberSwap's API refuses Cloudflare Workers. A market with no route, or a mid over 25% from the oracle, keeps its old quote.
 7. **Trims, then chunk fills**, as on Robinhood Chain testnet, from the same key. Their KV keys carry an `84532:` prefix, and the keeper mints USDC for trims when it's short. Telegram alerts read both chains from the Robinhood chain's run.
 
 `/v1/keeper/status` reports the mirror's last run as `mirror`, and Base's trims and sequencer under `chains["84532"]`.

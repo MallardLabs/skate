@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fitQuote, quoteMoved, type Fills, type RouterQuote } from '../src/mirror/quotes';
+import { fitQuote, type Fills, type RouterQuote } from '../src/mirror/quotes';
 
 const WAD = 10n ** 18n;
 const SCALE = 10n ** 36n;
@@ -47,11 +47,4 @@ describe('fitQuote', () => {
     f.sellLarge = { in: f.sellLarge.in, out: 0n };
     expect(fitQuote(f, USDC)).toBeNull();
   });
-});
-
-describe('quoteMoved', () => {
-  const q: RouterQuote = { mid: SCALE, buySpread: WAD / 1_000n, sellSpread: WAD / 1_000n, buySlope: 1n, sellSlope: 1n };
-  it('ignores a mid within 5 bps', () => expect(quoteMoved(q, { ...q, mid: (SCALE * 10_004n) / 10_000n })).toBe(false));
-  it('acts on a mid move past 5 bps', () => expect(quoteMoved(q, { ...q, mid: (SCALE * 10_010n) / 10_000n })).toBe(true));
-  it('acts on a spread change past 20%', () => expect(quoteMoved(q, { ...q, buySpread: WAD / 500n })).toBe(true));
 });
