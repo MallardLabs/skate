@@ -5,7 +5,6 @@
  */
 import {
   accountAbi,
-  accountAbiV8,
   accountFactoryAbi,
   planChunks,
   planIncrease,
@@ -60,8 +59,8 @@ async function shownFor(o: AddOrder, snap: MarketSnapshot, position: UserPositio
   return { feeBps: snap.tradeFeeBps, borrowAssets: plan.args.borrowAssets, leverage: plan.preview.metrics.leverage };
 }
 
-const openParams = (data: Hex, abi: typeof accountAbiV8 | typeof accountAbi = accountAbiV8) => {
-  const { functionName, args } = decodeFunctionData({ abi, data });
+const openParams = (data: Hex) => {
+  const { functionName, args } = decodeFunctionData({ abi: accountAbi, data });
   if (functionName !== "open" && functionName !== "openChunked") throw new Error(functionName);
   return args[0] as { maxFeeBps: number; borrowAssets: bigint; maxLtv?: bigint };
 };
@@ -123,7 +122,7 @@ describe("an add refuses a fresh plan the preview didn't show (B:L-13)", () => {
     const o = order({ deployment: d9, holder: v9 });
     const shown = await shownFor(o, snap);
     const { tx } = await buildAdd({ ...o, shown }, reads(snap));
-    const p = openParams(tx.data, accountAbi);
+    const p = openParams(tx.data);
     const plan = await planIncrease({ snap, position: EMPTY, addLoan: o.amountRaw, targetLeverage: 2, slippageBps: 30, ...increaseOptions(snap), tradeFeeBps: 10, quoter });
     expect(p.maxLtv).toBe(plan.args.maxLtv);
     expect(p.maxLtv! > 0n && p.maxLtv! < nvda.params.lltv).toBe(true);
@@ -132,7 +131,7 @@ describe("an add refuses a fresh plan the preview didn't show (B:L-13)", () => {
 
 describe("new money goes only to the current account (A:F-04, B:L-18, A:H676)", () => {
   const wallet: Holder = { kind: "wallet", address: owner };
-  const previous: AccountHolder = { kind: "account", address: predictAccount(d.previousAccounts!, owner), deployed: true, previous: true, version: 7.1 };
+  const previous: AccountHolder = { kind: "account", address: predictAccount(d.previousAccounts!, owner), deployed: true, previous: true, version: 8 };
 
   it("knows the current holder from any other", () => {
     expect(isCurrentHolder(d, account)).toBe(true);

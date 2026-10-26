@@ -286,17 +286,18 @@ describe("testnet deployment versions", () => {
   const owner = getAddress("0x48b8dEC6329b6514a56BF98aC2188602D4709cF7");
 
   it("names the current, previous and older account versions", () => {
-    expect(d.accounts!.version).toBe(8);
-    expect(d.previousAccounts!.version).toBe(7.1);
-    expect(d.olderAccounts.map((a) => a.version)).toEqual([7, 6, 5, 4, 3]);
+    expect(d.accounts!.version).toBe(9);
+    expect(d.previousAccounts!.version).toBe(8);
+    expect(d.olderAccounts.map((a) => a.version)).toEqual([7.1, 7, 6, 5, 4, 3]);
   });
 
   it("predicts each version's account as its factory's accountOf does", () => {
-    // cast call <factory> "accountOf(address)(address)" 0x48b8…cF7 on Robinhood Chain testnet, 2026-10-21.
-    expect(predictAccount(d.accounts!, owner)).toBe(getAddress("0xcf29Ee7592dDb1E5F422E1F5963DF40a597550e2"));
-    expect(predictAccount(d.previousAccounts!, owner)).toBe(getAddress("0xb36a94fB7bCfBf1ccD10C96C5E2e44BFfEcA59E3"));
+    // cast call <factory> "accountOf(address)(address)" 0x48b8…cF7 on Robinhood Chain testnet, 2026-10-21 (v9 2026-10-26).
+    expect(predictAccount(d.accounts!, owner)).toBe(getAddress("0x1B0F86feC1651b83A8d99AfFA677a78Fd214a92E"));
+    expect(predictAccount(d.previousAccounts!, owner)).toBe(getAddress("0xcf29Ee7592dDb1E5F422E1F5963DF40a597550e2"));
     expect(d.olderAccounts.map((a) => predictAccount(a, owner))).toEqual(
       [
+        "0xb36a94fB7bCfBf1ccD10C96C5E2e44BFfEcA59E3",
         "0x93DDe6AA4B1E4260ebe3F09EF933094B0f92Af9D",
         "0x64C2B82F525Cd8D14CC11CcA7B61C581A5bC8d05",
         "0xd01eFC65130c0B6992c11e0b52e736FB912988e0",
@@ -309,6 +310,6 @@ describe("testnet deployment versions", () => {
   it("gives the holder its version", async () => {
     const client = { getCode: async () => "0x" as Hex };
     const h = await readHolder(client as never, d, owner);
-    expect(h).toMatchObject({ kind: "account", deployed: false, version: 8 });
+    expect(h).toMatchObject({ kind: "account", deployed: false, version: 9 });
   });
 });

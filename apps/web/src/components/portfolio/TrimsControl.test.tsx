@@ -19,7 +19,7 @@ const pinned = nvda.preLiquidation!;
 const trims = { address: pinned, preLltv: (70n * WAD) / 100n, preLCF1: 0n, preLCF2: 0n, preLIF1: 0n, preLIF2: 0n };
 const snap = snapAt(10, { trims });
 const owner = getAddress("0x48b8dEC6329b6514a56BF98aC2188602D4709cF7");
-const account: AccountHolder = { kind: "account", address: predictAccount(d.accounts!, owner), deployed: true, version: 8 };
+const account: AccountHolder = { kind: "account", address: predictAccount(d.accounts!, owner), deployed: true, version: 9 };
 
 describe("trims on only where they act (B:L-4)", () => {
   it("needs the account's trimmer to be the pinned contract, and trims not switched off", () => {

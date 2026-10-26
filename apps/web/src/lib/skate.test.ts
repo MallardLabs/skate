@@ -73,7 +73,7 @@ describe("one row per holder (A:F-04, B:L-17)", () => {
     const views = toViews([market(mstr, holding(ref("current"), 0n, 0n, 10), [holding(ref("previous"), 3n * E18, 200_000_000n, 0)])]);
     expect(views[0]!.current.key).toBe("MSTR");
     expect(openViews(views).map((v) => v.key)).toEqual(["MSTR:previous"]);
-    expect(openViews(views)[0]!.holder).toMatchObject({ kind: "account", previous: true, version: 7.1 });
+    expect(openViews(views)[0]!.holder).toMatchObject({ kind: "account", previous: true, version: 8 });
   });
 
   it("keys older accounts by version, and keeps each holder's own fee (B:I-3, A:H671)", () => {
@@ -130,8 +130,8 @@ describe("what each holder can do here (B:L-18, A:H672, A:H675)", () => {
     const { feeOptions } = await import("./skate");
     const [m] = toViews([market(nvda, holding(ref("current"), E18, 0n, 10), [holding(ref("previous"), E18, 0n, 25), holding(ref("older", 6), E18, 0n, null), holding(ref("wallet"), E18, 0n, 0)])]);
     expect([m!.current, ...m!.others].map((v) => feeOptions(v))).toEqual([
-      { tradeFeeBps: 10, accountVersion: 8 },
-      { tradeFeeBps: 25, accountVersion: 7.1 },
+      { tradeFeeBps: 10, accountVersion: 9 },
+      { tradeFeeBps: 25, accountVersion: 8 },
       { tradeFeeBps: 0, accountVersion: 6 },
       { tradeFeeBps: 0 },
     ]);
@@ -304,9 +304,10 @@ describe("an exit pays a scheduled fee rise that lands before it does (B:L-14)",
   });
 
   it("does the same for the current account, and skips factories with no delay (before v8)", async () => {
-    const cur = { ref: { ...ref("current"), version: 8 as const, factory: v8Factory }, key: "NVDA", market: nvda };
+    const cur = { ref: ref("current"), key: "NVDA", market: nvda };
     expect(await freshFeeBps(factory(Number(T) + 60).client, cur, fresh, { exit: true })).toBe(20);
-    const old = { ref: ref("previous"), key: "NVDA:previous", market: nvda };
+    // v7.1, the last before v8.
+    const old = { ref: ref("older", 7.1), key: "NVDA:v7.1", market: nvda };
     const { client, reads } = factory(Number(T) + 60);
     expect(await freshFeeBps(client, old, fresh, { exit: true })).toBe(10);
     expect(reads).not.toContain("marketConfig");

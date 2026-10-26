@@ -194,7 +194,7 @@ describe("readActivity", () => {
   const nvda = getMarket(d, "NVDA");
   const USER = "0x00000000000000000000000000000000000000a1" as Address;
   const ACCOUNT = "0x00000000000000000000000000000000000000c2" as Address;
-  const PREV = predictAccount(d.previousAccounts!, USER); // the wallet's v7.1 account
+  const PREV = predictAccount(d.previousAccounts!, USER); // the wallet's v8 account
   // A version before that, whose accounts may still hold positions.
   const olderVersion = {
     factory: "0x00000000000000000000000000000000000000f6" as Address,
@@ -313,7 +313,7 @@ describe("readActivity", () => {
     expect(given.map((i) => i.holder)).toEqual([ACCOUNT, PREV]);
   });
 
-  // A position opened on the v7.1 account and moved into the current one keeps the history from before the move.
+  // A position opened on the v8 account and moved into the current one keeps the history from before the move.
   it("scans the wallet's previous account, so a moved position keeps its history", async () => {
     const { client } = fakeClient([...open(PREV, 1, B + 1_000n), ...move(PREV, ACCOUNT, 2, B + 3_000n)]);
     const items = await readActivity(client, d, USER, { account: ACCOUNT, earlierAccounts: true });
