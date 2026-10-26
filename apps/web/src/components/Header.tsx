@@ -322,8 +322,8 @@ export function Header() {
         <div ref={actions} className="flex items-center justify-self-end gap-1.5 sm:gap-2">
           {/* On the wrong network the header is just "Switch network" and •••, so it fits a phone. */}
           <NetworkSwitch />
-          {/* Liquidation alerts watch Robinhood Chain testnet only, for now. */}
-          {isConnected && view === "testnet" && status.kind !== "unsupported" && <AlertsButton />}
+          {/* Liquidation alerts watch the wallet on both testnets; the mainnet view holds no positions. */}
+          {isConnected && view !== "mainnet" && status.kind !== "unsupported" && <AlertsButton />}
           <WalletButton />
         </div>
       </div>

@@ -108,6 +108,8 @@ function AlertsPanel({
 }) {
   const config = useAlertsConfig(true);
   const wagmiConfig = useConfig();
+  // Signed for the chain in view; the worker watches the wallet on every chain it covers.
+  const { chainId } = useNetwork();
   const [linking, setLinking] = useState(false);
   const [tgError, setTgError] = useState<string | null>(null);
   const sign = (message: string) => signMessage(wagmiConfig, { message });
@@ -138,7 +140,7 @@ function AlertsPanel({
 
   const turnOffTelegram = () =>
     signed(async () => {
-      await unlinkTelegram(address!, sign);
+      await unlinkTelegram(address!, sign, undefined, chainId);
       update(withUnlinked);
     });
 
@@ -164,7 +166,7 @@ function AlertsPanel({
     const tab = window.open("", "_blank");
     const threshold = settings.threshold;
     const ok = await signed(async () => {
-      const link = await requestTelegramLink(address, threshold, sign);
+      const link = await requestTelegramLink(address, threshold, sign, undefined, chainId);
       if (tab) {
         tab.opener = null;
         tab.location.href = link.url;
@@ -176,7 +178,7 @@ function AlertsPanel({
 
   const updateTelegramLevel = () => signed(async () => {
     const threshold = settings.threshold;
-    await setTelegramThreshold(address!, threshold, sign);
+    await setTelegramThreshold(address!, threshold, sign, undefined, chainId);
     update({ telegramThreshold: threshold });
   });
 

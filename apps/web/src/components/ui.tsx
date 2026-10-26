@@ -561,18 +561,21 @@ const TOKEN_ICONS: Record<string, string> = {
   META: "/tokens/META.png",
   COIN: "/tokens/COIN.png",
   HOOD: "/tokens/HOOD.png",
+  MSFT: "/tokens/MSFT.png",
+  SPCX: "/tokens/SPCX.png",
   WETH: "/tokens/WETH.png",
   spUSDG: "/tokens/spUSDG.svg",
   syrupUSDG: "/tokens/syrupUSDG.png",
+  deSPXA: "/tokens/deSPXA.png",
 };
 
 /**
- * A Base stock token ("NVDAc", Coinbase's) shows its share's icon. Others with no icon get a monogram: the dollar for the
- * loan tokens, an X for SpaceX, S&P for the S&P 500 fund, else the first letter.
+ * A Base stock token ("NVDAc", Coinbase's) shows its share's icon. Others with no icon get a monogram: the dollar for a
+ * loan token, else the first letter.
  */
 const iconFor = (symbol: string): string | undefined =>
   TOKEN_ICONS[symbol] ?? (/^[A-Z]+c$/.test(symbol) ? TOKEN_ICONS[symbol.slice(0, -1)] : undefined);
-const MONOGRAMS: Record<string, string> = { USDG: "$", USDC: "$", SPCXc: "X", deSPXA: "S&P" };
+const MONOGRAMS: Record<string, string> = { USDG: "$", USDC: "$" };
 
 /** The icon URL for a token, or null when it only has a monogram. */
 export const tokenIconUrl = (symbol: string): string | null => iconFor(symbol) ?? null;

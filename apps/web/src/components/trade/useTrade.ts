@@ -30,7 +30,6 @@ import { fmtLev, fmtUsd } from "../../lib/format";
 import { addFeeBps, assertMatchesPreview, authorizeNonceFor, openTx, planShownIncrease, spenderFor, type ShownAdd } from "../../lib/positionTx";
 import {
   belongsTo,
-  fillsChunks,
   hasPosition,
   isCurrentHolder,
   isYieldMarket,
@@ -291,8 +290,8 @@ export function useTrade(market: SkateMarket) {
   });
   // The account takes one order per market: while one is filling, this trade can only go out at once.
   const orderLive = useHasLiveOrder(holder?.kind === "account" ? market.id : undefined);
-  // Chunks need a skate9 account (the keeper fills the rest through it), on a chain the keeper fills on.
-  const chunkable = holder?.kind === "account" && !orderLive && fillsChunks(chainId);
+  // Chunks need a skate9 account (the keeper fills the rest through it, on Robinhood Chain testnet and Base Sepolia).
+  const chunkable = holder?.kind === "account" && !orderLive;
   // Another holder of this market (the wallet, an older account): a separate position, moved or closed in Portfolio.
   const elsewhere = views.data?.others[0] ?? null;
   const chunkQuery = useQuery({

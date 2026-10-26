@@ -1,6 +1,5 @@
 import {
   accountAbi,
-  baseSepolia,
   accountFactoryAbi,
   DEFAULT_DEADLINE_SECONDS,
   deployments,
@@ -52,12 +51,15 @@ export const FUNDING_ASSET: Record<string, string> = {
   META: "META",
   COIN: "COIN",
   HOOD: "HOOD",
-  // Base: Coinbase's stock tokens track the same shares (no SpaceX or Microsoft perp feed yet).
+  // Base: Coinbase's stock tokens track the same shares; deSPXA, an S&P 500 fund, compares against S&P 500 index perps.
   NVDAc: "NVDA",
   AAPLc: "AAPL",
   AMZNc: "AMZN",
   METAc: "META",
   TSLAc: "TSLA",
+  MSFTc: "MSFT",
+  SPCXc: "SPCX",
+  deSPXA: "SP500",
 };
 
 /** Longs trade "stock" and "crypto" markets; Earn loops "yield" markets (a yield-bearing dollar against USDG). */
@@ -116,12 +118,6 @@ export const MARKET_ORDER = [
   "deSPXA",
   ...(ENABLE_LAB ? ["LAB"] : []),
 ];
-
-/**
- * Whether the worker's keeper fills chunk orders on a chain: Robinhood Chain testnet (and a local node) only, for now.
- * Elsewhere (the Base Sepolia mirror) a trade goes out at once, so no order waits for fills that never come.
- */
-export const fillsChunks = (chainId: number) => chainId !== baseSepolia.id;
 
 /** The loan tokens' names: USDG on Robinhood Chain, USDC on Base. */
 export const loanName = (symbol: string) => (symbol === "USDC" ? "USD Coin" : symbol === "USDG" ? "Global Dollar" : symbol);

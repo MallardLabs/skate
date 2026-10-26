@@ -369,8 +369,8 @@ async function alertsCall(path: string, init?: RequestInit): Promise<unknown> {
 
 /**
  * A signed request to the worker: a one-time nonce from it, the wallet's signature over the action for this app's
- * domain, then the post. `sign` signs with the connected wallet (personal_sign); a rejection there throws before
- * anything is posted.
+ * domain and the chain in view (`chainId`, when the worker watches it; else the chain the nonce names), then the post.
+ * `sign` signs with the connected wallet (personal_sign); a rejection there throws before anything is posted.
  */
 async function signedPost(
   path: string,
@@ -379,14 +379,25 @@ async function signedPost(
   threshold: number | undefined,
   sign: (message: string) => Promise<string>,
   domain: string,
+  chainId?: number,
 ): Promise<unknown> {
   const addr = getAddress(address);
-  const n = (await alertsCall("/v1/alerts/telegram/nonce")) as { nonce?: unknown; expires?: unknown; chainId?: unknown } | null;
+  const n = (await alertsCall("/v1/alerts/telegram/nonce")) as { nonce?: unknown; expires?: unknown; chainId?: unknown; chainIds?: unknown } | null;
   if (typeof n?.nonce !== "string" || typeof n.expires !== "number" || typeof n.chainId !== "number") throw new AlertsError(502, "Bad nonce");
-  const signature = await sign(alertsMessage({ action, domain, chainId: n.chainId, address: addr, threshold, nonce: n.nonce, expires: n.expires }));
+  // An older worker lists no chains: it only takes its own.
+  const chain = chainId !== undefined && Array.isArray(n.chainIds) && n.chainIds.includes(chainId) ? chainId : n.chainId;
+  const signature = await sign(alertsMessage({ action, domain, chainId: chain, address: addr, threshold, nonce: n.nonce, expires: n.expires }));
   return alertsCall(path, {
     method: "POST",
-    body: JSON.stringify({ address: addr, ...(threshold !== undefined && { threshold }), domain, nonce: n.nonce, expires: n.expires, signature }),
+    body: JSON.stringify({
+      address: addr,
+      ...(threshold !== undefined && { threshold }),
+      domain,
+      ...(chain !== n.chainId && { chainId: chain }),
+      nonce: n.nonce,
+      expires: n.expires,
+      signature,
+    }),
   });
 }
 
@@ -404,8 +415,9 @@ export async function requestTelegramLink(
   threshold: number,
   sign: (message: string) => Promise<string>,
   domain = appDomain(),
+  chainId?: number,
 ): Promise<{ url: string; token: string; expiresAt: number }> {
-  const body = (await signedPost("/v1/alerts/telegram/link", "link", address, threshold, sign, domain)) as { url?: unknown } | null;
+  const body = (await signedPost("/v1/alerts/telegram/link", "link", address, threshold, sign, domain, chainId)) as { url?: unknown } | null;
   if (typeof body?.url !== "string") throw new AlertsError(502, "No link in the response");
   const parsed = new URL(body.url);
   if (parsed.protocol !== "https:" && parsed.protocol !== "tg:") throw new AlertsError(502, "Unexpected link");
@@ -419,8 +431,13 @@ export async function telegramLinkStatus(token: string): Promise<"pending" | "li
 }
 
 /** Ends the wallet's Telegram alerts in every chat (signed). */
-export async function unlinkTelegram(address: string, sign: (message: string) => Promise<string>, domain = appDomain()): Promise<void> {
-  await signedPost("/v1/alerts/telegram/unlink", "unlink", address, undefined, sign, domain);
+export async function unlinkTelegram(
+  address: string,
+  sign: (message: string) => Promise<string>,
+  domain = appDomain(),
+  chainId?: number,
+): Promise<void> {
+  await signedPost("/v1/alerts/telegram/unlink", "unlink", address, undefined, sign, domain, chainId);
 }
 
 /** Sets the wallet's Telegram level in every chat (signed). */
@@ -429,8 +446,9 @@ export async function setTelegramThreshold(
   threshold: number,
   sign: (message: string) => Promise<string>,
   domain = appDomain(),
+  chainId?: number,
 ): Promise<void> {
-  await signedPost("/v1/alerts/telegram/threshold", "threshold", address, threshold, sign, domain);
+  await signedPost("/v1/alerts/telegram/threshold", "threshold", address, threshold, sign, domain, chainId);
 }
 
 /** A failed alerts request, in a few plain words. */
