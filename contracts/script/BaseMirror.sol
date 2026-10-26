@@ -14,6 +14,7 @@ import {SkateMockFeed} from "../src/mocks/SkateMockFeed.sol";
 import {SkateMarketMaker, IMorphoOracle} from "../src/mocks/SkateMarketMaker.sol";
 import {SkateMirrorIrm} from "../src/mocks/SkateMirrorIrm.sol";
 import {SkateFaucet} from "../src/mocks/SkateFaucet.sol";
+import {SkateMirrorRouter} from "../src/mocks/SkateMirrorRouter.sol";
 import {SkateSystem, IMorphoChainlinkOracleV2Factory} from "./SkateSystem.sol";
 
 /// @dev Base's B20 factory precompile (base-std v1.0.0 IB20Factory, trimmed to what the mirror uses).
@@ -111,6 +112,8 @@ abstract contract BaseMirror is SkateSystem {
     struct Mirror {
         SkateMirrorIrm irm;
         SkateFaucet faucet;
+        /// Where the markets trade: mainnet's aggregator prices, which the keeper copies (deployMirrorRouter).
+        SkateMirrorRouter router;
         uint64 policyId;
         MirrorMarket[] markets;
     }
@@ -285,6 +288,45 @@ abstract contract BaseMirror is SkateSystem {
         }
         deployAccountFactory(d, owner, owner, keeper);
         d.accountVersion = ACCOUNT_VERSION;
+        x.router = deployMirrorRouter(d, owner, keeper, ms);
+    }
+
+    /// @notice Deploys SkateMirrorRouter, where the markets trade instead of their pools: an aggregator stand-in that
+    /// fills at mainnet's aggregator prices, which the keeper copies every few minutes. It gets mint rights on the loan
+    /// token and every collateral, starting quotes (the oracle price, the pool fee as the spread and a slope from the
+    /// pool's depth, until the keeper's first copy), the keeper as setter, and a place on the account factory's router
+    /// and spender allowlists. `owner` must own the mocks and the factory and hold the B20 tokens' admin role.
+    function deployMirrorRouter(Deployment memory d, address owner, address keeper, MirrorMarket[] memory ms)
+        internal
+        returns (SkateMirrorRouter router)
+    {
+        router = new SkateMirrorRouter(address(d.usdg), d.usdg.decimals(), owner);
+        d.usdg.setMinter(address(router), true);
+        address[] memory collaterals = new address[](d.markets.length);
+        SkateMirrorRouter.Quote[] memory quotes = new SkateMirrorRouter.Quote[](d.markets.length);
+        for (uint256 i; i < d.markets.length; ++i) {
+            MarketDeployment memory m = d.markets[i];
+            MirrorMarket memory c = _mirrorMarket(ms, m.token.symbol());
+            if (c.b20) IB20Like(address(m.token)).grantRole(MINT_ROLE, address(router));
+            else m.token.setMinter(address(router), true);
+            // poolFee is in hundredths of a bip (1e-6), the spread in WAD; the slope makes a trade of the pool's
+            // depth cost all of it, as a full-range pool roughly does.
+            uint64 spread = uint64(uint256(c.poolFee) * 1e12);
+            uint64 slope = uint64(1e18 * 10 ** d.usdg.decimals() / c.poolDepth);
+            collaterals[i] = address(m.token);
+            quotes[i] = SkateMirrorRouter.Quote(IOracle(m.oracle).price(), spread, spread, slope, slope, 0);
+        }
+        router.setQuotes(collaterals, quotes);
+        if (keeper != owner) router.setSetter(keeper, true);
+        d.accountFactory.setRouter(address(router), true);
+        d.accountFactory.setSpender(address(router), true);
+    }
+
+    function _mirrorMarket(MirrorMarket[] memory ms, string memory symbol) internal pure returns (MirrorMarket memory) {
+        for (uint256 i; i < ms.length; ++i) {
+            if (keccak256(bytes(ms[i].symbol)) == keccak256(bytes(symbol))) return ms[i];
+        }
+        revert(string.concat("not a mirror market: ", symbol));
     }
 
     /// @dev Everything but the markets and the account factory.
@@ -493,6 +535,7 @@ abstract contract BaseMirror is SkateSystem {
         VM.serializeString("root", "loanSymbol", "USDC");
         VM.serializeString("root", "irmKind", "mirror");
         VM.serializeAddress("root", "faucet", address(x.faucet));
+        VM.serializeAddress("root", "mirrorRouter", address(x.router));
         VM.serializeUint("root", "mirrorChainId", BASE_MAINNET_CHAIN_ID);
         VM.serializeAddress("root", "mirrorMorpho", BASE_MORPHO);
         VM.serializeAddress("root", "mirrorLoanFeed", BASE_USDC_USD_FEED);

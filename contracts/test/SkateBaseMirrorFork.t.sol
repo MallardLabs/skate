@@ -8,6 +8,7 @@ import {MorphoBalancesLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/p
 import {SkateAccount, Swap} from "../src/SkateAccount.sol";
 import {SkateMirrorIrm} from "../src/mocks/SkateMirrorIrm.sol";
 import {SkateFaucet} from "../src/mocks/SkateFaucet.sol";
+import {SkateMirrorRouter} from "../src/mocks/SkateMirrorRouter.sol";
 import {SkateTestBase} from "./SkateLeverage.t.sol";
 import {SkateBundles} from "./SkateBundles.sol";
 import {BaseMirror} from "../script/BaseMirror.sol";
@@ -30,6 +31,7 @@ contract SkateBaseMirrorForkTest is SkateTestBase, BaseMirror {
     address internal keeper = makeAddr("keeper");
     SkateMirrorIrm internal irm;
     SkateFaucet internal faucet;
+    SkateMirrorRouter internal router;
     uint64 internal policy;
 
     function setUp() public {
@@ -55,6 +57,7 @@ contract SkateBaseMirrorForkTest is SkateTestBase, BaseMirror {
         for (uint256 i; i < dm.markets.length; ++i) d.markets.push(dm.markets[i]);
         irm = xm.irm;
         faucet = xm.faucet;
+        router = xm.router;
         policy = xm.policyId;
     }
 
@@ -171,6 +174,71 @@ contract SkateBaseMirrorForkTest is SkateTestBase, BaseMirror {
         assertEq(d.morpho.position(market(NVDAC).id, acct).borrowShares, 0);
         // Back to about the equity: the round trip pays two pool fees and price impact on $900 of NVDAc.
         assertApproxEqRel(nvdac.balanceOf(user), 12e8, 0.01e18);
+    }
+
+    /// @dev The same long through the mirror router, as an aggregator: the account approves exactly what it sells and
+    /// the router fills at the quote (here the deploy's starting one, at the oracle price).
+    function test_baseMirror_openAndCloseThroughTheRouter() public {
+        SkateMockTokenLike nvdac = SkateMockTokenLike(address(market(NVDAC).token));
+        address acct = d.accountFactory.accountOf(user);
+        assertTrue(d.accountFactory.isRouter(address(router)) && d.accountFactory.isSpender(address(router)));
+        vm.startPrank(user);
+        faucet.faucet(address(nvdac));
+        nvdac.approve(acct, type(uint256).max);
+        vm.stopPrank();
+
+        uint256 equity = 4e8;
+        uint256 borrowAssets = router.quoteIn(address(d.usdg), address(nvdac), equity) * 10_050 / 10_000;
+        MarketParams memory mp = market(NVDAC).params;
+        SkateAccount.OpenParams memory p = SkateAccount.OpenParams({
+            market: mp,
+            depositCollateral: equity,
+            depositLoan: 0,
+            borrowAssets: borrowAssets,
+            minCollateralOut: equity,
+            maxOracleDeviationBps: 150,
+            deadline: block.timestamp + DEADLINE,
+            maxFeeBps: 100,
+            maxLtv: 1e18,
+            swap: _routerSwap(address(d.usdg), address(nvdac), borrowAssets, equity, acct)
+        });
+        vm.prank(user);
+        d.accountFactory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
+        assertGe(d.morpho.position(market(NVDAC).id, acct).collateral, 2 * equity);
+        // The router keeps what it took and the account left it no allowance.
+        assertEq(d.usdg.allowance(acct, address(router)), 0);
+
+        uint256 debt = d.morpho.expectedBorrowAssets(mp, acct);
+        uint256 sell = router.quoteIn(address(nvdac), address(d.usdg), debt) * 10_050 / 10_000;
+        SkateAccount.ReduceParams memory r = SkateAccount.ReduceParams({
+            market: mp,
+            repayShares: type(uint256).max,
+            collateralToSell: sell,
+            minLoanOut: debt,
+            maxOracleDeviationBps: 150,
+            withdrawRest: true,
+            deadline: block.timestamp + DEADLINE,
+            swap: _routerSwap(address(nvdac), address(d.usdg), sell, debt, acct)
+        });
+        vm.prank(user);
+        SkateAccount(acct).reduce(r);
+        assertEq(d.morpho.position(market(NVDAC).id, acct).borrowShares, 0);
+        assertApproxEqRel(nvdac.balanceOf(user), 12e8, 0.01e18);
+    }
+
+    function _routerSwap(address tokenIn, address tokenOut, uint256 amountIn, uint256 minOut, address recipient)
+        internal
+        view
+        returns (Swap memory)
+    {
+        return Swap({
+            target: address(router),
+            spender: address(router),
+            prefund: false,
+            data: abi.encodeCall(
+                SkateMirrorRouter.swap, (tokenIn, tokenOut, amountIn, minOut, 1, recipient, block.timestamp + DEADLINE)
+            )
+        });
     }
 
     function _urSwap(address tokenIn, address recipient) internal view returns (Swap memory) {
