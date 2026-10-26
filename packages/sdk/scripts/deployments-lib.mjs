@@ -76,6 +76,8 @@ export function toRawDeployment(file, d) {
       vault: m.vault === true,
       // The deploy scripts write the zero address for a market without trims: no pin.
       preLiquidation: m.preLiquidation && BigInt(m.preLiquidation) !== 0n ? m.preLiquidation : null,
+      // Base mirror markets (contracts/script/BaseMirror.sol) only.
+      ...(m.mirrorMarketId ? { b20: m.b20 === true, mirrorMarketId: m.mirrorMarketId, mirrorFeed: m.mirrorFeed, mirrorToken: m.mirrorToken } : {}),
     }))
     .sort((a, b) => rank(a.symbol) - rank(b.symbol) || a.symbol.localeCompare(b.symbol));
   return {
@@ -106,6 +108,17 @@ export function toRawDeployment(file, d) {
       return { factory: f.factory, implementation: f.implementation, version: f.version };
     }),
     vaultRouter: d.vaultRouter ?? null,
+    // Base mirror deployments only.
+    ...(d.irmKind
+      ? {
+          loanSymbol: d.loanSymbol,
+          faucet: d.faucet,
+          irmKind: d.irmKind,
+          mirrorChainId: Number(d.mirrorChainId),
+          mirrorMorpho: d.mirrorMorpho,
+          mirrorLoanFeed: d.mirrorLoanFeed,
+        }
+      : {}),
     markets,
   };
 }

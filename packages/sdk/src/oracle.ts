@@ -1,6 +1,6 @@
 import { getAbiItem, parseAbi, type Address, type PublicClient } from "viem";
 import { chainlinkOracleAbi, feedAbi, oracleAbi } from "./abis";
-import { LOG_RANGE } from "./activity";
+import { chainProfile } from "./chains";
 
 /**
  * Historical Morpho oracle prices without archive state (Robinhood Chain's public RPC keeps only ~10 minutes of it).
@@ -105,8 +105,6 @@ export async function feedLogSources(client: PublicClient, feed: Address): Promi
   return [...out.values()];
 }
 
-/** First look-back window: about an hour of Robinhood Chain blocks, so a feed updating every few minutes shows up. */
-const FEED_WINDOW = 32_768n;
 
 /**
  * A feed's answer at the end of each block, from its AnswerUpdated logs. Scans back from the newest block in windows
@@ -124,8 +122,10 @@ export async function readFeedAnswers(
   const sources = await feedLogSources(client, feed);
   const out = new Map<bigint, bigint>();
   let pending = [...new Set(blocks)].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0)); // newest first
+  // First look-back window: about an hour of blocks, so a feed updating every few minutes shows up.
+  const { blocksPerHour: window, logRange } = chainProfile(client.chain?.id);
   let to = pending[0];
-  let span = FEED_WINDOW;
+  let span = window;
   while (to !== undefined && to >= fromBlock) {
     const from = to - span + 1n > fromBlock ? to - span + 1n : fromBlock;
     // One source per query: the public RPC allows a list of addresses over 100,000 blocks at most.
@@ -141,10 +141,10 @@ export async function readFeedAnswers(
     pending = pending.filter((b) => !out.has(b));
     if (pending.some((b) => b >= from)) {
       to = from - 1n;
-      span = span * 8n < LOG_RANGE ? span * 8n : LOG_RANGE;
+      span = span * 8n < logRange ? span * 8n : logRange;
     } else {
       to = pending[0];
-      span = FEED_WINDOW;
+      span = window;
     }
   }
   return out;

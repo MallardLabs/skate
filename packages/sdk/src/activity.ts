@@ -2,6 +2,7 @@ import { parseAbi, type AbiEvent, type Address, type Hex, type PublicClient } fr
 import { accountAbi, accountFactoryAbi, morphoAbi } from "./abis";
 import { predictAccount } from "./account";
 import type { AccountsDeployment, SkateDeployment, SkateMarket } from "./deployments";
+import { chainProfile, robinhoodTestnet } from "./chains";
 
 /**
  * A user's history, rebuilt from Morpho Blue events. One Skate bundle emits several Morpho events (supply collateral,
@@ -268,14 +269,15 @@ export function positionLeg(activity: readonly ActivityItem[], market: Pick<Skat
   return leg.reverse();
 }
 
-/** eth_getLogs block-range cap on Robinhood Chain's public RPC. */
-export const LOG_RANGE = 10_000_000n;
+/** eth_getLogs block-range cap on Robinhood Chain's public RPC (other chains: chainProfile's logRange). */
+export const LOG_RANGE = chainProfile(robinhoodTestnet.id).logRange;
 
 /**
  * Blocks under the head that every read asks for again, though an earlier read covered them: a lagging RPC node or a
- * short reorg can still change them. About five minutes of Robinhood Chain blocks.
+ * short reorg can still change them. About five minutes of Robinhood Chain blocks (other chains: chainProfile's
+ * logReorgMargin).
  */
-export const LOG_REORG_MARGIN = 2_000n;
+export const LOG_REORG_MARGIN = chainProfile(robinhoodTestnet.id).logReorgMargin;
 
 /** Morpho's PreLiquidationFactory: which contracts it deployed (skate9's trims run through those). */
 const preLiquidationFactoryAbi = parseAbi(["function isPreLiquidation(address) view returns (bool)"]);
@@ -287,7 +289,7 @@ const eventIn = (abi: readonly { type: string; name?: string }[], name: string) 
 /** A log as getLogs returns it, decoded. */
 type RawLog = { eventName: string; args: Record<string, unknown>; transactionHash: Hex; blockNumber: bigint; logIndex: number };
 
-/** One log query's logs from block `from` to `done` (the head it last read, less LOG_REORG_MARGIN). */
+/** One log query's logs from block `from` to `done` (the head it last read, less the chain's reorg margin). */
 interface LogScan {
   from: bigint;
   done: bigint;
@@ -325,9 +327,9 @@ const cacheFor = (client: PublicClient): ChainCache => {
 };
 
 /**
- * getLogs for one event at `address` (with `args`) from `from` to `to`, LOG_RANGE at a time. A later read from the same
- * block asks only for what's past the last one's head, less LOG_REORG_MARGIN; a head below that (a chain started over)
- * reads it all again.
+ * getLogs for one event at `address` (with `args`) from `from` to `to`, the chain's log range at a time. A later read
+ * from the same block asks only for what's past the last one's head, less the chain's reorg margin; a head below that (a
+ * chain started over) reads it all again.
  */
 async function scanLogs(
   client: PublicClient,
@@ -339,13 +341,14 @@ async function scanLogs(
   const key = [q.address, q.event.name, ...Object.entries(q.args ?? {}).flat()].join(":").toLowerCase();
   const prior = scans.get(key);
   const kept = prior && prior.from === from && prior.done <= to ? prior : undefined;
+  const { logRange, logReorgMargin } = chainProfile(client.chain?.id);
   const fresh: Promise<RawLog[]>[] = [];
-  for (let start = kept ? kept.done + 1n : from; start <= to; start += LOG_RANGE) {
-    const end = start + LOG_RANGE - 1n;
+  for (let start = kept ? kept.done + 1n : from; start <= to; start += logRange) {
+    const end = start + logRange - 1n;
     fresh.push(client.getLogs({ ...q, fromBlock: start, toBlock: end < to ? end : to } as never) as unknown as Promise<RawLog[]>);
   }
   const logs = [...(kept?.logs ?? []), ...(await Promise.all(fresh)).flat()];
-  const done = to - LOG_REORG_MARGIN;
+  const done = to - logReorgMargin;
   if (done >= from && (!kept || done > kept.done)) scans.set(key, { from, done, logs: logs.filter((l) => l.blockNumber <= done) });
   return logs;
 }

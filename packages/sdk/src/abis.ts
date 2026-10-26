@@ -100,6 +100,12 @@ export const tokenAbi = parseAbi([
 ]);
 
 /** Chainlink AggregatorV3 (real feeds on mainnet, SkateMockFeed on testnet). */
+/** SkateFaucet: mints a fixed amount of each token it lists (the Base mirror's B20 stocks, which have no faucet()). */
+export const skateFaucetAbi = parseAbi([
+  "function faucet(address token)",
+  "function amountOf(address token) view returns (uint256)",
+]);
+
 export const feedAbi = parseAbi([
   "function decimals() view returns (uint8)",
   "function description() view returns (string)",

@@ -10,13 +10,15 @@ import {
   tokenAbi,
   type AccountVersion,
 } from "./abis";
+import { chainProfile } from "./chains";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { accrue, rateToApy, supplyApy, toAssetsUp, utilization, type MarketState } from "./math";
 import { oraclePriceToUsd } from "./position";
 import { priceDeviationBps, readPoolSqrtPrice, sqrtPriceToOraclePrice } from "./swap";
 
 /**
- * A collateral price older than this looks "frozen": tokenized stocks outside US market hours, or a lagging feed. Only
+ * A collateral price older than this looks "frozen" on Robinhood Chain (other chains: chainProfile's feedStaleAfterS):
+ * tokenized stocks outside US market hours, or a lagging feed. Only
  * a hint for the app's notices: whether a position may grow is the account factory's on-chain price guard
  * (`openCheck`), which allows each feed its own heartbeat (a day, or 100 hours for a stock over a long weekend).
  */
@@ -255,7 +257,7 @@ export async function readMarketSnapshot(
     oraclePrice,
     priceUsd: oraclePriceToUsd(market, oraclePrice),
     priceUpdatedAt: Number(priceUpdatedAt),
-    priceStale: Number(block.timestamp - priceUpdatedAt) > FEED_STALE_AFTER_S,
+    priceStale: Number(block.timestamp - priceUpdatedAt) > chainProfile(client.chain?.id).feedStaleAfterS,
     openCheck,
     guard,
     swapFeeBps,
