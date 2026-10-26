@@ -2,7 +2,7 @@
 
 Researched and built 2026-10-26. Base mainnet has Morpho markets that lend USDC against Coinbase's tokenized stocks and Centrifuge's tokenized S&P 500 fund. skate9 copies them onto Base Sepolia, so the app behaves on testnet as it would on mainnet: the same tokens, prices, LLTVs, supply, borrowing and rates, kept in step every minute.
 
-Code: `contracts/script/BaseMirror.sol` (the deploy), `contracts/src/mocks/SkateMirrorIrm.sol` and `SkateFaucet.sol`, `apps/worker/src/mirror` (the keeper), and in the app the network picker (`NetworkSwitch.tsx`) with the "base" view.
+Code: `contracts/script/BaseMirror.sol` (the deploy), `contracts/src/mocks/SkateMirrorIrm.sol`, `SkateMirrorRouter.sol` and `SkateFaucet.sol`, `apps/worker/src/mirror` (the keeper), and in the app the network picker (`NetworkSwitch.tsx`) with the "base" view.
 
 ## What's on mainnet
 
@@ -37,21 +37,20 @@ The markets the mirror copies: on each asset, Base mainnet's largest Morpho mark
 | Supply | The market's USDC | The keeper's own supply, following mainnet up and down |
 | Borrowing | Mainnet's borrowers | The keeper's own borrow, equal to mainnet's. Testers borrow on top, out of what mainnet has free |
 | Borrow rate | AdaptiveCurveIrm | `SkateMirrorIrm`, a rate the keeper copies from mainnet every minute |
-| Swaps | Aggregators over Aerodrome, Uniswap and market makers | Uniswap v4 full-range pools on the official PoolManager, held at the oracle by `SkateMarketMaker`. Fee and depth are fitted so a $10k and a $100k trade cost what mainnet's aggregators charged on 2026-10-26 |
-| skate9 | Not deployed | Account factory v9, gentle-trim contracts, the 10 bps fee |
+| Swaps | Aggregators over Aerodrome, Uniswap and market makers | `SkateMirrorRouter`, an aggregator stand-in: the account approves exactly what it sells, as it would KyberSwap's router. It fills at mainnet's aggregator prices, which the keeper copies every few minutes: the mid (mainnet's market price, which keeps moving while the feeds are frozen), and each side's spread and cost per dollar, fitted to KyberSwap's quotes at $10k and $100k |
+| Pools | Uniswap and Aerodrome pools | Uniswap v4 full-range pools on the official PoolManager, held at the oracle by `SkateMarketMaker`, for the account factory's pool check. Trades don't go through them |
+| skate9 | Not deployed | Account factory v9, gentle-trim contracts, the 10 bps fee, chunk fills, trims and Telegram alerts |
 
 Notes:
 - **The mirror runs its own Morpho.** Morpho is open to any market, but only its owner can enable an IRM. AdaptiveCurveIrm can't be told a rate, and a new market's rate at target starts far from an old one's. So matching mainnet's supply and its rate at once needs `SkateMirrorIrm`, which needs a Morpho the deployer owns. It is the same audited code, at a different address from mainnet's.
 - **Rate changes.** Each one accrues interest at the old rate first. A rate is capped at 800% a year, the most AdaptiveCurveIrm can charge.
-- **The router.** The SDK encodes UniversalRouter 2.1.1's v4 calls (per-hop price floors). The mirror deploys that build from source on top of Base Sepolia's official PoolManager.
+- **UniversalRouter.** The SDK encodes UniversalRouter 2.1.1's v4 calls (per-hop price floors). The mirror deploys that build from source on top of Base Sepolia's official PoolManager. It stays allowlisted, but trades go to the mirror router.
+- **The mirror router's limits.** A quote older than an hour is refused, so trading stops if the keeper does. A trade that would lose over 50% to spread and size is refused rather than filled (mainnet's aggregators would fill an AAPLc buy of $500k at about a 64% loss).
 
 ## What it doesn't copy
 
-- **Aggregator routing.** Testnet has one pool per market.
-- **Weekend DEX prices.** Mainnet's pools trade over the weekend while the feeds are frozen. Testnet's pools sit at the frozen oracle.
+- **Real routes.** The mirror router fills at mainnet's prices but holds no liquidity: it mints what it pays out. Mainnet's depth can change between the keeper's copies (every four minutes).
 - **B20 pauses.** The account factory's issuer-pause probe (`oraclePaused()`) is Robinhood's. B20 tokens pause transfers instead, which fails a trade outright.
-- **Some keeper jobs.** Chunk fills, trims and Telegram alerts run on Robinhood Chain testnet only. The app doesn't offer chunks on Base Sepolia, and Morpho's own liquidations still work there.
-- **Funding comparisons for SPCXc and MSFTc.** The perp venues the worker reads don't list them.
 
 ## Deploy
 
@@ -70,6 +69,8 @@ B20_POLICY_ID=<id> KEEPER=0xed2F6344889DcFeCd9E56cA536035C300c8F00eb forge scrip
   --account skate-deployer --sender <deployer>
 pnpm --filter @skate/sdk sync-deployments
 ```
+
+A deployment made before the mirror router existed gets it with `script/AddMirrorRouter.s.sol` (the same flags), which records it in the deployment file.
 
 - **Base precompiles.** `--network base --hardfork base:beryl` gives Foundry Base's precompiles (the B20 factory and the policy registry). Without them the simulation fails.
 - **The prompt.** `--non-interactive` skips Foundry's question about calls to the B20 factory, which has no code.
@@ -96,17 +97,20 @@ Two anvil quirks need working around before the keeper or a wallet sends there:
 3. **Multipliers.** Copies each B20 multiplier that changed.
 4. **Pools.** Aligns them to the oracle.
 5. **Positions.** Moves the keeper's supply to mainnet's supply (less anyone else's) and its borrow to mainnet's borrow. It mints USDC and collateral as it needs them, and keeps its LTV under half the way to liquidation. Gaps under 10 USDC or 0.5% are left alone.
+6. **Router quotes** (`quotes.ts`), once they're four minutes old. For each market, KyberSwap's quotes on Base mainnet for a $10k and a $100k buy and sale. The fit is one `setQuotes`. A market with no route, or a mid over 25% from the oracle, keeps its old quote.
+7. **Trims, then chunk fills**, as on Robinhood Chain testnet, from the same key. Their KV keys carry an `84532:` prefix, and the keeper mints USDC for trims when it's short. Telegram alerts read both chains from the Robinhood chain's run.
 
-`/v1/keeper/status` reports its last run as `mirror`.
+`/v1/keeper/status` reports the mirror's last run as `mirror`, and Base's trims and sequencer under `chains["84532"]`.
 
 **If `KEEPER_PK` leaks**, on Base Sepolia the holder can:
 - set any mirror price;
 - set any rate up to 800% a year;
+- set any mirror router quote, within its 10% spread cap;
 - mint mock USDC, deSPXA and the B20 stocks.
 
 Stop it with the deployer:
 - `setUpdater(keeper, false)` on each feed;
-- `setSetter(keeper, false)` on the IRM;
+- `setSetter(keeper, false)` on the IRM and on the mirror router;
 - `setMinter(keeper, false)` on the mocks;
 - `revokeRole` of `MINT_ROLE` and `OPERATOR_ROLE` on each B20 token.
 
@@ -120,6 +124,7 @@ Stop it with the deployer:
 
 ```bash
 cd contracts && BASE_SEPOLIA_RPC_URL=https://sepolia.base.org forge test --network base --hardfork base:beryl --match-contract SkateBaseMirrorFork
-pnpm --filter @skate/worker test        # test/mirror-decide.test.ts
+forge test --match-contract SkateMirrorRouterTest
+pnpm --filter @skate/worker test        # test/mirror-decide.test.ts, test/mirror-quotes.test.ts
 cd apps/web && node e2e/base.mjs --base http://localhost:5173 [--rpc <a fork>]   # faucet, picker, trade, open, Portfolio
 ```
