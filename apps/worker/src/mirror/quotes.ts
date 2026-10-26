@@ -16,9 +16,9 @@ import type { MirrorAction } from '../types';
 export const BASE_USDC: Address = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 const VELORA = 'https://api.paraswap.io/prices';
 const WAD = 10n ** 18n;
-/** The two trade sizes the fit is taken at, in whole dollars. */
+/** The trade sizes the fit is taken at, in whole dollars: the small one, then the larger ones tried in turn. */
 export const SMALL_USD = 10_000n;
-export const LARGE_USD = 100_000n;
+export const LARGE_USD = [100_000n, 30_000n] as const;
 /**
  * Each market's quote is copied once it's this old, one market a run (four Velora calls, a second apart): within
  * Velora's public limits (1 a second, 5,000 a day) and well inside the router's hour.
@@ -31,14 +31,17 @@ const MAX_MID_GAP_BPS = 2_500n;
 const MAX_SPREAD = WAD / 10n;
 const RECEIPT_TIMEOUT_MS = 20_000;
 
-/** One market's mainnet fills: what a buy of `small`/`large` dollars returns, and a sale of that many dollars' worth. */
+/**
+ * One market's mainnet fills: what a small and a larger buy return, and a sale of each size's worth. A larger fill is null
+ * where mainnet had no route that big (AAPLc's buy side is thin past $30k).
+ */
 export interface Fills {
   /** Loan-token units in, collateral units out. */
   buySmall: { in: bigint; out: bigint };
-  buyLarge: { in: bigint; out: bigint };
+  buyLarge: { in: bigint; out: bigint } | null;
   /** Collateral units in, loan-token units out. */
   sellSmall: { in: bigint; out: bigint };
-  sellLarge: { in: bigint; out: bigint };
+  sellLarge: { in: bigint; out: bigint } | null;
 }
 
 /** SkateMirrorRouter.Quote, without updatedAt. */
@@ -60,13 +63,16 @@ const sqrt = (n: bigint): bigint => {
 };
 
 /**
- * The router quote that reproduces mainnet's four fills: the mid is the geometric mean of the small buy's and the small
+ * The router quote that reproduces mainnet's fills: the mid is the geometric mean of the small buy's and the small
  * sale's prices (loan units per collateral unit, scaled 1e36), each side's cost is its shortfall against the mid, and
  * the two sizes fix that side's spread at zero size and its slope per whole loan token (`loanUnit` units). A cost that
- * falls with size fits as a flat spread. Null when a fill is empty.
+ * falls with size fits as a flat spread. A side with no larger fill keeps `fallback`'s slope (the quote in force) and
+ * takes its spread from the small fill. Null when a fill is empty.
  */
-export function fitQuote(f: Fills, loanUnit: bigint): RouterQuote | null {
-  if ([f.buySmall, f.buyLarge, f.sellSmall, f.sellLarge].some((x) => x.in <= 0n || x.out <= 0n)) return null;
+export function fitQuote(f: Fills, loanUnit: bigint, fallback?: Pick<RouterQuote, 'buySlope' | 'sellSlope'>): RouterQuote | null {
+  const fills = [f.buySmall, f.buyLarge, f.sellSmall, f.sellLarge].filter((x): x is { in: bigint; out: bigint } => x !== null);
+  if (fills.some((x) => x.in <= 0n || x.out <= 0n)) return null;
+  if ((!f.buyLarge || !f.sellLarge) && !fallback) return null;
   const buyPrice = (x: { in: bigint; out: bigint }) => (x.in * ORACLE_PRICE_SCALE) / x.out;
   const sellPrice = (x: { in: bigint; out: bigint }) => (x.out * ORACLE_PRICE_SCALE) / x.in;
   const mid = sqrt(buyPrice(f.buySmall) * sellPrice(f.sellSmall));
@@ -80,8 +86,8 @@ export function fitQuote(f: Fills, loanUnit: bigint): RouterQuote | null {
     const p = sellPrice(x);
     return p < mid ? ((mid - p) * WAD) / mid : 0n;
   };
-  const side = (small: bigint, large: bigint, smallUsd: bigint, largeUsd: bigint) => {
-    const slope = large > small ? (large - small) / (largeUsd - smallUsd) : 0n;
+  const side = (small: bigint, large: bigint | null, smallUsd: bigint, largeUsd: bigint, kept: bigint) => {
+    const slope = large === null ? kept : large > small ? (large - small) / (largeUsd - smallUsd) : 0n;
     const fromSlope = slope * smallUsd;
     const spread = small > fromSlope ? small - fromSlope : 0n;
     return { spread: spread > MAX_SPREAD ? MAX_SPREAD : spread, slope };
@@ -89,9 +95,10 @@ export function fitQuote(f: Fills, loanUnit: bigint): RouterQuote | null {
   // Each side's sizes in whole loan tokens: what the buys put in, what the sales are worth at the mid.
   const usd = (loan: bigint) => loan / loanUnit;
   const sellUsd = (x: { in: bigint }) => usd((x.in * mid) / ORACLE_PRICE_SCALE);
-  const buy = side(buyCost(f.buySmall), buyCost(f.buyLarge), usd(f.buySmall.in), usd(f.buyLarge.in));
-  const sell = side(sellCost(f.sellSmall), sellCost(f.sellLarge), sellUsd(f.sellSmall), sellUsd(f.sellLarge));
-  if (usd(f.buyLarge.in) <= usd(f.buySmall.in) || sellUsd(f.sellLarge) <= sellUsd(f.sellSmall)) return null;
+  if (f.buyLarge && usd(f.buyLarge.in) <= usd(f.buySmall.in)) return null;
+  if (f.sellLarge && sellUsd(f.sellLarge) <= sellUsd(f.sellSmall)) return null;
+  const buy = side(buyCost(f.buySmall), f.buyLarge && buyCost(f.buyLarge), usd(f.buySmall.in), f.buyLarge ? usd(f.buyLarge.in) : 0n, fallback?.buySlope ?? 0n);
+  const sell = side(sellCost(f.sellSmall), f.sellLarge && sellCost(f.sellLarge), sellUsd(f.sellSmall), f.sellLarge ? sellUsd(f.sellLarge) : 0n, fallback?.sellSlope ?? 0n);
   return { mid, buySpread: buy.spread, sellSpread: sell.spread, buySlope: buy.slope, sellSlope: sell.slope };
 }
 
@@ -125,26 +132,33 @@ export async function veloraOut(
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** One market's four mainnet fills, sized at the testnet oracle price, a call at a time; null if any has no route. */
+/**
+ * One market's mainnet fills, sized at the testnet oracle price, a call at a time: a small buy and sale (null without a
+ * route) and, for each side, the largest of LARGE_USD mainnet can fill (null when none can).
+ */
 async function marketFills(m: SkateMarket, oraclePrice: bigint, fetchFn: typeof fetch): Promise<Fills | null> {
   const unit = 10n ** BigInt(m.loan.decimals);
   const token = m.mirror!.token;
   const c = m.collateral.decimals;
   const l = m.loan.decimals;
-  const legs: [Address, Address, bigint, number, number][] = [
-    [BASE_USDC, token, SMALL_USD * unit, l, c],
-    [BASE_USDC, token, LARGE_USD * unit, l, c],
-    [token, BASE_USDC, (SMALL_USD * unit * ORACLE_PRICE_SCALE) / oraclePrice, c, l],
-    [token, BASE_USDC, (LARGE_USD * unit * ORACLE_PRICE_SCALE) / oraclePrice, c, l],
-  ];
-  const fills: { in: bigint; out: bigint }[] = [];
-  for (const [i, [tokenIn, tokenOut, amountIn, di, dout]] of legs.entries()) {
-    if (i > 0) await pause(CALL_GAP_MS);
-    const out = await veloraOut(tokenIn, tokenOut, amountIn, di, dout, fetchFn);
-    if (out === null) return null;
-    fills.push({ in: amountIn, out });
-  }
-  return { buySmall: fills[0]!, buyLarge: fills[1]!, sellSmall: fills[2]!, sellLarge: fills[3]! };
+  let calls = 0;
+  const fill = async (buying: boolean, dollars: bigint) => {
+    if (calls++ > 0) await pause(CALL_GAP_MS);
+    const amountIn = buying ? dollars * unit : (dollars * unit * ORACLE_PRICE_SCALE) / oraclePrice;
+    const out = await (buying ? veloraOut(BASE_USDC, token, amountIn, l, c, fetchFn) : veloraOut(token, BASE_USDC, amountIn, c, l, fetchFn));
+    return out === null ? null : { in: amountIn, out };
+  };
+  const larger = async (buying: boolean) => {
+    for (const dollars of LARGE_USD) {
+      const f = await fill(buying, dollars);
+      if (f) return f;
+    }
+    return null;
+  };
+  const buySmall = await fill(true, SMALL_USD);
+  const sellSmall = buySmall && (await fill(false, SMALL_USD));
+  if (!buySmall || !sellSmall) return null;
+  return { buySmall, buyLarge: await larger(true), sellSmall, sellLarge: await larger(false) };
 }
 
 /**
@@ -166,9 +180,10 @@ export async function runMirrorQuotes(
     client.getBlock(),
     Promise.all(ms.map((m) => client.readContract({ address: router, abi: mirrorRouterAbi, functionName: 'quoteOf', args: [m.collateral.address] }))),
   ]);
-  let k = 0;
-  for (let i = 1; i < ms.length; i++) if (current[i]!.updatedAt < current[k]!.updatedAt) k = i;
-  if (block.timestamp - BigInt(current[k]!.updatedAt) < QUOTE_EVERY_S) return [];
+  // The due markets take turns, a minute each: one mainnet can't quote doesn't hold up the rest.
+  const due = ms.map((_, i) => i).filter((i) => block.timestamp - BigInt(current[i]!.updatedAt) >= QUOTE_EVERY_S);
+  if (!due.length) return [];
+  const k = due[Math.floor(Date.now() / 60_000) % due.length]!;
   const m = ms[k]!;
 
   const actions: MirrorAction[] = [];
@@ -179,7 +194,7 @@ export async function runMirrorQuotes(
   try {
     const price = await client.readContract({ address: m.params.oracle, abi: oracleAbi, functionName: 'price' });
     const fills = await marketFills(m, price, opts.fetchFn ?? fetch);
-    const q = fills && fitQuote(fills, 10n ** BigInt(m.loan.decimals));
+    const q = fills && fitQuote(fills, 10n ** BigInt(m.loan.decimals), current[k]);
     if (!q) {
       actions.push({ market: m.symbol, action: 'quote', error: 'no mainnet route' });
       return done();

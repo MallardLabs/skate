@@ -38,13 +38,23 @@ describe('fitQuote', () => {
   it('fits a cost that falls with size as a flat spread', () => {
     const f = fillsFor({ ...truth, buySlope: 0n, sellSlope: 0n });
     // Make the large buy cheaper than the small one.
-    f.buyLarge = { in: f.buyLarge.in, out: (f.buyLarge.out * 1_001n) / 1_000n };
+    f.buyLarge = { in: f.buyLarge!.in, out: (f.buyLarge!.out * 1_001n) / 1_000n };
     expect(fitQuote(f, USDC)!.buySlope).toBe(0n);
+  });
+
+  it("keeps the slope in force for a side mainnet can't fill big", () => {
+    const f = fillsFor(truth);
+    f.buyLarge = null;
+    const q = fitQuote(f, USDC, { buySlope: 7n * 10n ** 10n, sellSlope: 0n })!;
+    expect(q.buySlope).toBe(7n * 10n ** 10n);
+    expect(q.sellSlope > 0n).toBe(true);
+    // Without a slope to keep, a side with no larger fill can't be fitted.
+    expect(fitQuote(f, USDC)).toBeNull();
   });
 
   it('refuses an empty fill', () => {
     const f = fillsFor(truth);
-    f.sellLarge = { in: f.sellLarge.in, out: 0n };
+    f.sellLarge = { in: f.sellLarge!.in, out: 0n };
     expect(fitQuote(f, USDC)).toBeNull();
   });
 });
