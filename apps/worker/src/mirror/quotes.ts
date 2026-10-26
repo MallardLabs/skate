@@ -162,8 +162,9 @@ async function marketFills(m: SkateMarket, oraclePrice: bigint, fetchFn: typeof 
 }
 
 /**
- * Copy mainnet's aggregator prices onto the mirror router for the market whose quote is oldest, once it's QUOTE_EVERY_S
- * old. A market with no route, or a mid far from the oracle, keeps its old quote (the router refuses it after an hour).
+ * Copy mainnet's aggregator prices onto the mirror router for one market a run, once its quote is QUOTE_EVERY_S old. A
+ * market mainnet can't quote (no route, or a mid far from the oracle) gets the oracle price with the spreads it had, so
+ * it stays tradable instead of going stale.
  */
 export async function runMirrorQuotes(
   env: Env,
@@ -188,21 +189,21 @@ export async function runMirrorQuotes(
 
   const actions: MirrorAction[] = [];
   const done = () => {
-    console.log(`[quotes ${d.chainId}] ${actions.map((a) => `${a.market} ${a.action}${a.error ? ` FAILED (${a.error})` : ''}`).join(' | ')}`);
+    console.log(`[quotes ${d.chainId}] ${actions.map((a) => `${a.market} ${a.action}${a.detail ? ` (${a.detail})` : ''}${a.error ? ` FAILED (${a.error})` : ''}`).join(' | ')}`);
     return actions;
   };
   try {
     const price = await client.readContract({ address: m.params.oracle, abi: oracleAbi, functionName: 'price' });
     const fills = await marketFills(m, price, opts.fetchFn ?? fetch);
-    const q = fills && fitQuote(fills, 10n ** BigInt(m.loan.decimals), current[k]);
-    if (!q) {
-      actions.push({ market: m.symbol, action: 'quote', error: 'no mainnet route' });
-      return done();
-    }
-    const gap = q.mid > price ? q.mid - price : price - q.mid;
-    if (gap * 10_000n > price * MAX_MID_GAP_BPS) {
-      actions.push({ market: m.symbol, action: 'quote', error: 'mainnet mid over 25% from the oracle' });
-      return done();
+    let q = fills && fitQuote(fills, 10n ** BigInt(m.loan.decimals), current[k]);
+    const gap = q ? (q.mid > price ? q.mid - price : price - q.mid) : 0n;
+    let note: string | undefined;
+    if (!q || gap * 10_000n > price * MAX_MID_GAP_BPS) {
+      // No usable mainnet quote (no route, or a mid far from the oracle): the market stays tradable at the oracle price
+      // with the spreads and slopes it had, rather than going stale.
+      note = q ? 'mainnet mid over 25% from the oracle: oracle price' : 'no mainnet route: oracle price';
+      const c = current[k]!;
+      q = { mid: price, buySpread: c.buySpread, sellSpread: c.sellSpread, buySlope: c.buySlope, sellSlope: c.sellSlope };
     }
     if (Date.now() > (opts.deadline ?? Infinity)) {
       actions.push({ market: m.symbol, action: 'quote', error: 'out of time' });
@@ -211,7 +212,11 @@ export async function runMirrorQuotes(
     const data = encodeFunctionData({ abi: mirrorRouterAbi, functionName: 'setQuotes', args: [[m.collateral.address], [{ ...q, updatedAt: 0 }]] });
     const hash = await send(router, data, 'quotes');
     const r = await client.waitForTransactionReceipt({ hash, timeout: receiptWait(RECEIPT_TIMEOUT_MS, opts.deadline) });
-    actions.push(r.status === 'success' ? { market: m.symbol, action: 'quote', txHash: hash } : { market: m.symbol, action: 'quote', error: `tx ${hash} reverted` });
+    actions.push(
+      r.status === 'success'
+        ? { market: m.symbol, action: 'quote', txHash: hash, ...(note && { detail: note }) }
+        : { market: m.symbol, action: 'quote', error: `tx ${hash} reverted` },
+    );
   } catch (err) {
     actions.push({ market: m.symbol, action: 'quote', error: shortError(err) });
   }
