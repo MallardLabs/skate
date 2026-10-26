@@ -5,6 +5,7 @@ import { getFunding } from './funding';
 import { CORS_HEADERS, json } from './http';
 import { runChain } from './keeper/schedule';
 import { keeperStatus } from './keeper/status';
+import { runMirrorChain } from './mirror/run';
 import { getMarketRates } from './markets';
 import { getYields } from './yields';
 
@@ -51,7 +52,9 @@ export default {
   },
 
   async scheduled(controller, env, ctx): Promise<void> {
-    // One chain a minute (keeper/schedule.ts); the alerts are its last step every few minutes.
+    // One chain a minute (keeper/schedule.ts); the alerts are its last step every few minutes. The Base mirror keeper
+    // signs on another chain (its own nonces), so it runs beside it under a lease of its own.
     ctx.waitUntil(runChain(env, controller.scheduledTime));
+    ctx.waitUntil(runMirrorChain(env));
   },
 } satisfies ExportedHandler<Env>;

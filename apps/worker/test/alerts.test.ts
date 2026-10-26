@@ -24,6 +24,7 @@ import { handleUpdate, verifyWebhookSecret, type UpdateDeps } from '../src/alert
 import type { Env } from '../src/env';
 import worker from '../src/index';
 import { asKv, fakeKv, type FakeKv } from './fake-kv';
+import { mirrorDeployments } from '../src/mirror/run';
 
 const ADDRESS = '0x48b8dEC6329b6514a56BF98aC2188602D4709cF7';
 const T0 = 1_791_780_000_000;
@@ -360,15 +361,24 @@ describe('scheduled', () => {
     return lines;
   };
 
+  // The Base mirror keeper runs beside the keeper chain, on its own lease (src/mirror): set its lines apart.
+  const chainOnly = (lines: string[]) => lines.filter((l) => !l.startsWith('[mirror]'));
+
   it('ends the minute cron with the alerts on every fifth minute', async () => {
     // T0 is :40.
-    const lines = await run(T0);
+    const lines = chainOnly(await run(T0));
     expect(lines).toEqual([expect.stringContaining('[keeper]'), expect.stringContaining('[rates]'), expect.stringContaining('[alerts]')]);
     expect(lines[2]).toContain('skipped (alerts not configured)');
   });
 
   it('runs no alerts on the other minutes', async () => {
-    expect(await run(T0 + 60_000)).toEqual([expect.stringContaining('[keeper]'), expect.stringContaining('[rates]')]);
+    expect(chainOnly(await run(T0 + 60_000))).toEqual([expect.stringContaining('[keeper]'), expect.stringContaining('[rates]')]);
+  });
+
+  it('runs the mirror keeper beside the chain when a mirror deployment exists', async () => {
+    const mirrors = (await run(T0 + 60_000)).filter((l) => l.startsWith('[mirror]'));
+    expect(mirrors).toHaveLength(mirrorDeployments().length);
+    for (const l of mirrors) expect(l).toContain('KEEPER_PK not set');
   });
 
   it('has one cron trigger, every minute, so the alerts never run beside the keeper', () => {

@@ -31,17 +31,18 @@ export interface Lease {
 }
 
 /**
- * The run lease, or null when another run holds it. KV is eventually consistent across locations, so this is best
- * effort: it reads the lease back after writing it, and gives up when another run's write won.
+ * The run lease (`key`: the keeper chain's, or another chain of runs' own), or null when another run holds it. KV is
+ * eventually consistent across locations, so this is best effort: it reads the lease back after writing it, and gives
+ * up when another run's write won.
  */
-export async function takeLease(store: KeeperStore, id: string, nowMs = Date.now()): Promise<Lease | null> {
-  const held = await store.get<{ id: string; until: number }>(LEASE_KEY);
+export async function takeLease(store: KeeperStore, id: string, nowMs = Date.now(), key = LEASE_KEY): Promise<Lease | null> {
+  const held = await store.get<{ id: string; until: number }>(key);
   if (held && held.id !== id && held.until > nowMs) return null;
-  await store.put(LEASE_KEY, { id, until: nowMs + LEASE_TTL_S * 1000 }, LEASE_TTL_S);
-  if ((await store.get<{ id: string }>(LEASE_KEY))?.id !== id) return null;
+  await store.put(key, { id, until: nowMs + LEASE_TTL_S * 1000 }, LEASE_TTL_S);
+  if ((await store.get<{ id: string }>(key))?.id !== id) return null;
   return {
     release: async () => {
-      if ((await store.get<{ id: string }>(LEASE_KEY))?.id === id) await store.delete(LEASE_KEY);
+      if ((await store.get<{ id: string }>(key))?.id === id) await store.delete(key);
     },
   };
 }

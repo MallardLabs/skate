@@ -14,6 +14,7 @@ import { feedMarketOpen, STALE_AFTER_S } from './config';
 import { isStale } from './decide';
 import { rateStatus } from '../rates/status';
 import { getLastRun } from './run';
+import { getLastMirrorRun } from '../mirror/run';
 
 /** Short cache: both RPCs are public and rate-limited. A failed read is remembered as long. */
 const STATUS_TTL_S = 15;
@@ -22,15 +23,16 @@ const STATUS_STALE_S = 60;
 
 export async function keeperStatus(env: Env, ctx?: WaitUntil): Promise<KeeperStatusResponse> {
   const store = keeperStore(env);
-  const [feeds, lastRun, rates, trims, sequencer, session] = await Promise.all([
+  const [feeds, lastRun, rates, trims, sequencer, session, mirror] = await Promise.all([
     cached('keeper:status:v1', STATUS_TTL_S, () => readStatus(env), { ctx, failSeconds: STATUS_TTL_S, staleSeconds: STATUS_STALE_S }),
     getLastRun(),
     rateStatus(env, ctx),
     store.get<TrimsRunSummary>(SUMMARY_KEY).catch(() => null),
     store.get<SequencerState>(SEQUENCER_KEY).catch(() => null),
     sessionStatus(env, ctx),
+    getLastMirrorRun().catch(() => null),
   ]);
-  return { updatedAt: Date.now(), lastRun, feeds, rates, trims, sequencer: sequencerStatus(sequencer ?? {}), session };
+  return { updatedAt: Date.now(), lastRun, feeds, rates, trims, sequencer: sequencerStatus(sequencer ?? {}), session, mirror };
 }
 
 /** The chunk keeper's gate as it stands now, from what it last recorded. */

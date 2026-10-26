@@ -10,6 +10,12 @@ export interface Env {
    * the first entry of TESTNET_RPC_URL, Robinhood's own; never a third-party fallback.
    */
   KEEPER_RPC_URL?: string;
+  /**
+   * The Base mirror keeper (src/mirror): Base mainnet RPCs it reads the markets it copies from, and Base Sepolia RPCs
+   * it signs on (the first entry only). Comma-separated lists; unset = public defaults.
+   */
+  BASE_RPC_URL?: string;
+  BASE_SEPOLIA_RPC_URL?: string;
   /** Testnet SkateMockFeed addresses; empty/unset = skip that feed. */
   FEED_NVDA?: string;
   FEED_MSTR?: string;

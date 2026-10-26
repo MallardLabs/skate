@@ -168,6 +168,26 @@ export interface KeeperStatusResponse {
   sequencer?: SequencerStatus;
   /** The current factory's exchange-hours session (v9); null on a factory without one. */
   session?: SessionStatus | null;
+  /** The Base mirror keeper's last run (src/mirror); null before the first one. */
+  mirror?: MirrorRunSummary | null;
+}
+
+/** One thing the Base mirror keeper did (or failed to) on a market: a feed, a rate, a supply, a borrow… */
+export interface MirrorAction {
+  market: string;
+  action: string;
+  txHash?: `0x${string}`;
+  detail?: string;
+  error?: string;
+}
+
+/** The Base mirror keeper's run (src/mirror/run.ts). */
+export interface MirrorRunSummary {
+  startedAt: number;
+  durationMs: number;
+  chainId: number | null;
+  actions: MirrorAction[];
+  error?: string;
 }
 
 /**

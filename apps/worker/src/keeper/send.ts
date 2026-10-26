@@ -20,6 +20,14 @@ export const GAS_CAPS = {
   repay: 500_000n,
   redeem: 400_000n,
   vsr: 150_000n,
+  // The Base mirror keeper (src/mirror): token mints, Morpho supply, withdraw and collateral, the mirror IRM's batched
+  // setRates (an accrual per market) and a B20 multiplier.
+  mint: 200_000n,
+  supply: 400_000n,
+  withdraw: 400_000n,
+  collateral: 400_000n,
+  rate: 1_500_000n,
+  multiplier: 200_000n,
 } as const;
 
 export type SendKind = keyof typeof GAS_CAPS;
