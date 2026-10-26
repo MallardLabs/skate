@@ -4,7 +4,7 @@
  */
 import { decodeFunctionData, getAddress, maxUint256, type Hex, type PublicClient } from "viem";
 import { describe, expect, it } from "vitest";
-import { accountAbi, vaultAbi, vaultRouterAbi } from "../src/abis";
+import { accountAbiV8, vaultAbi, vaultRouterAbi } from "../src/abis";
 import { accountOpenTx, accountReduceTx, marketLeg, routeTolerance, vaultLeg, type AccountHolder } from "../src/account";
 import { planChunks } from "../src/chunks";
 import { poolKeyFor, type SkateDeployment, type SkateMarket } from "../src/deployments";
@@ -12,7 +12,16 @@ import { toAssetsUp } from "../src/math";
 import { planClose, planIncrease } from "../src/plan";
 import { usdToOraclePrice } from "../src/position";
 import type { MarketSnapshot, UserPosition } from "../src/reads";
-import { assertSkatePool, isVaultPool, marketQuoter, VaultLiquidityError, vaultQuoter, type Quoter } from "../src/swap";
+import {
+  assertSkatePool,
+  isVaultPool,
+  marketQuoter,
+  readVaultSaleCapacity,
+  VAULT_SALE_HEADROOM_BPS,
+  VaultLiquidityError,
+  vaultQuoter,
+  type Quoter,
+} from "../src/swap";
 
 const USDG = getAddress("0x5000000000000000000000000000000000000005");
 const SPUSDG = getAddress("0x0648D9f42D8DCA4EB3B1f9404Dda30B3Cd0Dfd71");
@@ -52,8 +61,9 @@ const deployment: SkateDeployment = {
   uniswap: { poolManager: ZERO, v4Quoter: ZERO, universalRouter: UNIVERSAL_ROUTER },
   marketMaker: null,
   usdg: USDG,
-  accounts: { factory: ZERO, implementation: ZERO },
+  accounts: { factory: ZERO, implementation: ZERO, version: 8 },
   previousAccounts: null,
+  olderAccounts: [],
   vaultRouter: VAULT_ROUTER,
   markets: [spUSDG, nvda],
 };
@@ -154,7 +164,8 @@ describe("vault quotes", () => {
         calls.push({ address, functionName });
         const a = args[0];
         if (functionName === "balanceOf") return idle;
-        return functionName === "previewDeposit" ? (a * 10n ** 6n) / RATE : functionName === "convertToAssets" ? (a * RATE) / 10n ** 6n : a;
+        if (functionName === "previewDeposit" || functionName === "convertToShares") return (a * 10n ** 6n) / RATE;
+        return functionName === "convertToAssets" ? (a * RATE) / 10n ** 6n : a;
       },
     } as unknown as PublicClient;
     return { client, calls };
@@ -189,6 +200,31 @@ describe("vault quotes", () => {
     expect(await q.quoteIn(spUSDG.pool, SPUSDG, 1_000_000n)).toBe(1_000_000n);
   });
 
+  // Spark short of USDG: the most it can pay now is what the app can offer as a smaller reduce. maxRedeem is no use,
+  // since an account's shares sit in Morpho (maxRedeem(account) is 0).
+  it("sizes the largest sale the vault can pay from its idle USDG, less headroom", async () => {
+    const idle = 1_000_000_000n; // 1,000 USDG
+    const assets = idle - (idle * BigInt(VAULT_SALE_HEADROOM_BPS) + 9_999n) / 10_000n;
+    const shares = (assets * 10n ** 6n) / RATE;
+    const { client } = fakeClient(idle);
+    expect(await readVaultSaleCapacity(client, USDG, SPUSDG)).toEqual({ idle, assets, shares });
+    expect((shares * RATE) / 10n ** 6n).toBeLessThanOrEqual(idle);
+
+    const err = await vaultQuoter(client, USDG)
+      .quote(spUSDG.pool, SPUSDG, 8_000_000_000n)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(VaultLiquidityError);
+    expect((err as VaultLiquidityError).maxShares).toBe(shares);
+    expect((err as VaultLiquidityError).maxAssets).toBe(assets);
+    // The capacity itself quotes without an error.
+    expect(await vaultQuoter(client, USDG).quote(spUSDG.pool, SPUSDG, shares)).toBe((shares * RATE) / 10n ** 6n);
+  });
+
+  it("offers no sale when the vault holds nothing idle", async () => {
+    const { client } = fakeClient(0n);
+    expect(await readVaultSaleCapacity(client, USDG, SPUSDG)).toEqual({ idle: 0n, assets: 0n, shares: 0n });
+  });
+
   it("marketQuoter sends vault markets to the vault, pool markets to V4Quoter", async () => {
     const { client, calls } = fakeClient();
     const sims: string[] = [];
@@ -217,7 +253,7 @@ describe("planning a vault loop", () => {
     expect(plan.preview.swapCost).toBeLessThan(10n ** 6n);
 
     const tx = accountOpenTx({ deployment, market: spUSDG, account }, plan.args, plan.preview.maxLossBps);
-    const { args } = decodeFunctionData({ abi: accountAbi, data: tx.data });
+    const { args } = decodeFunctionData({ abi: accountAbiV8, data: tx.data });
     const p = args![0] as { swap: { target: string; prefund: boolean; data: Hex }; minCollateralOut: bigint };
     expect(p.swap.target).toBe(VAULT_ROUTER);
     expect(p.swap.prefund).toBe(true);
@@ -238,7 +274,7 @@ describe("planning a vault loop", () => {
     };
     const plan = await planClose({ snap, position, receive: "loan", quoter: vault, tradeFeeBps: 1 });
     const tx = accountReduceTx({ deployment, market: spUSDG, account }, plan.args, plan.preview.maxLossBps);
-    const { args } = decodeFunctionData({ abi: accountAbi, data: tx.data });
+    const { args } = decodeFunctionData({ abi: accountAbiV8, data: tx.data });
     const p = args![0] as { collateralToSell: bigint; minLoanOut: bigint; swap: { target: string; data: Hex } };
     expect(p.collateralToSell).toBe(maxUint256);
     expect(p.swap.target).toBe(VAULT_ROUTER);

@@ -64,8 +64,17 @@ describe("chainlinkOraclePrice", () => {
   });
 });
 
-/** A client whose getLogs serves AnswerUpdated logs from `logs`, recording each queried range. */
-function fakeClient(logs: Record<string, FeedUpdate[]>, archive: Record<string, bigint> = {}) {
+/** A Chainlink proxy's reads: its current aggregator and each phase's (index 0 is phase 1). */
+interface Proxy {
+  aggregator: Address;
+  phases: Address[];
+}
+
+/**
+ * A client whose getLogs serves AnswerUpdated logs from `logs`, recording each queried range. `proxies` are feeds shaped
+ * like Chainlink's proxy: they log nothing themselves and name their aggregators.
+ */
+function fakeClient(logs: Record<string, FeedUpdate[]>, archive: Record<string, bigint> = {}, proxies: Record<string, Proxy> = {}) {
   const queries: { feed: string; from: bigint; to: bigint }[] = [];
   const immutables: Record<string, Address | bigint> = {
     BASE_VAULT: ZERO,
@@ -77,14 +86,31 @@ function fakeClient(logs: Record<string, FeedUpdate[]>, archive: Record<string, 
     SCALE_FACTOR: nvda.scaleFactor,
   };
   const client = {
-    async getLogs({ address, fromBlock, toBlock }: { address: Address; fromBlock: bigint; toBlock: bigint }) {
+    async getLogs({ address, fromBlock, toBlock }: { address: Address | Address[]; fromBlock: bigint; toBlock: bigint }) {
       if (toBlock - fromBlock + 1n > LOG_RANGE) throw new Error("range too wide");
-      queries.push({ feed: address, from: fromBlock, to: toBlock });
-      return (logs[address] ?? [])
+      // As Robinhood Chain's public RPC: a list of addresses only over 100,000 blocks at most.
+      if (Array.isArray(address) && toBlock - fromBlock + 1n > 100_000n) throw new Error("send one value per position");
+      const addresses = Array.isArray(address) ? address : [address];
+      for (const feed of addresses) queries.push({ feed, from: fromBlock, to: toBlock });
+      return addresses
+        .flatMap((a) => logs[a] ?? [])
         .filter((u) => u.blockNumber >= fromBlock && u.blockNumber <= toBlock)
         .map((u) => ({ blockNumber: u.blockNumber, logIndex: u.logIndex, args: { current: u.answer } }));
     },
-    async readContract({ functionName, blockNumber }: { functionName: string; blockNumber?: bigint }) {
+    async readContract({
+      address,
+      functionName,
+      args,
+      blockNumber,
+    }: { address: Address; functionName: string; args?: readonly unknown[]; blockNumber?: bigint }) {
+      const proxy = proxies[address];
+      if (functionName === "aggregator" || functionName === "phaseId" || functionName === "phaseAggregators") {
+        // A plain feed (SkateMockFeed) has none of these.
+        if (!proxy) throw new Error("execution reverted");
+        if (functionName === "aggregator") return proxy.aggregator;
+        if (functionName === "phaseId") return proxy.phases.length;
+        return proxy.phases[Number(args![0]) - 1] ?? ZERO;
+      }
       if (functionName === "price") {
         const p = archive[String(blockNumber)];
         if (p === undefined) throw new Error("historical state is not available");
@@ -132,6 +158,24 @@ describe("readFeedAnswers", () => {
     const { client } = fakeClient({ [NVDA_FEED]: updates });
     const got = await readFeedAnswers(client, NVDA_FEED, [390_000n], 100_000n);
     expect(got.size).toBe(0);
+  });
+
+  // On mainnet a feed is a Chainlink proxy, which emits nothing: AnswerUpdated comes from the aggregator behind it,
+  // and from an earlier phase's aggregator before the proxy switched.
+  it("reads a Chainlink proxy's answers from its aggregators, every phase", async () => {
+    const AGG = "0x00000000000000000000000000000000000000dd" as Address;
+    const OLD_AGG = "0x00000000000000000000000000000000000000ee" as Address;
+    const { client, queries } = fakeClient(
+      { [OLD_AGG]: updates.slice(0, 40), [AGG]: updates.slice(40) },
+      {},
+      { [NVDA_FEED]: { aggregator: AGG, phases: [ZERO, OLD_AGG, AGG] } },
+    );
+    // 1,999,999 is after a weekend with no updates: the window widens past what the RPC allows a list of addresses.
+    const got = await readFeedAnswers(client, NVDA_FEED, [2_010_000n, 1_999_999n, 450_000n], 0n);
+    expect(got.get(2_010_000n)).toBe(203n);
+    expect(got.get(1_999_999n)).toBe(139n);
+    expect(got.get(450_000n)).toBe(119n);
+    expect(new Set(queries.map((q) => q.feed))).toEqual(new Set([AGG, OLD_AGG]));
   });
 });
 

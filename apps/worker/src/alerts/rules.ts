@@ -1,4 +1,5 @@
 // Pure alert logic and message text (unit-tested).
+import { keccak256, toBytes } from 'viem';
 import { isYieldMarket, PORTFOLIO_URL, RECOVERY_MARGIN, REMIND_AFTER_MS, thresholdFor, yieldThreshold } from './config';
 import type { Subscription } from './store';
 
@@ -13,6 +14,10 @@ export interface PositionHealth {
   leverage: number;
   /** Fractional price drop to the liquidation price; null without debt. */
   distanceToLiquidation: number | null;
+  /** Health where trims start (lltv / preLltv), when the position's account lets the market's trim contract act. */
+  trimsAt?: number;
+  /** Its alert state's key in `below`: the symbol on Robinhood Chain testnet, `<chainId>:<symbol>` elsewhere. */
+  key?: string;
 }
 
 /**
@@ -56,10 +61,11 @@ export function checkSubscription(
   const below = { ...sub.below };
   const alerts: PositionHealth[] = [];
   for (const p of positions) {
-    const r = evaluateHealth(p.healthFactor, thresholdFor(sub.threshold, p.symbol), sub.below[p.symbol], nowMs);
+    const key = p.key ?? p.symbol;
+    const r = evaluateHealth(p.healthFactor, thresholdFor(sub.threshold, p.symbol, p.trimsAt), sub.below[key], nowMs);
     if (r.alert) alerts.push(p);
-    if (r.lastAlertAt === undefined) delete below[p.symbol];
-    else below[p.symbol] = r.lastAlertAt;
+    if (r.lastAlertAt === undefined) delete below[key];
+    else below[key] = r.lastAlertAt;
   }
   const keys = new Set([...Object.keys(sub.below), ...Object.keys(below)]);
   const changed = [...keys].some((k) => sub.below[k] !== below[k]);
@@ -67,16 +73,19 @@ export function checkSubscription(
 }
 
 /**
- * "MSTR 4.1× long: health 1.04. 4% from liquidation." A yield loop ("syrupUSDG 5.0× loop: health 1.01.") leaves out
- * the distance: its price is the issuer's exchange rate, so a "% from liquidation" would read like a market dip.
+ * "MSTR 4.1× long: health 1.06. Trims start at 1.05. 6% from liquidation." A yield loop ("spUSDG 5.0× loop: health
+ * 1.04. Trims start at 1.03.") leaves out the distance: its price is the issuer's exchange rate, so a "% from
+ * liquidation" would read like a market dip. The trim line shows only when the position's account allows trims.
  */
 export function describePosition(p: PositionHealth): string {
   const lev = Number.isFinite(p.leverage) ? `${p.leverage.toFixed(1)}× ` : '';
   const kind = isYieldMarket(p.symbol) ? 'loop' : 'long';
   if (!Number.isFinite(p.healthFactor)) return `${p.symbol} ${lev}${kind}: no debt.`;
+  const trims = p.trimsAt !== undefined ? ` Trims start at ${p.trimsAt.toFixed(2)}.` : '';
   const head = `${p.symbol} ${lev}${kind}: health ${p.healthFactor.toFixed(2)}.`;
   const d = p.distanceToLiquidation;
   if (p.healthFactor < 1 || d === null || d <= 0) return `${head} Liquidatable now.`;
+  if (trims) return isYieldMarket(p.symbol) ? `${head}${trims}` : `${head}${trims} ${percent(d)} from liquidation.`;
   return isYieldMarket(p.symbol) ? head : `${head} ${percent(d)} from liquidation.`;
 }
 
@@ -91,19 +100,30 @@ export function alertMessage(positions: readonly PositionHealth[]): string {
 
 export const shortAddress = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
 
-/** Reply to /status: the watched wallet, its threshold, and each open position, least healthy first. */
+/** Reply to /status: the watched wallet, its levels, and each open position, least healthy first. */
 export function statusMessage(address: string, threshold: number, positions: readonly PositionHealth[]): string {
   const loops = positions.some((p) => isYieldMarket(p.symbol)) ? `, loops below ${yieldThreshold(threshold).toFixed(2)}` : '';
-  const head = `${shortAddress(address)}, alerts below ${threshold.toFixed(2)}${loops}.`;
+  const trims = positions.some((p) => p.trimsAt !== undefined) ? ', and before trims start' : '';
+  const head = `${shortAddress(address)}, alerts below ${threshold.toFixed(2)}${loops}${trims}.`;
   if (!positions.length) return `${head}\nNo open positions.`;
   const sorted = [...positions].sort((a, b) => a.healthFactor - b.healthFactor);
   return [head, ...sorted.map(describePosition)].join('\n');
 }
 
-export function startedMessage(address: string, threshold: number): string {
+/** `replaced`: the wallet this chat watched until now, when it was another one (a chat watches one wallet). */
+export function startedMessage(address: string, threshold: number, replaced?: string): string {
   const loops = yieldThreshold(threshold);
   const tail = loops !== threshold ? `, Earn loops ${loops.toFixed(2)}` : '';
-  return `Alerts on for ${shortAddress(address)} below health ${threshold.toFixed(2)}${tail}. /status to check, /stop to turn off.`;
+  const was = replaced ? ` No longer watching ${shortAddress(replaced)}.` : '';
+  return `Alerts on for ${shortAddress(address)} below health ${threshold.toFixed(2)}${tail}.${was} /status to check, /stop to turn off.`;
+}
+
+/**
+ * A chat as logs may name it: "#" and 8 hex characters of a keyed hash, so a log reader can follow one chat across runs
+ * without learning its Telegram id (a bare hash of a 10-digit id would be easy to reverse).
+ */
+export function chatTag(secret: string, chatId: number): string {
+  return `#${keccak256(toBytes(`skate9 alerts log\n${secret}\n${chatId}`)).slice(2, 10)}`;
 }
 
 export const MESSAGES = {

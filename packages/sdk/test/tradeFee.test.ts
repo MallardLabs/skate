@@ -4,7 +4,7 @@
  */
 import { decodeFunctionData, getAddress } from "viem";
 import { describe, expect, it } from "vitest";
-import { accountAbi } from "../src/abis";
+import { accountAbiV8 } from "../src/abis";
 import { accountMigrateTx, accountOpenTx, accountSupplyCollateralTx, type AccountHolder } from "../src/account";
 import { applyFees, type ActivityItem } from "../src/activity";
 import { accountOpenChunkedTx, nextChunkSwapIn, planChunks } from "../src/chunks";
@@ -41,8 +41,9 @@ const deployment: SkateDeployment = {
   uniswap: { poolManager: ZERO, v4Quoter: ZERO, universalRouter: getAddress("0x8876789976dEcBfCbBbe364623C63652db8C0904") },
   marketMaker: null,
   usdg: USDG,
-  accounts: { factory: getAddress("0x35B185994F5Eb7892E8dd8f30C863bA21691f2f5"), implementation: ZERO },
+  accounts: { factory: getAddress("0x35B185994F5Eb7892E8dd8f30C863bA21691f2f5"), implementation: ZERO, version: 8 },
   previousAccounts: null,
+  olderAccounts: [],
   vaultRouter: null,
   markets: [market],
 };
@@ -160,7 +161,7 @@ describe("fee caps (account v8)", () => {
     const plan = await planIncrease({ snap, position: empty, addLoan: usdg(1_000), targetLeverage: 3, quoter, tradeFeeBps: 10 });
     expect(plan.args.maxFeeBps).toBe(10);
     const tx = accountOpenTx({ deployment, market, account: deployed }, plan.args, plan.preview.maxLossBps);
-    const p = decodeFunctionData({ abi: accountAbi, data: tx.data }).args![0] as { maxFeeBps: number };
+    const p = decodeFunctionData({ abi: accountAbiV8, data: tx.data }).args![0] as { maxFeeBps: number };
     expect(p.maxFeeBps).toBe(10);
   });
 
@@ -168,19 +169,19 @@ describe("fee caps (account v8)", () => {
     const plan = (await planChunks({ snap, position: empty, addLoan: usdg(200_000), targetLeverage: 3, quoter: big, tradeFeeBps: 10 }))!;
     expect(plan.first.maxFeeBps).toBe(10);
     const tx = accountOpenChunkedTx({ deployment, market, account: deployed }, plan);
-    const p = decodeFunctionData({ abi: accountAbi, data: tx.data }).args![0] as { maxFeeBps: number };
+    const p = decodeFunctionData({ abi: accountAbiV8, data: tx.data }).args![0] as { maxFeeBps: number };
     expect(p.maxFeeBps).toBe(10);
   });
 
   it("adding collateral caps nothing: it buys nothing", () => {
     const tx = accountSupplyCollateralTx({ deployment, market, account: deployed }, 10n ** 18n);
-    const p = decodeFunctionData({ abi: accountAbi, data: tx.data }).args![0] as { maxFeeBps: number };
+    const p = decodeFunctionData({ abi: accountAbiV8, data: tx.data }).args![0] as { maxFeeBps: number };
     expect(p.maxFeeBps).toBe(0);
   });
 
   it("a wallet move carries its cap", () => {
     const tx = accountMigrateTx({ deployment, market, account: deployed }, ACCOUNT, undefined, undefined, 10);
-    const { functionName, args } = decodeFunctionData({ abi: accountAbi, data: tx.data });
+    const { functionName, args } = decodeFunctionData({ abi: accountAbiV8, data: tx.data });
     expect(functionName).toBe("migrate");
     expect(args![4]).toBe(10);
   });

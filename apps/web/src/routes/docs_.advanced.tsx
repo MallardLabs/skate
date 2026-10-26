@@ -2,7 +2,9 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowLeft } from "lucide-react";
 import { useEffect, type MouseEvent } from "react";
 import {
+  AccountRules,
   AddressList,
+  ExitCalls,
   KeeperBounds,
   MarketCards,
   MevGuards,
@@ -23,7 +25,7 @@ import { MAX_EQUITY_LOSS_BPS, sortMarkets, useNetwork, useSnapshots } from "../l
 import { useTitle } from "../lib/useTitle";
 import { chains } from "../lib/wagmi";
 
-/** Docs, the details: markets, rates, pools and MEV. Linked only from the end of /docs. */
+/** Docs, the details: markets, rates, pools, MEV and accounts. Linked only from the end of /docs. */
 export const Route = createFileRoute("/docs_/advanced")({ component: Advanced });
 
 const SECTIONS = [
@@ -31,6 +33,7 @@ const SECTIONS = [
   { id: "rates", label: "Rates" },
   { id: "uniswap", label: "Uniswap v4" },
   { id: "mev", label: "MEV" },
+  { id: "accounts", label: "Accounts" },
   { id: "addresses", label: "Contracts" },
 ] as const;
 
@@ -98,7 +101,7 @@ function Advanced() {
           <BackLink className="self-start lg:hidden" />
           <h1 className="display text-[30px] tracking-[-0.04em] sm:text-[40px]">Advanced</h1>
           <p className="text-[17px] leading-normal text-ink-2 text-pretty sm:text-lg">
-            Markets, rates, pools and MEV. Live from Robinhood Chain testnet.
+            Markets, rates, pools, MEV and accounts. Live from Robinhood Chain testnet.
           </p>
           <ul className="flex flex-wrap gap-x-4 gap-y-1 pt-1 text-[13px] font-medium text-ink-3 lg:hidden">
             {SECTIONS.map((s) => (
@@ -193,7 +196,7 @@ function Advanced() {
           title="MEV and sandwiches"
           lede="The swap is the only part of a bundle a searcher can trade against. Its limits come from the Morpho oracle, not the pool. A worse fill reverts the whole bundle."
         >
-          <MevGuards />
+          <MevGuards deployment={deployment} />
 
           <h3 className="mt-8 text-[15px] font-semibold">Worst case</h3>
           <p className="mt-1.5 mb-3 text-[13px] leading-normal text-ink-3 text-pretty">
@@ -209,6 +212,32 @@ function Advanced() {
 
           <h3 className="mt-8 mb-3 text-[15px] font-semibold">What&rsquo;s left</h3>
           <ResidualRisks />
+        </Section>
+
+        <Section
+          id="accounts"
+          title="Your skate9 account"
+          lede="One contract per wallet holds your positions in Morpho. Only your wallet can act through it, and what it withdraws goes to your wallet."
+        >
+          <AccountRules deployment={deployment} />
+
+          <h3 className="mt-8 text-[15px] font-semibold">Exit without skate9</h3>
+          <p className="mt-1.5 mb-3 text-[13px] leading-normal text-ink-3 text-pretty">
+            Every exit works without this app. From your wallet, call your account directly: <code className="num text-ink-2">repay</code>,{" "}
+            <code className="num text-ink-2">reduce</code>, <code className="num text-ink-2">cancelOrder</code>,{" "}
+            <code className="num text-ink-2">setTrims</code>, <code className="num text-ink-2">revokeSuccessor</code> or{" "}
+            <code className="num text-ink-2">sweep</code>. A full close from your wallet:
+          </p>
+          <ExitCalls deployment={deployment} />
+          <p className="mt-3 text-[13px] leading-normal text-ink-3 text-pretty">
+            <code className="num text-ink-2">&lt;market&gt;</code> is the market&rsquo;s five Morpho parameters, from Morpho&rsquo;s{" "}
+            <code className="num text-ink-2">idToMarketParams</code> with its market id. If your account can&rsquo;t receive USDG, repay
+            its debt on Morpho directly, then withdraw. On an older version, use that version&rsquo;s factory from{" "}
+            <a href="#addresses" onClick={onNav("addresses")} className={linkClass}>
+              Contracts
+            </a>
+            .
+          </p>
         </Section>
 
         <Section id="addresses" title="Contracts" lede="Robinhood Chain testnet. Morpho and Uniswap contracts are unmodified.">

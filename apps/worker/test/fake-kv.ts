@@ -14,7 +14,8 @@ export interface FakeKv {
   put(key: string, value: string, opts?: { expirationTtl?: number; metadata?: unknown }): Promise<void>;
   delete(key: string): Promise<void>;
   list(opts?: { prefix?: string; cursor?: string; limit?: number }): Promise<{
-    keys: { name: string; metadata?: unknown }[];
+    /** `expiration` is unix seconds, as KV lists it, for keys put with a TTL. */
+    keys: { name: string; metadata?: unknown; expiration?: number }[];
     list_complete: boolean;
     cursor?: string;
   }>;
@@ -57,7 +58,10 @@ export function fakeKv(clock: () => number = Date.now): FakeKv {
       const start = cursor ? Number(cursor) : 0;
       const done = start + limit >= names.length;
       return {
-        keys: names.slice(start, start + limit).map((name) => ({ name, metadata: store.get(name)!.metadata })),
+        keys: names.slice(start, start + limit).map((name) => {
+          const e = store.get(name)!;
+          return { name, metadata: e.metadata, ...(e.expiresAt !== undefined && { expiration: Math.floor(e.expiresAt / 1000) }) };
+        }),
         list_complete: done,
         ...(!done && { cursor: String(start + limit) }),
       };

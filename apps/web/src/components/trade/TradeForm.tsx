@@ -1,14 +1,15 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, ArrowRightLeft, ChevronDown, ChevronRight, ChevronsUpDown, CircleAlert, Layers, Loader2, Settings as Gear, TriangleAlert, Zap } from "lucide-react";
+import { ArrowRight, ArrowRightLeft, ChevronDown, ChevronRight, ChevronsUpDown, CircleAlert, Layers, Loader2, Settings as Gear, Timer, Zap } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useRef, useState, type ReactNode, type Ref, type SVGProps } from "react";
 import { cn } from "../../lib/cn";
 import { fmtLev, fmtPct, fmtPrice, fmtToken, fmtUsd } from "../../lib/format";
+import { placeOf, type PositionView } from "../../lib/skate";
 import { introAnimate } from "../intro/engine";
 import { useIntroEffect, useIntroStage } from "../intro/hooks";
 import { rise, T } from "../intro/timeline";
 import { LeverageReadout, LeverageRuler } from "../LeverageRuler";
-import { FrozenPriceNotice, MarketHoursChip } from "../MarketNotices";
+import { FeeRiseNotice, FrozenPriceNotice, MarketHoursChip } from "../MarketNotices";
 import { ActionButton, AssetMark, IconButton, Notice, Popover, Segmented, Skeleton, Toggle } from "../ui";
 import { DepositTile } from "./DepositTile";
 import { fmtLevShort, fmtPct0, type CostCompare } from "./lib";
@@ -38,7 +39,6 @@ export function TradeForm({
 }) {
   const sym = t.market.symbol;
   const existingLev = t.existingMetrics && Number.isFinite(t.existingMetrics.leverage) ? t.existingMetrics.leverage : undefined;
-  const liquidityUsd = t.snap ? Number(t.snap.liquidity) / 1e6 : 0;
 
   // First load: market, deposit, readout, ruler and button rise in turn behind the card.
   const intro = useIntroStage();
@@ -73,19 +73,10 @@ export function TradeForm({
 
       {t.snapsError && <Notice tone="danger" icon={CircleAlert} lead="Couldn't reach the network. Retrying." />}
       {t.snap && <FrozenPriceNotice snap={t.snap} mode="open" />}
-      {t.walletHeld ? (
-        <Notice
-          icon={ArrowRightLeft}
-          lead="This position is in your wallet"
-          body="Move it to your skate9 account to use chunks and trims."
-          trail={
-            <Link to="/portfolio" search={{ m: sym }} className="flex items-center gap-1 text-[13px] leading-snug font-semibold text-ink hover:underline">
-              Move
-              <ArrowRight width={14} height={14} aria-hidden className="text-ink-2" />
-            </Link>
-          }
-        />
-      ) : existingLev !== undefined && (
+      {t.snap && <FeeRiseNotice snap={t.snap} />}
+      {t.gate.opens && <Notice icon={Timer} lead={t.gate.opens} />}
+      {t.elsewhere && <ElsewhereNotice view={t.elsewhere} />}
+      {existingLev !== undefined && (
         <Notice
           icon={Layers}
           lead={`Adds to your ${Number(existingLev.toFixed(1))}× ${sym} position`}
@@ -135,15 +126,14 @@ export function TradeForm({
       ) : (
         t.plan && t.snap && <Summary t={t} cmp={cmp} onCompare={onCompare} />
       )}
-      {t.liquidityShort && !t.problem && (
-        <Notice
-          tone="danger"
-          icon={TriangleAlert}
-          lead={`Only ${fmtUsd(liquidityUsd, { cents: liquidityUsd < 100 })} left to borrow`}
-        />
-      )}
 
       {t.chunk && t.plan && !t.problem && <RouteRow t={t} />}
+      {t.chunk && t.route === "chunks" && t.gate.fills && !t.problem && (
+        <p className="flex items-center gap-2 px-1 py-1.5 text-[13px] font-medium text-ink-3">
+          <Timer width={15} height={15} aria-hidden className="shrink-0 text-ink-3" />
+          {t.gate.fills}
+        </p>
+      )}
       {t.orderLive && t.amountRaw > 0n && (
         <p className="flex items-center gap-2 px-1 py-1.5 text-[13px] font-medium text-ink-3">
           <Layers width={15} height={15} aria-hidden className="shrink-0 text-ink-3" />
@@ -161,6 +151,26 @@ export function TradeForm({
         />
       </div>
     </div>
+  );
+}
+
+/**
+ * Another holder (the wallet, an older account) has its own position in this market: this trade doesn't touch it, and
+ * Portfolio moves or closes it.
+ */
+export function ElsewhereNotice({ view }: { view: PositionView }) {
+  return (
+    <Notice
+      icon={ArrowRightLeft}
+      lead={`You also hold ${view.market.symbol} in ${placeOf(view.role)}`}
+      body="This trade goes to your skate9 account."
+      trail={
+        <Link to="/portfolio" search={{ m: view.key }} className="flex items-center gap-1 text-[13px] leading-snug font-semibold text-ink hover:underline">
+          Manage
+          <ArrowRight width={14} height={14} aria-hidden className="text-ink-2" />
+        </Link>
+      }
+    />
   );
 }
 
@@ -207,7 +217,12 @@ function Summary({ t, cmp, onCompare }: { t: Trade; cmp: CostCompare | null; onC
       >
         {met.liquidationPrice !== null ? fmtPrice(met.liquidationPrice) : "None"}
       </Row>
-      {snap.trims && met.liquidationPrice !== null && <TrimsRow snap={snap} liq={met.liquidationPrice} lltv={t.lltv} />}
+      {snap.trims && !t.trimsOff && met.liquidationPrice !== null && <TrimsRow snap={snap} liq={met.liquidationPrice} lltv={t.lltv} />}
+      {/* What the market can still lend: on Base's mirror of mainnet, often less than a trade needs. A plain fact, not a
+          warning: the button says the rest. */}
+      <Row k="Borrowable" sub={t.liquidityShort ? `you need ${fmtUsd(Number(p.args.borrowAssets) / 1e6, { cents: false })}` : undefined}>
+        {fmtUsd(Number(snap.liquidity) / 1e6, { compact: true, cents: Number(snap.liquidity) < 100e6 })}
+      </Row>
       <Row k="Borrow APY" className="lg:hidden">
         {fmtPct(snap.borrowApy)}
       </Row>

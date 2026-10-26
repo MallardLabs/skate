@@ -39,8 +39,9 @@ const deployment: SkateDeployment = {
   uniswap: { poolManager: ZERO, v4Quoter: ZERO, universalRouter: ROUTER },
   marketMaker: null,
   usdg: USDG,
-  accounts: { factory: ZERO, implementation: ZERO },
+  accounts: { factory: ZERO, implementation: ZERO, version: 8 },
   previousAccounts: null,
+  olderAccounts: [],
   vaultRouter: null,
   markets: [market],
 };

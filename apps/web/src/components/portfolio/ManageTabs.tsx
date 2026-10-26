@@ -6,6 +6,7 @@ import {
   planIncrease,
   planRepayClose,
   positionMetrics,
+  PriceDeviationError,
   toHuman,
   tradeFee,
   type PositionMetrics,
@@ -19,13 +20,24 @@ import { parseUnits, type Hash } from "viem";
 import { cn } from "../../lib/cn";
 import { friendlyError } from "../../lib/errors";
 import { cleanDecimal, fmtLev, fmtToken, fmtUsd } from "../../lib/format";
-import { authorizeNonceFor, openTx, reduceTx, repayTx, spenderFor, supplyTx } from "../../lib/positionTx";
-import { hasPosition, increaseOptions, isYieldMarket, priceDigits, tradeFeeBpsFor, type PositionView } from "../../lib/skate";
+import { authorizeNonceFor, openTx, planShownIncrease, reduceTx, repayTx, spenderFor, supplyTx, type ShownAdd } from "../../lib/positionTx";
+import {
+  canAdd,
+  exitFeeBps,
+  feeOptions,
+  hasPosition,
+  increaseOptions,
+  isYieldMarket,
+  priceDigits,
+  useHolderFeeSchedule,
+  type PositionView,
+} from "../../lib/skate";
 import { useTxRunner } from "../../lib/tx";
 import { useDebounced } from "../../lib/useDebounced";
 import { LeverageReadout, LeverageRuler } from "../LeverageRuler";
-import { ActionButton, Button, Segmented } from "../ui";
+import { ActionButton, Button, Segmented, Toggle } from "../ui";
 import { freshState, round2, SLOT, TxView, useActionContext } from "./actions";
+import { exitWithdraw, partialRepay, wideExit } from "./exits";
 import { fmtAmount, fmtLiq, fmtUsdg } from "./fmt";
 import { NetApyColumn } from "./NetApyColumn";
 import { PayoffColumn, type PreviewProps } from "./PayoffColumn";
@@ -33,6 +45,8 @@ import { PayoffColumn, type PreviewProps } from "./PayoffColumn";
 export interface TabProps {
   view: PositionView;
   metrics: PositionMetrics;
+  /** Trims act on this position: the preview shows where they start. */
+  trims: boolean;
   onBusy: (busy: boolean) => void;
   onShare: () => void;
 }
@@ -53,6 +67,24 @@ function PreviewColumn(props: PreviewProps) {
 
 /** Liquidation price for leverage L at the same equity, before the plan lands: P·(1 − 1/L) / LLTV. */
 const estimateLiq = (price: number, L: number, lltv: number) => (L <= 1 ? null : (price * (1 - 1 / L)) / lltv);
+
+/**
+ * The opt-in for a sale the default limit refuses (the oracle sits far above the pool): the widest limit the account
+ * takes, with its worst case once planned (B:L-12).
+ */
+function WideLimit({ wide, onWide, worst }: { wide: boolean; onWide: (v: boolean) => void; worst: bigint | null }) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <div className="min-w-0">
+        <p className="text-[13px] font-semibold">Wider price limit</p>
+        <p className="num text-xs leading-snug text-ink-3">
+          {wide && worst !== null ? `Sells up to 20% under the oracle. Worst case ${fmtUsd(usd(worst), { cents: true })}.` : "Sells up to 20% under the oracle."}
+        </p>
+      </div>
+      <Toggle checked={wide} onChange={onWide} label="Wider price limit" />
+    </div>
+  );
+}
 
 function ErrorLine({ children }: { children: ReactNode }) {
   return (
@@ -78,10 +110,16 @@ function ActionSlot({ runner, button }: { runner: ReturnType<typeof useTxRunner>
 
 /* ---------- Leverage ---------- */
 
-export function LeverageTab({ view, metrics, onBusy, onShare }: TabProps) {
+export function LeverageTab({ view, metrics, trims, onBusy, onShare }: TabProps) {
   const { market, snap, position } = view;
-  const ctx = useActionContext(market, view.holder);
-  const tradeFeeBps = tradeFeeBpsFor(snap, view.holder);
+  const ctx = useActionContext(view);
+  const fees = feeOptions(view);
+  const { tradeFeeBps } = fees;
+  // A reduce carries no fee cap: it's sized for a rise that lands before its deadline (B:L-14).
+  const schedule = useHolderFeeSchedule(view);
+  const exitFees = feeOptions(view, exitFeeBps(tradeFeeBps, schedule.data, snap.timestamp));
+  // Only the current account takes more leverage: another holder's position moves there first.
+  const grows = canAdd(view);
   const limits = leverageLimits(market.params.lltv);
   const lltv = Number(market.params.lltv) / 1e18;
   const current = metrics.leverage;
@@ -95,42 +133,63 @@ export function LeverageTab({ view, metrics, onBusy, onShare }: TabProps) {
   const settled = useDebounced(target, 300);
   const direction = dirOf(settled);
   const live = dirOf(target);
+  // A reduce the default sale limit refuses can opt into the widest one (B:L-12).
+  const [wide, setWide] = useState(false);
 
   const plan = useQuery({
-    queryKey: ["plan-adjust", ctx.chainId, market.symbol, settled, snap.timestamp.toString(), position.borrowShares.toString(), position.collateral.toString()],
-    enabled: direction !== "none" && !!ctx.quoter,
+    queryKey: [
+      "plan-adjust",
+      ctx.chainId,
+      market.symbol,
+      settled,
+      wide,
+      exitFees.tradeFeeBps,
+      snap.timestamp.toString(),
+      position.borrowShares.toString(),
+      position.collateral.toString(),
+    ],
+    enabled: direction !== "none" && !!ctx.quoter && (direction === "down" || grows),
     placeholderData: keepPreviousData,
     retry: false,
     queryFn: async () => {
       const tag = tagOf(String(settled), position);
       if (direction === "up")
-        return { tag, ...(await planIncrease({ snap, position, targetLeverage: settled, ...increaseOptions(snap), tradeFeeBps, quoter: ctx.quoter! })) };
-      return { tag, ...(await planDecrease({ snap, position, targetLeverage: settled, tradeFeeBps, quoter: ctx.quoter! })) };
+        return { tag, ...(await planIncrease({ snap, position, targetLeverage: settled, ...increaseOptions(snap), ...fees, quoter: ctx.quoter! })) };
+      return { tag, ...(await planDecrease({ snap, position, targetLeverage: settled, ...exitFees, ...wideExit(wide), quoter: ctx.quoter! })) };
     },
   });
   const p = live !== "none" ? plan.data : undefined;
   const ready = !!p && settled === target && p.tag === tagOf(String(target), position);
   const erred = plan.isError && settled === target && live !== "none";
+  const refused = erred && live === "down" && plan.error instanceof PriceDeviationError;
 
   const label = `${live === "up" ? "Increase" : "Reduce"} to ${fmtLev(target)}`;
   const disabledReason =
     live === "none"
       ? "Pick a new leverage"
-      : !ready
-        ? erred
-          ? "Can't adjust to this leverage"
-          : "Calculating…"
-        : live === "up" && "borrowAssets" in p.args && p.args.borrowAssets > snap.liquidity
-          ? "Not enough liquidity"
-          : !ctx.wallet
-            ? "Loading wallet…"
-            : null;
+      : live === "up" && !grows
+        ? "Move this position first"
+        : !ready
+          ? erred
+            ? "Can't adjust to this leverage"
+            : "Calculating…"
+          : live === "up" && "borrowAssets" in p.args && p.args.borrowAssets > snap.liquidity
+            ? "Not enough liquidity"
+            : !ctx.wallet || !ctx.mine
+              ? "Loading wallet…"
+              : null;
 
   const submit = () => {
-    if (!ctx.client || !ctx.deployment || !ctx.wallet || !ctx.quoter || !ctx.address) return;
+    if (!ctx.client || !ctx.deployment || !ctx.wallet || !ctx.quoter || !ctx.address || !ctx.mine) return;
     const user = ctx.address;
     const t = target;
     const up = t > current;
+    const w = wide;
+    if (up && !grows) return;
+    // What the user approved: the build refuses a higher fee or a plan that moved (A:F-03, B:L-13).
+    const shown: ShownAdd | null =
+      ready && "borrowAssets" in p.args ? { feeBps: tradeFeeBps, borrowAssets: p.args.borrowAssets, leverage: p.preview.metrics.leverage } : null;
+    if (up && !shown) return;
     setTitle(label);
     setResult(null);
     void runner
@@ -144,19 +203,17 @@ export function LeverageTab({ view, metrics, onBusy, onShare }: TabProps) {
         errorContext: { symbol: market.symbol, exit: !up },
         // Re-plan on fresh chain state at send time, not on the preview's.
         build: async (authorization) => {
-          const f = await freshState(ctx, market);
+          const f = await freshState(ctx, { exit: !up });
           if (up) {
-            const fp = await planIncrease({
-              snap: f.snap,
-              position: f.position,
+            const fp = await planShownIncrease(shown!, {
+              ...f,
               targetLeverage: t,
               ...increaseOptions(snap),
-              tradeFeeBps: f.tradeFeeBps,
               quoter: ctx.quoter!,
             });
             return openTx(ctx.deployment!, market, ctx.holder, fp, authorization);
           }
-          const fp = await planDecrease({ ...f, targetLeverage: t, quoter: ctx.quoter! });
+          const fp = await planDecrease({ ...f, targetLeverage: t, ...wideExit(w), quoter: ctx.quoter! });
           return reduceTx(ctx.deployment!, market, ctx.holder, fp, authorization);
         },
       })
@@ -188,6 +245,9 @@ export function LeverageTab({ view, metrics, onBusy, onShare }: TabProps) {
               valueText={`${target.toFixed(2)} times, now ${current.toFixed(2)} times${liq ? `, liquidation near ${priceDigits(market.symbol) ? fmtLiq(liq, priceDigits(market.symbol)) : fmtUsd(liq)}` : ""}`}
             />
             {erred && <ErrorLine>{friendlyError(plan.error, { symbol: market.symbol, exit: direction === "down" })}</ErrorLine>}
+            {live === "down" && (refused || wide) && (
+              <WideLimit wide={wide} onWide={setWide} worst={ready && "worstCaseSwapCost" in p.preview ? p.preview.worstCaseSwapCost : null} />
+            )}
           </div>
         )}
       </div>
@@ -209,7 +269,8 @@ export function LeverageTab({ view, metrics, onBusy, onShare }: TabProps) {
           before={{ metrics, debt: position.debt }}
           after={p ? { metrics: p.preview.metrics, debt: p.preview.debt } : null}
           swapCost={p ? p.preview.swapCost : null}
-          skateFee={tradeFeeBps > 0 ? (p ? (p.preview.skateFee ?? 0n) : null) : undefined}
+          skateFee={(live === "down" ? exitFees : fees).tradeFeeBps > 0 ? (p ? (p.preview.skateFee ?? 0n) : null) : undefined}
+          trims={trims}
           dim={!!p && !ready}
           onShare={onShare}
         />
@@ -287,10 +348,11 @@ function AmountField({
   );
 }
 
-export function AddTab({ view, metrics, onBusy, onShare }: TabProps) {
+export function AddTab({ view, metrics, trims, onBusy, onShare }: TabProps) {
   const { market, snap, position } = view;
-  const ctx = useActionContext(market, view.holder);
-  const tradeFeeBps = tradeFeeBpsFor(snap, view.holder);
+  const ctx = useActionContext(view);
+  const fees = feeOptions(view);
+  const { tradeFeeBps } = fees;
   const limits = leverageLimits(market.params.lltv);
   const dec = market.collateral.decimals;
   const sym = market.symbol;
@@ -329,10 +391,10 @@ export function AddTab({ view, metrics, onBusy, onShare }: TabProps) {
           addCollateral: add,
           targetLeverage: keepLev,
           ...increaseOptions(snap),
-          tradeFeeBps,
+          ...fees,
           quoter: ctx.quoter!,
         });
-        return { tag, preview: fp.preview };
+        return { tag, preview: fp.preview, borrowAssets: fp.args.borrowAssets };
       }
       const collateral = position.collateral + add;
       const debt = position.debt;
@@ -360,15 +422,19 @@ export function AddTab({ view, metrics, onBusy, onShare }: TabProps) {
           ? erred
             ? "Can't add this amount"
             : "Calculating…"
-          : !ctx.wallet
+          : !ctx.wallet || !ctx.mine
             ? "Loading wallet…"
             : null;
 
   const submit = () => {
-    if (!ctx.client || !ctx.deployment || !ctx.wallet || !ctx.quoter || !ctx.address) return;
+    if (!ctx.client || !ctx.deployment || !ctx.wallet || !ctx.quoter || !ctx.address || !ctx.mine || !canAdd(view)) return;
     const user = ctx.address;
     const keep = mode === "keep";
     const amt = raw;
+    // What the user approved: the build refuses a higher fee or a plan that moved (A:F-03, B:L-13).
+    const shown: ShownAdd | null =
+      ready && p.borrowAssets !== undefined ? { feeBps: tradeFeeBps, borrowAssets: p.borrowAssets, leverage: p.preview.metrics.leverage } : null;
+    if (keep && !shown) return;
     setTitle(label);
     setResult(null);
     void runner
@@ -387,14 +453,12 @@ export function AddTab({ view, metrics, onBusy, onShare }: TabProps) {
         errorContext: { symbol: sym },
         build: async (authorization) => {
           if (!keep) return supplyTx(ctx.deployment!, market, ctx.holder, amt);
-          const f = await freshState(ctx, market);
-          const fp = await planIncrease({
-            snap: f.snap,
-            position: f.position,
+          const f = await freshState(ctx);
+          const fp = await planShownIncrease(shown!, {
+            ...f,
             addCollateral: amt,
             targetLeverage: keepLev,
             ...increaseOptions(snap),
-            tradeFeeBps: f.tradeFeeBps,
             quoter: ctx.quoter!,
           });
           return openTx(ctx.deployment!, market, ctx.holder, fp, authorization);
@@ -462,6 +526,7 @@ export function AddTab({ view, metrics, onBusy, onShare }: TabProps) {
           after={p ? { metrics: p.preview.metrics, debt: p.preview.debt } : null}
           swapCost={p ? p.preview.swapCost : null}
           skateFee={tradeFeeBps > 0 ? (p ? (p.preview.skateFee ?? 0n) : null) : undefined}
+          trims={trims}
           dim={!!p && !ready}
           onShare={onShare}
         />
@@ -483,39 +548,56 @@ function SummaryRow({ k, v, big }: { k: string; v: ReactNode; big?: boolean }) {
 
 type CloseWith = "swap" | "wallet";
 
-export function CloseTab({ view, metrics, onBusy, onShare, onClosed }: TabProps & { onClosed: (hash: Hash, chainId: number) => void }) {
+export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: TabProps & { onClosed: (hash: Hash, chainId: number) => void }) {
   const { market, snap, position } = view;
-  const ctx = useActionContext(market, view.holder);
-  const tradeFeeBps = tradeFeeBpsFor(snap, view.holder);
+  const ctx = useActionContext(view);
+  // A close carries no fee cap: it's sized for a rise that lands before its deadline (B:L-14).
+  const schedule = useHolderFeeSchedule(view);
+  const tradeFeeBps = exitFeeBps(view.tradeFeeBps ?? 0, schedule.data, snap.timestamp);
+  const fees = feeOptions(view, tradeFeeBps);
   const sym = market.symbol;
-  // Swap sells collateral to repay; My USDG repays from the wallet and never touches the pool.
+  const loanSym = market.loan.symbol;
+  // Swap sells collateral to repay; My USDG (or USDC) repays from the wallet and never touches the pool.
   const [method, setMethod] = useState<CloseWith>("swap");
   const [receive, setReceive] = useState<"collateral" | "loan">("collateral");
+  // A sale the default limit refuses can opt into the widest one (B:L-12).
+  const [wide, setWide] = useState(false);
+  const [title, setTitle] = useState(`Close ${sym} position`);
+  const [result, setResult] = useState<string | null>("Closed.");
   const runner = useTxRunner(ctx.refresh);
   useReportBusy(runner.running, onBusy);
 
+  const choice = `${receive}:${wide}`;
   const plan = useQuery({
-    queryKey: ["plan-close", ctx.chainId, sym, receive, snap.timestamp.toString(), position.borrowShares.toString(), position.collateral.toString()],
+    queryKey: ["plan-close", ctx.chainId, sym, choice, tradeFeeBps, snap.timestamp.toString(), position.borrowShares.toString(), position.collateral.toString()],
     enabled: method === "swap" && !!ctx.quoter,
     placeholderData: keepPreviousData,
     retry: false,
     queryFn: async () => ({
-      tag: tagOf(receive, position),
-      ...(await planClose({ snap, position, receive, tradeFeeBps, quoter: ctx.quoter! })),
+      tag: tagOf(choice, position),
+      ...(await planClose({ snap, position, receive, ...fees, ...wideExit(wide), quoter: ctx.quoter! })),
     }),
   });
   const p = plan.data;
-  const ready = !!p && p.tag === tagOf(receive, position);
+  const ready = !!p && p.tag === tagOf(choice, position);
+  const refused = method === "swap" && plan.isError && plan.error instanceof PriceDeviationError;
 
   // No swap, so no quote: the repay plan is exact from the snapshot. (Null for the moment a landed close leaves the
   // position empty before its row goes.)
   const repay = useMemo(
-    () => (hasPosition(position) ? planRepayClose({ snap, position, tradeFeeBps }) : null),
-    [snap, position, tradeFeeBps],
+    () => (hasPosition(position) ? planRepayClose({ snap, position, ...feeOptions(view, tradeFeeBps) }) : null),
+    [snap, position, view, tradeFeeBps],
   );
   const pull = repay?.args.pull ?? 0n;
   const usdgBalance = ctx.wallet?.loanBalance;
   const short = usdgBalance !== undefined && usdgBalance < pull;
+  // Past the widest limit nothing sells through the account: take collateral out with no sale, sell it anywhere, and
+  // repay what the wallet holds, again (B:M-2).
+  const withdrawal = useMemo(
+    () => (refused && wide ? exitWithdraw(snap, position, feeOptions(view, tradeFeeBps)) : null),
+    [refused, wide, snap, position, view, tradeFeeBps],
+  );
+  const part = short && usdgBalance ? partialRepay(snap, position, usdgBalance) : null;
 
   const receiveText = (() => {
     // A placeholder plan for the other choice would give a nonsense amount.
@@ -528,14 +610,68 @@ export function CloseTab({ view, metrics, onBusy, onShare, onClosed }: TabProps 
     }
     // Everything is sold: what comes back is the expected fill less the debt and skate9's fee.
     const out = collateralValue(position.collateral, snap.oraclePrice) - p.preview.swapCost - position.debt - (p.preview.skateFee ?? 0n);
-    return `≈ ${fmtUsdg(out > 0n ? out : 0n)}`;
+    return `≈ ${fmtUsdg(out > 0n ? out : 0n, loanSym)}`;
   })();
 
+  /** Take collateral out with no sale: one round of the exit for when the pool sits too far under the oracle. */
+  const withdraw = () => {
+    if (!ctx.client || !ctx.deployment || !ctx.wallet || !ctx.address || !ctx.mine || !withdrawal) return;
+    const d = ctx.deployment;
+    const amount = `${fmtAmount(withdrawal.returned, market.collateral.decimals)} ${sym}`;
+    setTitle(`Withdraw ${sym}`);
+    setResult(`${amount} sent to your wallet.`);
+    void runner.run({
+      deployment: d,
+      chainId: ctx.chainId,
+      user: ctx.address,
+      client: ctx.client,
+      authorizeNonce: authorizeNonceFor(ctx.holder, ctx.wallet, true),
+      submitLabel: `Withdraw ${sym}`,
+      errorContext: { symbol: sym, exit: true },
+      build: async (authorization) => {
+        const f = await freshState(ctx, { exit: true });
+        const fp = exitWithdraw(f.snap, f.position, f);
+        if (!fp) throw new Error("Nothing to withdraw now.");
+        return repayTx(d, market, ctx.holder, fp.args, authorization);
+      },
+    });
+  };
+
+  /** Repay what the wallet holds, keeping the collateral: the other half of a no-sale round. */
+  const repayPart = () => {
+    if (!ctx.client || !ctx.deployment || !ctx.wallet || !ctx.address || !ctx.mine || !part) return;
+    const d = ctx.deployment;
+    const w = ctx.wallet;
+    const amt = part.args.pull;
+    setTitle(`Repay ${fmtUsdg(amt, loanSym)}`);
+    setResult("Repaid.");
+    void runner.run({
+      deployment: d,
+      chainId: ctx.chainId,
+      user: ctx.address,
+      client: ctx.client,
+      approve:
+        w.loanAllowance < amt ? { token: market.loan.address, symbol: loanSym, amount: amt, unlimited: false, spender: spenderFor(d, ctx.holder) } : undefined,
+      authorizeNonce: authorizeNonceFor(ctx.holder, w, false),
+      submitLabel: `Repay ${fmtUsdg(amt, loanSym)}`,
+      errorContext: { symbol: sym, exit: true },
+      build: async (authorization) => {
+        const f = await freshState(ctx);
+        const fp = partialRepay(f.snap, f.position, amt);
+        if (!fp) throw new Error("No debt to repay.");
+        return repayTx(d, market, ctx.holder, fp.args, authorization);
+      },
+    });
+  };
+
   const submit = () => {
-    if (!ctx.client || !ctx.deployment || !ctx.wallet || !ctx.address) return;
+    if (!ctx.client || !ctx.deployment || !ctx.wallet || !ctx.address || !ctx.mine) return;
     if (method === "swap" ? !ctx.quoter : !repay) return;
+    setTitle(`Close ${sym} position`);
+    setResult("Closed.");
     const user = ctx.address;
     const r = receive;
+    const wd = wide;
     const w = ctx.wallet;
     const d = ctx.deployment;
     // Taking collateral out of a wallet-held position (a swap close always does) needs the adapter's Morpho
@@ -551,18 +687,18 @@ export function CloseTab({ view, metrics, onBusy, onShare, onClosed }: TabProps 
         client: ctx.client,
         approve:
           method === "wallet" && pull > 0n && w.loanAllowance < pull
-            ? { token: market.loan.address, symbol: "USDG", amount: pull, unlimited: false, spender: spenderFor(d, ctx.holder) }
+            ? { token: market.loan.address, symbol: loanSym, amount: pull, unlimited: false, spender: spenderFor(d, ctx.holder) }
             : undefined,
         authorizeNonce: authorizeNonceFor(ctx.holder, w, authorize),
         submitLabel: `Close ${sym} position`,
         errorContext: { symbol: sym, exit: true },
         build: async (authorization) => {
-          const f = await freshState(ctx, market);
+          const f = await freshState(ctx, { exit: true });
           if (method === "wallet") {
             const fp = planRepayClose(f);
             return repayTx(d, market, ctx.holder, { ...fp.args, pull: fp.args.pull > approved ? approved : fp.args.pull }, authorization);
           }
-          const fp = await planClose({ ...f, receive: r, quoter: ctx.quoter! });
+          const fp = await planClose({ ...f, receive: r, ...wideExit(wd), quoter: ctx.quoter! });
           return reduceTx(d, market, ctx.holder, fp, authorization);
         },
       })
@@ -571,16 +707,16 @@ export function CloseTab({ view, metrics, onBusy, onShare, onClosed }: TabProps 
 
   const disabledReason =
     method === "wallet"
-      ? !ctx.wallet
+      ? !ctx.wallet || !ctx.mine
         ? "Loading wallet…"
         : short
-          ? "Not enough USDG"
+          ? `Not enough ${loanSym}`
           : null
       : !ready
         ? plan.isError
           ? "Can't close right now"
           : "Calculating…"
-        : !ctx.wallet
+        : !ctx.wallet || !ctx.mine
           ? "Loading wallet…"
           : null;
 
@@ -588,7 +724,7 @@ export function CloseTab({ view, metrics, onBusy, onShare, onClosed }: TabProps 
     <>
       <div className={SLOT.controls}>
         {runner.steps ? (
-          <TxView steps={runner.steps} chainId={ctx.chainId} symbol={sym} title={`Close ${sym} position`} result="Closed." />
+          <TxView steps={runner.steps} chainId={ctx.chainId} symbol={sym} title={title} result={result} />
         ) : (
           <div className="flex flex-col gap-3.5">
             <div className="flex items-center justify-between gap-3 pt-1.5">
@@ -601,7 +737,7 @@ export function CloseTab({ view, metrics, onBusy, onShare, onClosed }: TabProps 
                 size="sm"
                 options={[
                   { value: "swap", label: "Swap" },
-                  { value: "wallet", label: "My USDG" },
+                  { value: "wallet", label: `My ${loanSym}` },
                 ]}
               />
             </div>
@@ -626,7 +762,7 @@ export function CloseTab({ view, metrics, onBusy, onShare, onClosed }: TabProps 
                         size="sm"
                         options={[
                           { value: "collateral", label: sym },
-                          { value: "loan", label: "USDG" },
+                          { value: "loan", label: loanSym },
                         ]}
                       />
                     </div>
@@ -635,37 +771,54 @@ export function CloseTab({ view, metrics, onBusy, onShare, onClosed }: TabProps 
                       aria-busy={(p && !ready) || undefined}
                     >
                       <SummaryRow k="You receive" v={receiveText} big />
-                      <SummaryRow k="Debt repaid" v={fmtUsdg(position.debt)} />
+                      <SummaryRow k="Debt repaid" v={fmtUsdg(position.debt, loanSym)} />
                       <SummaryRow k="Swap cost" v={p ? fmtUsd(usd(p.preview.swapCost > 0n ? p.preview.swapCost : 0n), { cents: true }) : "—"} />
                       {tradeFeeBps > 0 && <SummaryRow k="skate9 fee" v={p && ready ? fmtUsd(usd(p.preview.skateFee ?? 0n), { cents: true }) : "—"} />}
                     </dl>
                     {plan.isError && <ErrorLine>{friendlyError(plan.error, { symbol: sym, exit: true })}</ErrorLine>}
+                    {(refused || wide) && <WideLimit wide={wide} onWide={setWide} worst={ready && p ? p.preview.worstCaseSwapCost : null} />}
+                    {withdrawal && (
+                      <div className="flex flex-col gap-2 rounded-2xl bg-raised px-3.5 py-3">
+                        <p className="text-[13px] font-semibold">Too far under the oracle to sell here</p>
+                        <p className="text-xs leading-snug text-ink-3">Take some {sym} out with no sale. Sell it anywhere, then repay with My {loanSym}.</p>
+                        <Button size="sm" className="self-start" onClick={withdraw} disabled={!ctx.wallet || !ctx.mine}>
+                          Withdraw {fmtAmount(withdrawal.returned, market.collateral.decimals)} {sym}
+                        </Button>
+                      </div>
+                    )}
                   </>
                 ) : (
                   <>
                     <dl className="flex flex-col gap-3 rounded-2xl border border-line px-4 py-3.5">
-                      <SummaryRow k="You pay" v={fmtUsdg(pull)} big />
+                      <SummaryRow k="You pay" v={fmtUsdg(pull, loanSym)} big />
                       <SummaryRow k="You receive" v={`${fmtAmount(repay?.returned ?? 0n, market.collateral.decimals)} ${sym}`} />
                       {tradeFeeBps > 0 && repay && (
                         <SummaryRow k="skate9 fee" v={`${fmtAmount(position.collateral - repay.returned, market.collateral.decimals)} ${sym}`} />
                       )}
                       <SummaryRow
                         k="In wallet"
-                        v={<span className={short ? "text-down" : undefined}>{usdgBalance === undefined ? "—" : fmtUsdg(usdgBalance)}</span>}
+                        v={<span className={short ? "text-down" : undefined}>{usdgBalance === undefined ? "—" : fmtUsdg(usdgBalance, loanSym)}</span>}
                       />
                     </dl>
                     {short ? (
-                      <p className="flex items-center justify-between gap-3 text-[13px] leading-snug font-medium">
-                        <span role="alert" className="text-down">
-                          Not enough USDG to repay
-                        </span>
-                        <Link to="/faucet" className="inline-flex shrink-0 items-center gap-1 font-semibold text-ink hover:underline">
-                          Get USDG
-                          <ArrowRight width={14} height={14} aria-hidden className="text-ink-2" />
-                        </Link>
-                      </p>
+                      <>
+                        <p className="flex items-center justify-between gap-3 text-[13px] leading-snug font-medium">
+                          <span role="alert" className="text-down">
+                            Not enough {loanSym} to repay
+                          </span>
+                          <Link to="/faucet" className="inline-flex shrink-0 items-center gap-1 font-semibold text-ink hover:underline">
+                            Get {loanSym}
+                            <ArrowRight width={14} height={14} aria-hidden className="text-ink-2" />
+                          </Link>
+                        </p>
+                        {part && (
+                          <Button variant="secondary" size="sm" className="self-start" onClick={repayPart} disabled={!ctx.mine}>
+                            Repay {fmtUsdg(part.args.pull, loanSym)} now
+                          </Button>
+                        )}
+                      </>
                     ) : (
-                      <p className="text-xs leading-snug text-ink-3">No swap. Leftover USDG comes back.</p>
+                      <p className="text-xs leading-snug text-ink-3">No swap. Leftover {loanSym} comes back.</p>
                     )}
                   </>
                 )}
@@ -696,6 +849,7 @@ export function CloseTab({ view, metrics, onBusy, onShare, onClosed }: TabProps 
           after={method === "wallet" ? (repay && { metrics: repay.preview.metrics, debt: 0n }) : p ? { metrics: p.preview.metrics, debt: p.preview.debt } : null}
           swapCost={method === "wallet" ? 0n : p ? p.preview.swapCost : null}
           skateFee={tradeFeeBps > 0 ? (method === "wallet" ? (repay?.preview.skateFee ?? 0n) : p ? (p.preview.skateFee ?? 0n) : null) : undefined}
+          trims={trims}
           dim={method === "swap" && !!p && !ready}
           onShare={onShare}
         />

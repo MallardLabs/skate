@@ -5,7 +5,7 @@ export const DEFAULT_ASSETS = ['BTC', 'NVDA', 'MSTR'] as const;
 
 /**
  * Asset → venue-native market. A missing venue means it does not list the asset
- * (Hyperliquid has no SPY; only `xyz:SP500`, which is a different index).
+ * (Hyperliquid has no SPY; its `xyz:SP500` index perp is under SP500).
  * Equity perps on Hyperliquid live on the trade.xyz HIP-3 dex (`xyz:` prefix).
  * Lighter market ids come from GET /api/v1/orderBooks.
  */
@@ -64,6 +64,48 @@ export const MARKETS: Record<string, Partial<Record<Venue, VenueMarket>>> = {
     arcus: { symbol: 'SPY-USD' },
     binance: { symbol: 'SPYUSDT' },
     bitget: { symbol: 'SPYUSDT' },
+  },
+  AAPL: {
+    hyperliquid: { symbol: 'xyz:AAPL' },
+    lighter: { symbol: 'AAPL', id: 113 },
+    arcus: { symbol: 'AAPL-USD' },
+    binance: { symbol: 'AAPLUSDT' },
+    bitget: { symbol: 'AAPLUSDT' },
+  },
+  AMZN: {
+    hyperliquid: { symbol: 'xyz:AMZN' },
+    lighter: { symbol: 'AMZN', id: 114 },
+    arcus: { symbol: 'AMZN-USD' },
+    binance: { symbol: 'AMZNUSDT' },
+    bitget: { symbol: 'AMZNUSDT' },
+  },
+  META: {
+    hyperliquid: { symbol: 'xyz:META' },
+    lighter: { symbol: 'META', id: 117 },
+    arcus: { symbol: 'META-USD' },
+    binance: { symbol: 'METAUSDT' },
+    bitget: { symbol: 'METAUSDT' },
+  },
+  MSFT: {
+    hyperliquid: { symbol: 'xyz:MSFT' },
+    lighter: { symbol: 'MSFT', id: 115 },
+    arcus: { symbol: 'MSFT-USD' },
+    binance: { symbol: 'MSFTUSDT' },
+    bitget: { symbol: 'MSFTUSDT' },
+  },
+  // SpaceX. Lighter's pre-IPO SPACEX market (173) is inactive.
+  SPCX: {
+    hyperliquid: { symbol: 'xyz:SPCX' },
+    lighter: { symbol: 'SPCX', id: 194 },
+    arcus: { symbol: 'SPCX-USD' },
+    binance: { symbol: 'SPCXUSDT' },
+    bitget: { symbol: 'SPCXUSDT' },
+  },
+  // The S&P 500 index. Arcus and Binance list only SPY. SPX on Binance and Lighter is the SPX6900 memecoin.
+  SP500: {
+    hyperliquid: { symbol: 'xyz:SP500' },
+    lighter: { symbol: 'US500', id: 180 },
+    bitget: { symbol: 'SP500USDT' },
   },
 };
 

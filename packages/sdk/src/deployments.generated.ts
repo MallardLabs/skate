@@ -3,80 +3,6 @@ import type { RawDeployment } from "./deployments";
 
 export const rawDeployments: RawDeployment[] = [
   {
-    "chainId": 31337,
-    "deployedAtBlock": 1,
-    "morpho": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
-    "adaptiveCurveIrm": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
-    "bundler3": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
-    "generalAdapter1": "0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9",
-    "poolManager": "0x0165878A594ca255338adfa4d48449f69242Eb8F",
-    "v4Quoter": "0xa513E6E4b8f2a923D98304ec87F64353C4D5C853",
-    "universalRouter": "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6",
-    "marketMaker": "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318",
-    "usdg": "0xB7f8BC63BbcaD18155201308C8f3540b07f84F5e",
-    "usdgFeed": "0xA51c1fc2f0D1a1b8494Ed1FE312d7C3a78Ed91C0",
-    "keeper": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-    "accountFactory": null,
-    "accountImplementation": null,
-    "previousAccountFactory": null,
-    "previousAccountImplementation": null,
-    "vaultRouter": null,
-    "markets": [
-      {
-        "symbol": "cbBTC",
-        "id": "0x0d4c5d04650c91043a39b149705e28c96dc0f3a0b94875ead5a33687220f065b",
-        "collateralToken": "0x9A676e781A523b5d0C0e43731313A708CB607508",
-        "collateralDecimals": 8,
-        "feed": "0x0B306BF915C4d645ff596e518fAf3F9669b97016",
-        "oracle": "0x0c399DCF65c350641149006873c3508938D92A25",
-        "lltv": "860000000000000000",
-        "poolFee": 500,
-        "poolTickSpacing": 10,
-        "poolHooks": "0x0000000000000000000000000000000000000000",
-        "vault": false
-      },
-      {
-        "symbol": "syrupUSDG",
-        "id": "0xdaa02f23e9373da159f359178a6c318fbf308750a3a1decdff03be2f0e8015b0",
-        "collateralToken": "0x36C02dA8a0983159322a80FFE9F24b1acfF8B570",
-        "collateralDecimals": 6,
-        "feed": "0x809d550fca64d94Bd9F66E60752A544199cfAC3D",
-        "oracle": "0x58c3A484234D869385B56d5196EF293CB1E963c4",
-        "lltv": "915000000000000000",
-        "poolFee": 800,
-        "poolTickSpacing": 5,
-        "poolHooks": "0x0000000000000000000000000000000000000000",
-        "vault": false
-      },
-      {
-        "symbol": "MSTR",
-        "id": "0x7f899ef13755cf52e051e9a9afc986b63badff4e31db0a6dfcf178977df6339b",
-        "collateralToken": "0x851356ae760d987E095750cCeb3bC6014560891C",
-        "collateralDecimals": 18,
-        "feed": "0xf5059a5D33d5853360D16C683c16e67980206f36",
-        "oracle": "0x2224573aA67b3F119c20518F48bA09E5a835EB34",
-        "lltv": "625000000000000000",
-        "poolFee": 3000,
-        "poolTickSpacing": 60,
-        "poolHooks": "0x0000000000000000000000000000000000000000",
-        "vault": false
-      },
-      {
-        "symbol": "NVDA",
-        "id": "0x3704b191df5cca0da1eb84954b92fb9a6838a5b99bb203d2bfd03b60d46516f1",
-        "collateralToken": "0x4A679253410272dd5232B3Ff7cF5dbB88f295319",
-        "collateralDecimals": 18,
-        "feed": "0x7a2088a1bFc9d81c55368AE168C2C02570cB814F",
-        "oracle": "0xE6421EAD1Ba568f8E2BFf68bA06296C9723d6f10",
-        "lltv": "770000000000000000",
-        "poolFee": 500,
-        "poolTickSpacing": 10,
-        "poolHooks": "0x0000000000000000000000000000000000000000",
-        "vault": false
-      }
-    ]
-  },
-  {
     "chainId": 46630,
     "deployedAtBlock": 129128423,
     "morpho": "0x75150280a26Fda23697E4B06fe9DB46A4ce1D2A2",
@@ -90,11 +16,45 @@ export const rawDeployments: RawDeployment[] = [
     "usdg": "0x17BEC468DE58279d5e8Fc73b27913dcD9F88C184",
     "usdgFeed": "0xFae9CB07598c5693fb73940AD0A7aDC23F6e6c92",
     "keeper": "0xed2F6344889DcFeCd9E56cA536035C300c8F00eb",
-    "accountFactory": "0x4C6ae21e12f2962DC74b03469b57F8f1D591C9cE",
-    "accountImplementation": "0x35b79450E94573BE415A6203dC98A7619B170667",
-    "previousAccountFactory": "0x6b61B3f1289814D72e49847051aEEb6eA955Ea0D",
-    "previousAccountImplementation": "0x5C90B01Be58AFd592292B8cf21cF1844B0677FfF",
-    "vaultRouter": "0x8f339Bb0972A450e9F671318A063aaC451052180",
+    "accountFactory": "0xE21D48b6a135DC56a45CF584925b783e7357205b",
+    "accountImplementation": "0x0AE76B33445263A4A45f1EE35fFE77859169060e",
+    "previousAccountFactory": "0x4C6ae21e12f2962DC74b03469b57F8f1D591C9cE",
+    "previousAccountImplementation": "0x35b79450E94573BE415A6203dC98A7619B170667",
+    "accountVersion": 9,
+    "previousAccountVersion": 8,
+    "olderAccountFactories": [
+      {
+        "factory": "0x6b61B3f1289814D72e49847051aEEb6eA955Ea0D",
+        "implementation": "0x5C90B01Be58AFd592292B8cf21cF1844B0677FfF",
+        "version": 7.1
+      },
+      {
+        "factory": "0x34d35a52b73F6f8eC547722fe4358fA6EF1767Ac",
+        "implementation": "0xECcCD668d307a27DBac537f76405f5B89a4A7C49",
+        "version": 7
+      },
+      {
+        "factory": "0xEBae54421f6a9c9B5f5a3635D4c77DacDC2F0931",
+        "implementation": "0xdEDB6B95B079Fd7d6309cD3224556292C8273726",
+        "version": 6
+      },
+      {
+        "factory": "0x7f3A996Cf568ceC87bF3ACe5651066Ab8F70612C",
+        "implementation": "0x2Fb9a09D9C783c45f03575F8eD1522a367273e4D",
+        "version": 5
+      },
+      {
+        "factory": "0x6359d8869Fa849D85DF7E22C14016A17752022cD",
+        "implementation": "0x27cEA2031c1B39F6c865197EF743cdbEAF586669",
+        "version": 4
+      },
+      {
+        "factory": "0x35B185994F5Eb7892E8dd8f30C863bA21691f2f5",
+        "implementation": "0xfCd293B135D41DC1aEC3144b580F4d597f2Fd8f3",
+        "version": 3
+      }
+    ],
+    "vaultRouter": "0xbF8e32AC2c84f062D3910141a586327E38BBc8B1",
     "markets": [
       {
         "symbol": "cbBTC",
@@ -107,7 +67,8 @@ export const rawDeployments: RawDeployment[] = [
         "poolFee": 500,
         "poolTickSpacing": 10,
         "poolHooks": "0x0000000000000000000000000000000000000000",
-        "vault": false
+        "vault": false,
+        "preLiquidation": "0x2c728b7D0E54d6fC47176Af1A57f09Fd3f199DDB"
       },
       {
         "symbol": "spUSDG",
@@ -120,7 +81,8 @@ export const rawDeployments: RawDeployment[] = [
         "poolFee": 0,
         "poolTickSpacing": 0,
         "poolHooks": "0x0000000000000000000000000000000000000000",
-        "vault": true
+        "vault": true,
+        "preLiquidation": "0x0dA87aAcA0Fe265813fb11937a5651BA76bE32fc"
       },
       {
         "symbol": "syrupUSDG",
@@ -133,7 +95,8 @@ export const rawDeployments: RawDeployment[] = [
         "poolFee": 800,
         "poolTickSpacing": 5,
         "poolHooks": "0x0000000000000000000000000000000000000000",
-        "vault": false
+        "vault": false,
+        "preLiquidation": "0x3A9F8773F7913A7c49653a40C5d90761234355bE"
       },
       {
         "symbol": "MSTR",
@@ -146,7 +109,8 @@ export const rawDeployments: RawDeployment[] = [
         "poolFee": 3000,
         "poolTickSpacing": 60,
         "poolHooks": "0x0000000000000000000000000000000000000000",
-        "vault": false
+        "vault": false,
+        "preLiquidation": "0xD55F99BA4651B75196bd0B869dCb47e3fdffE94C"
       },
       {
         "symbol": "NVDA",
@@ -159,7 +123,184 @@ export const rawDeployments: RawDeployment[] = [
         "poolFee": 500,
         "poolTickSpacing": 10,
         "poolHooks": "0x0000000000000000000000000000000000000000",
-        "vault": false
+        "vault": false,
+        "preLiquidation": "0x3cAB79026623bf1d225c1826177ED1F7C15c62b7"
+      }
+    ]
+  },
+  {
+    "chainId": 84532,
+    "deployedAtBlock": 50557974,
+    "morpho": "0xfe4d487C871A725C94f9684979c34cf026456d30",
+    "adaptiveCurveIrm": "0x989ca5F45be583c6AFd5171f21bC500c89e8dD6B",
+    "bundler3": "0xC248D030ED13B9C18082eAc072f2ea0B04B1df37",
+    "generalAdapter1": "0x2525DF9fc932580F348Bd5E279a207bF3a5AFcD3",
+    "poolManager": "0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408",
+    "v4Quoter": "0x4A6513c898fe1B2d0E78d3b0e0A4a151589B1cBa",
+    "universalRouter": "0x188b2F7D6A43998e81d2B6eFdC4e1c13435fc914",
+    "marketMaker": "0x339C65E88c2E2795D2521CE8146311506eD25De8",
+    "usdg": "0xFae9CB07598c5693fb73940AD0A7aDC23F6e6c92",
+    "usdgFeed": "0x06616060B6Ca48Cf23Ee8e8324e032d59A9A79E0",
+    "keeper": "0xed2F6344889DcFeCd9E56cA536035C300c8F00eb",
+    "accountFactory": "0xCC5DDf49e8d8Aa7D224867dAA76B0771Facac012",
+    "accountImplementation": "0x4F1183215465C4796DE8c7a894Da90E7e9ec9e66",
+    "previousAccountFactory": null,
+    "previousAccountImplementation": null,
+    "accountVersion": 9,
+    "previousAccountVersion": null,
+    "olderAccountFactories": [],
+    "vaultRouter": null,
+    "loanSymbol": "USDC",
+    "faucet": "0x17BEC468DE58279d5e8Fc73b27913dcD9F88C184",
+    "mirrorRouter": "0xE27de4ab63340f5404B2c332CfEDA104be0E6e3A",
+    "irmKind": "mirror",
+    "mirrorChainId": 8453,
+    "mirrorMorpho": "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb",
+    "mirrorLoanFeed": "0x7e860098F58bBFC8648a4311b374B1D669a2bc6B",
+    "markets": [
+      {
+        "symbol": "AAPLc",
+        "id": "0xb25a4c886c14abd9898f8b8de083a6688fc3ed7faab5a0383c92f96a438b3d23",
+        "collateralToken": "0xb200000000000000000000D0394F8aC8b62b5536",
+        "collateralDecimals": 8,
+        "feed": "0x89c1e6c867D7D0Db7afD6C03184Fe1eD6e01F2e8",
+        "oracle": "0xF77235d7356e3153ec3dBdD82b2c3eF34c5E82DB",
+        "lltv": "625000000000000000",
+        "poolFee": 500,
+        "poolTickSpacing": 10,
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false,
+        "preLiquidation": "0x5870129139A7C59696C5B2CB719891cd9eA14462",
+        "b20": true,
+        "mirrorMarketId": "0xae1a30486234bf7e7ac166c7c03d9bc5f2cd8a39be2c48e73c665ac7148c3c28",
+        "mirrorFeed": "0x787f13dEa48Db0897CbCDD985de77809D837F988",
+        "mirrorToken": "0xb200000000000000000000C2e324d24d7eEcd1fb"
+      },
+      {
+        "symbol": "AMZNc",
+        "id": "0x0f343b47bb0bb1e072cbf8a0601198684a5f1d14b0c118602f7c968051de9c43",
+        "collateralToken": "0xB200000000000000000000278C90eeC95eBabadB",
+        "collateralDecimals": 8,
+        "feed": "0x958f6603427B7d5660640ae7CBF0b8f9D85692EA",
+        "oracle": "0xD2E7797b1aED02d6E213E213010fDcDa0699Ac84",
+        "lltv": "625000000000000000",
+        "poolFee": 100,
+        "poolTickSpacing": 1,
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false,
+        "preLiquidation": "0x08aa3b31804C610b4EAC6154ce7635BF30538406",
+        "b20": true,
+        "mirrorMarketId": "0xcca091ada0a486dd74743ab5f1b1b972adefaad357e2634fd7362a0d798dcd42",
+        "mirrorFeed": "0x06A8E4b3aBB3B7543d8396FB2B763d22820cB295",
+        "mirrorToken": "0xb200000000000000000000d9192b6B456483C2E8"
+      },
+      {
+        "symbol": "deSPXA",
+        "id": "0xef9ec35be7e756cc5c87fe1237e6cd2bc112c4c03f596410dd9f9c65932dbc8a",
+        "collateralToken": "0x4Ee925c7F97f3C9C05c6E92672F1280f5f7084AD",
+        "collateralDecimals": 18,
+        "feed": "0xB1b736b4e60C93096ED350D855182257363Ea092",
+        "oracle": "0x912982bFF7115e71AD58418921D8A892b051Bfe5",
+        "lltv": "770000000000000000",
+        "poolFee": 500,
+        "poolTickSpacing": 10,
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false,
+        "preLiquidation": "0x98a5038F0598B066177478DB59085Bc07823f205",
+        "b20": false,
+        "mirrorMarketId": "0x4440abd9eff38ebf76b8f64c074682acef8c89e77555075478a7582883206604",
+        "mirrorFeed": "0x97165Ad36D96567a521958cc46914160B968752b",
+        "mirrorToken": "0x9c5C365e764829876243d0b289733B9D2b729685"
+      },
+      {
+        "symbol": "METAc",
+        "id": "0xd3dfd15ff3999ea8435628152716d906418869f6f9eba212b349c5d138f1ce5a",
+        "collateralToken": "0xB2000000000000000000009bF92a4fDe0FFb692E",
+        "collateralDecimals": 8,
+        "feed": "0xDBe9611785f824E06897b798b533EAd06Ac0C0e3",
+        "oracle": "0x126D64c7B152b82866F8a93Bfec62Ec217387014",
+        "lltv": "625000000000000000",
+        "poolFee": 700,
+        "poolTickSpacing": 10,
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false,
+        "preLiquidation": "0x51F2a63F0777A6B023A7E2200Dbf3c43C7597AAf",
+        "b20": true,
+        "mirrorMarketId": "0x44b343b5087c0bd34207cb5c199f12030777bf6b8c0a128438246f1212f37ca5",
+        "mirrorFeed": "0x6526aE6797A76123638b863AeE4dD27Ba4E4b27D",
+        "mirrorToken": "0xb2000000000000000000008bC8786B856E61707C"
+      },
+      {
+        "symbol": "MSFTc",
+        "id": "0x3be0d9eed3a3035c34c65b1b3d8ab01015c51f33dd673bc4835ee01ef05b3e1c",
+        "collateralToken": "0xb2000000000000000000002779d62f72Bc39E7AA",
+        "collateralDecimals": 8,
+        "feed": "0x8cf51ed532DD28fA2D9c5EE137780a4e8766420E",
+        "oracle": "0xC4B4f2E3c8535bb91d0fb89cf25AF2F420A0FD75",
+        "lltv": "625000000000000000",
+        "poolFee": 1100,
+        "poolTickSpacing": 20,
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false,
+        "preLiquidation": "0x77D49194d08C8D22bD14BF2eCD72C98A9658e412",
+        "b20": true,
+        "mirrorMarketId": "0x4f9329a87a70e722cdab07b3647ef705671b25079d4f3bae559be5cfe12a7318",
+        "mirrorFeed": "0xeB10A6c9aa7E537aEd766C08c35Dae35B321b18c",
+        "mirrorToken": "0xB200000000000000000000Ab99cFa739E253872B"
+      },
+      {
+        "symbol": "NVDAc",
+        "id": "0x7e716314f09ddd33c6e8fd66cad4f237a568596d9d9b51768411f359afe7c2e5",
+        "collateralToken": "0xb2000000000000000000001e106D2b7fCD023772",
+        "collateralDecimals": 8,
+        "feed": "0x9420db64bB92E9019CBfAaB5a3eBEb4A2166e70f",
+        "oracle": "0xE2C6da0D619028b4aD920b390C7B36E702b76fc6",
+        "lltv": "625000000000000000",
+        "poolFee": 400,
+        "poolTickSpacing": 10,
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false,
+        "preLiquidation": "0x67753eA77F6a0636f685661ed7Ec75170967Bf57",
+        "b20": true,
+        "mirrorMarketId": "0xb4b42dd66cef25614b94510a910d54b2c148e7621d22b4271566724beda63d13",
+        "mirrorFeed": "0x04689a41629776563E6822F76f2e57D148d28513",
+        "mirrorToken": "0xb20000000000000000000078ee7ce2fE4908108C"
+      },
+      {
+        "symbol": "SPCXc",
+        "id": "0x500507b73471262724e0734057405375cade41a9f7847db8d93751a8cbc1dc2d",
+        "collateralToken": "0xB20000000000000000000009B15906965b1824f1",
+        "collateralDecimals": 8,
+        "feed": "0xec1520cc07538e4F99e522649e4864E099081294",
+        "oracle": "0xBB7A54AB978c6D8cA7a5B2476C2B93B789031660",
+        "lltv": "625000000000000000",
+        "poolFee": 100,
+        "poolTickSpacing": 1,
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false,
+        "preLiquidation": "0x1Ed6632Db92C0C2AfE24E790F885686aBAF87644",
+        "b20": true,
+        "mirrorMarketId": "0xce983b9ee6344e16ebbcc66812f23caafc63ae83fcc14fa29b66c7e69e9cecf6",
+        "mirrorFeed": "0x6A634B235903C4ad6376892180d6fF8612e3Fa68",
+        "mirrorToken": "0xb2000000000000000000007b9fcbd005511aCBd5"
+      },
+      {
+        "symbol": "TSLAc",
+        "id": "0xad54a168e4f4d3d746f79523c7afbe5727e4a930f63f4aa8f0543a80bb0d8026",
+        "collateralToken": "0xB200000000000000000000585471eB7aa3aaC2D2",
+        "collateralDecimals": 8,
+        "feed": "0x9F8FFa7c76Fd5d1329C3742EeaD73FdfBC33C692",
+        "oracle": "0x09fab9aA0Ad96f13A3f50b1Ad282c8D6500FeF1F",
+        "lltv": "625000000000000000",
+        "poolFee": 1800,
+        "poolTickSpacing": 30,
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false,
+        "preLiquidation": "0x0ee99b5ffb5A2970e36bD84DA0Cb6C9E74Fb08D2",
+        "b20": true,
+        "mirrorMarketId": "0xc819df1685193012fc1d189e4ae22f6658442805f121303aebb04c81bd6d55d5",
+        "mirrorFeed": "0xFaf869185383a24F8cb00e27BdA6b63B9905DCb4",
+        "mirrorToken": "0xb2000000000000000000001e800a7f5189430cD0"
       }
     ]
   }

@@ -2,27 +2,48 @@ import { connectorsForWallets, type Wallet, type WalletList } from "@rainbow-me/
 import {
   coinbaseWallet,
   injectedWallet,
-  metaMaskWallet,
   phantomWallet,
   rabbyWallet,
   rainbowWallet,
   trustWallet,
   walletConnectWallet,
 } from "@rainbow-me/rainbowkit/wallets";
-import { localAnvil, robinhoodTestnet } from "@skate/sdk";
+import { baseSepolia, localAnvil, robinhoodMainnet, robinhoodTestnet } from "@skate/sdk";
 import { createWalletClient, type Chain } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { createConfig, createConnector, http, type CreateConnectorFn } from "wagmi";
+import { createConfig, createConnector, type CreateConnectorFn } from "wagmi";
 import { mock } from "wagmi/connectors";
 import { ANVIL_ACCOUNT, DEV_WALLET_PK, ENABLE_ANVIL, ROBINHOOD_RPC_URL, WALLETCONNECT_PROJECT_ID } from "./env";
+import { rpcTransport, type ViewNetwork } from "./network";
+import type { NetworkStatus } from "./skate";
 
-/** Anvil first when enabled: the mock connector talks to chains[0]'s RPC. */
-export const chains = (ENABLE_ANVIL ? [localAnvil, robinhoodTestnet] : [robinhoodTestnet]) as [Chain, ...Chain[]];
+/** The app's chains. Anvil first when enabled: the mock connector talks to chains[0]'s RPC. */
+export const chains = (ENABLE_ANVIL ? [localAnvil, robinhoodTestnet, baseSepolia] : [robinhoodTestnet, baseSepolia]) as [Chain, ...Chain[]];
 
-/** Chain used for reads while no wallet is connected (or the wallet is on an unsupported chain). */
+/**
+ * Chains wagmi knows but the app never reads or sends on: mainnet, which the mainnet view reads through its own client
+ * (lib/mainnet.ts). Knowing it, a wallet there isn't "unsupported" to RainbowKit; the testnet app still treats it as
+ * the wrong network (useNetwork looks at `chains` only).
+ */
+const readOnlyChains: Chain[] = [robinhoodMainnet];
+const allChains = [...chains, ...readOnlyChains] as [Chain, ...Chain[]];
+
+/** Robinhood Chain testnet's place in the app (anvil's when enabled): the default view's chain. */
 export const defaultChainId = chains[0].id;
 
-const rpcUrl = (c: Chain) => (c.id === robinhoodTestnet.id && ROBINHOOD_RPC_URL) || c.rpcUrls.default.http[0];
+/** The chain each view of the app reads and sends on (mainnet's view reads Robinhood mainnet through lib/mainnet.ts). */
+export function viewChainId(view: ViewNetwork): number {
+  return view === "base" ? baseSepolia.id : view === "mainnet" ? robinhoodMainnet.id : defaultChainId;
+}
+
+/** The view a chain the app trades on belongs to, or null for one it doesn't. */
+export function viewForChain(chainId: number): ViewNetwork | null {
+  if (chainId === baseSepolia.id) return "base";
+  return chains.some((c) => c.id === chainId) ? "testnet" : null;
+}
+
+/** The build's RPC for a chain (VITE_ROBINHOOD_RPC_URL, testnet only). */
+const buildRpc = (c: Chain) => (c.id === robinhoodTestnet.id && ROBINHOOD_RPC_URL) || undefined;
 
 /** Remembers whether a dev wallet was connected, so it reconnects across reloads only then. */
 const flagStore = (key: string) => ({
@@ -126,7 +147,7 @@ const devKeyWallet = (): Wallet => {
           },
           async getClient({ chainId } = {}) {
             const chain = config.chains.find((c) => c.id === chainId) ?? config.chains[0];
-            return createWalletClient({ account, chain, transport: http(rpcUrl(chain)) });
+            return createWalletClient({ account, chain, transport: rpcTransport(chain, buildRpc(chain)) });
           },
         } as typeof base;
       }),
@@ -139,8 +160,8 @@ const wallets: WalletList = [
     wallets: [
       ...(DEV_WALLET_PK ? [devKeyWallet] : []),
       ...(ENABLE_ANVIL ? [anvilWallet] : []),
+      // No metaMaskWallet: the MetaMask SDK's licence is non-commercial, and EIP-6963 discovery lists the extension.
       injectedWallet,
-      metaMaskWallet,
       rabbyWallet,
       coinbaseWallet,
       // Phantom is injected-only, so it needs no WalletConnect id.
@@ -181,15 +202,10 @@ const connectors = connectorsForWallets(wallets, {
   projectId: WALLETCONNECT_PROJECT_ID || "00000000000000000000000000000000",
 }).map(deferSdk);
 
-const transports = Object.fromEntries(
-  chains.map((c) => [
-    c.id,
-    http(c.id === robinhoodTestnet.id && ROBINHOOD_RPC_URL ? ROBINHOOD_RPC_URL : undefined, { batch: true }),
-  ]),
-);
+const transports = Object.fromEntries(allChains.map((c) => [c.id, rpcTransport(c, buildRpc(c), { batch: true })]));
 
 export const wagmiConfig = createConfig({
-  chains,
+  chains: allChains,
   connectors,
   transports,
   pollingInterval: 2_000,
@@ -202,16 +218,31 @@ declare module "wagmi" {
   }
 }
 
+const explorer = (chainId: number) => allChains.find((x) => x.id === chainId)?.blockExplorers?.default.url ?? null;
+
 export function explorerTxUrl(chainId: number, hash: string): string | null {
-  const c = chains.find((x) => x.id === chainId);
-  const base = c?.blockExplorers?.default.url;
+  const base = explorer(chainId);
   return base ? `${base}/tx/${hash}` : null;
 }
 
 export function explorerAddressUrl(chainId: number, address: string): string | null {
-  const c = chains.find((x) => x.id === chainId);
-  const base = c?.blockExplorers?.default.url;
+  const base = explorer(chainId);
   return base ? `${base}/address/${address}` : null;
 }
 
-export const chainName = (chainId: number) => chains.find((c) => c.id === chainId)?.name ?? `Chain ${chainId}`;
+export const explorerHomeUrl = explorer;
+
+export const chainName = (chainId: number) => allChains.find((c) => c.id === chainId)?.name ?? `Chain ${chainId}`;
+
+/**
+ * What the header does about the wallet's chain in each view. The mainnet view is read-only, so any chain is fine
+ * there and its explorer is mainnet's; the app on a testnet asks a wallet on any other chain to switch to that one.
+ */
+export function walletChainPlan(
+  view: ViewNetwork,
+  status: NetworkStatus["kind"],
+  readChainId: number,
+): { switchTo: number | null; explorerChainId: number } {
+  if (view === "mainnet") return { switchTo: null, explorerChainId: robinhoodMainnet.id };
+  return { switchTo: status === "unsupported" ? readChainId : null, explorerChainId: readChainId };
+}

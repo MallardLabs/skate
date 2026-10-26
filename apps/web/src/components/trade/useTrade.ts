@@ -11,8 +11,14 @@ import {
   StalePriceError,
   toHuman,
   type ChunkPlan,
+  type Holder,
   type IncreasePlan,
+  type MarketSnapshot,
+  type Quoter,
+  type SignedAuthorization,
+  type SkateDeployment,
   type SkateMarket,
+  type TxRequest,
   type UserPosition,
 } from "@skate/sdk";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
@@ -20,21 +26,26 @@ import { useCallback, useMemo, useState } from "react";
 import { parseUnits, type Address } from "viem";
 import { friendlyError } from "../../lib/errors";
 import { EARN_REF_LEV } from "../../lib/earn";
-import { fmtLev } from "../../lib/format";
-import { authorizeNonceFor, openTx, spenderFor } from "../../lib/positionTx";
+import { fmtLev, fmtUsd } from "../../lib/format";
+import { addFeeBps, assertMatchesPreview, authorizeNonceFor, openTx, planShownIncrease, spenderFor, type ShownAdd } from "../../lib/positionTx";
 import {
+  belongsTo,
   hasPosition,
+  isCurrentHolder,
   isYieldMarket,
   increaseOptions,
   tradeFeeBpsFor,
   useHolder,
+  useMarketViews,
   useNetwork,
-  usePositions,
   useQuoter,
   useRefreshSkate,
   useSkateClient,
+  useKeeperGate,
   useSnapshots,
+  useTrimState,
   useWalletState,
+  type MarketViews,
 } from "../../lib/skate";
 import { useTxRunner } from "../../lib/tx";
 import { saveOrderMeta, useHasLiveOrder, type OrderMeta } from "../../lib/orders";
@@ -97,6 +108,72 @@ function chunkAsPlan(c: ChunkPlan, addC: bigint, addU: bigint, oraclePrice: bigi
   };
 }
 
+/** An add as the user approved it: what, where, and what the preview showed. */
+export interface AddOrder {
+  deployment: SkateDeployment;
+  market: SkateMarket;
+  /** The current holder: new money goes nowhere else. */
+  holder: Holder;
+  asset: DepositAsset;
+  amountRaw: bigint;
+  lev: number;
+  slip: number;
+  /** As a chunk order (the account's openChunked) rather than one trade. */
+  chunked: boolean;
+  shown: ShownAdd;
+}
+
+/** Fresh chain reads for a build, and the quoter. */
+export interface AddReads {
+  snapshot: () => Promise<MarketSnapshot>;
+  position: (snap: MarketSnapshot) => Promise<UserPosition>;
+  quoter: Quoter;
+}
+
+/**
+ * Re-plan an add on fresh chain state, so its amounts match the block it lands in, and turn it into the transaction.
+ * It refuses anything the user didn't approve: a holder other than the current one, skate9's fee above the one shown
+ * (the open signs today's as its cap), or a plan that borrows or lands more than a hair off the preview. A v9 open
+ * carries the plan's LTV ceiling.
+ */
+export async function buildAdd(o: AddOrder, reads: AddReads, authorization?: SignedAuthorization): Promise<{ tx: TxRequest; meta: OrderMeta | null }> {
+  const { deployment: d, market, holder: h } = o;
+  if (!isCurrentHolder(d, h)) throw new Error("Open on the current account. Move this position first.");
+  const fresh = await reads.snapshot();
+  const position = await reads.position(fresh);
+  const p = {
+    snap: fresh,
+    position,
+    addCollateral: o.asset === "collateral" ? o.amountRaw : 0n,
+    addLoan: o.asset === "loan" ? o.amountRaw : 0n,
+    targetLeverage: o.lev,
+    slippageBps: o.slip,
+    ...increaseOptions(fresh),
+    tradeFeeBps: addFeeBps(o.shown, tradeFeeBpsFor(fresh, h)),
+    quoter: reads.quoter,
+  };
+  if (o.chunked && h.kind === "account") {
+    const c = await planChunks(p);
+    if (!c) throw new Error("Nothing to buy");
+    assertMatchesPreview(o.shown, { borrowAssets: c.first.borrowAssets + c.rest.borrowAssets, leverage: c.preview.metrics.leverage });
+    // The island shows the order's leverage and expected saving; the chain only knows amounts.
+    const meta = { symbol: market.symbol, lev: o.lev, chunks: c.chunks, saving: c.saving.toString(), placedAt: Date.now() };
+    return { tx: accountOpenChunkedTx({ deployment: d, market, account: h }, c), meta };
+  }
+  const plan = await planShownIncrease(o.shown, p);
+  return { tx: openTx(d, market, h, plan, authorization), meta: null };
+}
+
+/**
+ * Whether an add may go to `holder` for `wallet`: never a holder or positions left from the last wallet (A:H674), and
+ * only the current holder. The positions behind the form may be the same wallet's last answer while a refresh loads
+ * (every snapshot refresh): that's fine, the build reads the position fresh.
+ */
+export function maySend(d: SkateDeployment, wallet: Address, holder: Holder, views: { data?: MarketViews | null }): boolean {
+  const shown = views.data?.current.holder;
+  return belongsTo(d, wallet, holder) && isCurrentHolder(d, holder) && (!shown || belongsTo(d, wallet, shown));
+}
+
 export interface PlanProblem {
   lead: string;
   body?: string;
@@ -125,15 +202,21 @@ export function useTrade(market: SkateMarket) {
   const client = useSkateClient(chainId);
   const snaps = useSnapshots();
   const snap = snaps.data?.[market.symbol];
-  const positions = usePositions();
-  const view = positions.data?.find((p) => p.market.symbol === market.symbol);
+  const views = useMarketViews(market.symbol);
+  // New money always goes to the current holder (the skate9 account, or the wallet on a deployment without accounts),
+  // whoever else holds this market: anyone can put dust in the wallet or an old account.
+  const primary = useHolder();
+  const holder = primary.data;
+  const view = views.data?.current.holder.address === holder?.address ? views.data?.current : undefined;
   const existing = view?.position;
   const position = existing ?? ZERO;
-  // New money goes where this market's position lives: the skate9 account, or the wallet for an older position.
-  const primary = useHolder();
-  const holder = view?.holder ?? primary.data;
-  // skate9's fee on each trade: charged by the current account version only.
+  // skate9's fee on each trade: the current account version's.
   const tradeFeeBps = snap ? tradeFeeBpsFor(snap, holder) : 0;
+  // The account's owner switched trims off on this market: an open keeps them off.
+  const trimState = useTrimState(holder?.kind === "account" && holder.deployed ? holder.address : undefined, market, !!snap?.trims);
+  const trimsOff = !!trimState.data?.off;
+  // What the keeper holds: chunk fills out of a session market's hours, and anything while the chain lags.
+  const gate = useKeeperGate(snap);
   const wallet = useWalletState(market, holder);
   const quoter = useQuoter();
   const refresh = useRefreshSkate();
@@ -207,10 +290,10 @@ export function useTrade(market: SkateMarket) {
   });
   // The account takes one order per market: while one is filling, this trade can only go out at once.
   const orderLive = useHasLiveOrder(holder?.kind === "account" ? market.id : undefined);
-  // Chunks need a skate9 account (the keeper fills the rest through it).
+  // Chunks need a skate9 account (the keeper fills the rest through it, on Robinhood Chain testnet and Base Sepolia).
   const chunkable = holder?.kind === "account" && !orderLive;
-  // This market's position is still held by the wallet (from before accounts): it has to move to get chunks.
-  const walletHeld = holder?.kind === "wallet" && !!deployment?.accounts && !!existing && hasPosition(existing);
+  // Another holder of this market (the wallet, an older account): a separate position, moved or closed in Portfolio.
+  const elsewhere = views.data?.others[0] ?? null;
   const chunkQuery = useQuery({
     queryKey: ["chunks", chainId, market.symbol, settled, snap?.timestamp.toString(), position.collateral.toString(), position.borrowShares.toString()],
     enabled: chunkable && !!snap && !!quoter && BigInt(settled.amountRaw) > 0n,
@@ -273,8 +356,9 @@ export function useTrade(market: SkateMarket) {
   else if (overBalance) disabledReason = `Not enough ${token.symbol}`;
   else if (route === "now" && plan.isError && !plan.isFetching) disabledReason = "Can't open right now";
   else if (!planCurrent) disabledReason = "Calculating…";
-  else if (liquidityShort) disabledReason = "Not enough liquidity";
-  else if (wallet.isPending) disabledReason = "Loading…";
+  // The summary's Borrowable row says what's missing; the button says what's there (Base's mirror markets lend little).
+  else if (liquidityShort) disabledReason = `Only ${fmtUsd(Number(snap.liquidity) / 1e6, { cents: Number(snap.liquidity) < 100e6 })} to borrow`;
+  else if (wallet.isPending || (!!address && !views.data)) disabledReason = "Loading…";
 
   // When chunks can take a trade that's too big for one, that's an offer, not a problem.
   const problem = plan.isError && amountRaw > 0n && route === "now" ? planProblem(plan.error, lev, market.symbol) : null;
@@ -283,10 +367,24 @@ export function useTrade(market: SkateMarket) {
   const loop = isYieldMarket(market.symbol);
   const submit = () => {
     if (!address || !client || !deployment || !wallet.data || !quoter || !planData || !holder || disabledReason) return false;
+    // Never a holder left over from the last wallet (A:H674), and only the one new money goes to.
+    if (!maySend(deployment, address as Address, holder, views)) return false;
     const h = holder;
     const w = wallet.data;
     const met = planData.preview.metrics;
     const chunked = route === "chunks" && h.kind === "account" && !!chunk;
+    // What the user approved: the build refuses a higher fee or a plan that moved.
+    const order: AddOrder = {
+      deployment,
+      market,
+      holder: h,
+      asset,
+      amountRaw,
+      lev,
+      slip,
+      chunked,
+      shown: { feeBps: settled.tradeFeeBps, borrowAssets: planData.args.borrowAssets, leverage: met.leverage },
+    };
     // The island's leverage and saving for a chunk order, written only once the order is on chain.
     let meta: OrderMeta | null = null;
     setTx({
@@ -316,38 +414,17 @@ export function useTrade(market: SkateMarket) {
         if (meta) saveOrderMeta(h.address, market.id, meta);
       },
       build: async (authorization) => {
-        // Re-plan against fresh chain state so amounts match the block the transaction lands in.
-        const fresh = await readMarketSnapshot(client, deployment, market);
-        const pos = await readPosition(client, deployment, fresh, h.address);
-        if (chunked && h.kind === "account") {
-          const c = await planChunks({
-            snap: fresh,
-            position: pos,
-            addCollateral: asset === "collateral" ? amountRaw : 0n,
-            addLoan: asset === "loan" ? amountRaw : 0n,
-            targetLeverage: lev,
-            slippageBps: slip,
-            ...increaseOptions(fresh),
-            tradeFeeBps: tradeFeeBpsFor(fresh, h),
+        const built = await buildAdd(
+          order,
+          {
+            snapshot: () => readMarketSnapshot(client, deployment, market),
+            position: (fresh) => readPosition(client, deployment, fresh, h.address),
             quoter,
-          });
-          if (!c) throw new Error("Nothing to buy");
-          // The island shows the order's leverage and expected saving; the chain only knows amounts.
-          meta = { symbol: market.symbol, lev, chunks: c.chunks, saving: c.saving.toString(), placedAt: Date.now() };
-          return accountOpenChunkedTx({ deployment, market, account: h }, c);
-        }
-        const p = await planIncrease({
-          snap: fresh,
-          position: pos,
-          addCollateral: asset === "collateral" ? amountRaw : 0n,
-          addLoan: asset === "loan" ? amountRaw : 0n,
-          targetLeverage: lev,
-          slippageBps: slip,
-          ...increaseOptions(fresh),
-          tradeFeeBps: tradeFeeBpsFor(fresh, h),
-          quoter,
-        });
-        return openTx(deployment, market, h, p, authorization);
+          },
+          authorization,
+        );
+        meta = built.meta;
+        return built.tx;
       },
     });
     return true;
@@ -357,10 +434,14 @@ export function useTrade(market: SkateMarket) {
     market,
     chainId,
     deployment,
-    /** Who takes this trade: the skate9 account, or the wallet for an older position. */
+    /** Who takes this trade: the current skate9 account (the wallet on a deployment without accounts). */
     holder,
-    /** skate9's fee on this trade, in bps (0 for the wallet or an older account). */
+    /** skate9's fee on this trade, in bps (0 for the wallet). */
     tradeFeeBps,
+    /** Trims are switched off on this market: the summary doesn't show where they'd start. */
+    trimsOff,
+    /** Why chunk fills would wait now, and a word for opens while the chain lags (null when nothing holds them). */
+    gate,
     snap,
     snapsError: snaps.isError && !snap,
     wallet: wallet.data,
@@ -396,7 +477,8 @@ export function useTrade(market: SkateMarket) {
     setRoute: setRoutePick,
     /** One trade's plan, for the route row's "Now" side. */
     single: singleData,
-    walletHeld,
+    /** Another holder's position in this market, kept apart from this trade (moved or closed in Portfolio). */
+    elsewhere,
     /** This market already has a chunk order filling, so only one trade is offered. */
     orderLive,
     problem,

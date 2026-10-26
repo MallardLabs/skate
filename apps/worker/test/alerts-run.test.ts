@@ -7,7 +7,7 @@ import { asKv, fakeKv, type FakeKv } from './fake-kv';
 // The chain side is mocked: these tests cover the run loop (state, sends, cooldown, cleanup), not RPC reads.
 const health = vi.hoisted(() => ({ positions: new Map<string, PositionHealth[]>() }));
 vi.mock('../src/alerts/chain', () => ({
-  alertsDeployment: () => ({ chainId: 46630, markets: [] }),
+  alertsChains: () => [{ chain: { id: 46630, kvPrefix: '' }, d: { chainId: 46630, markets: [] } }],
   alertsClient: () => ({}),
   readHealth: async (_client: unknown, _d: unknown, addresses: string[]) => ({
     byAddress: new Map(addresses.map((a) => [a, health.positions.get(a) ?? []])),

@@ -7,14 +7,23 @@ import {
   VaultLiquidityError,
   vaultRouterAbi,
 } from "@skate/sdk";
-import { BaseError, decodeErrorResult, type Hex, UserRejectedRequestError } from "viem";
+import { BaseError, decodeErrorResult, parseAbi, type Hex, UserRejectedRequestError } from "viem";
 import { isYieldMarket } from "./skate";
 
 const errorAbi = [
   ...universalRouterAbi,
   ...accountAbi.filter((x) => x.type === "error"),
-  // The vault router's own refusals (its TooLittleReceived is the account's, by signature).
-  ...vaultRouterAbi.filter((x) => x.type === "error" && x.name !== "TooLittleReceived"),
+  // The vault router's own refusals (its TooLittleReceived and NothingToDo are the account's, by signature).
+  ...vaultRouterAbi.filter((x) => x.type === "error" && x.name !== "TooLittleReceived" && x.name !== "NothingToDo"),
+  // The account's callback and setup guards, and the factory's admin checks: rare, but named when they happen.
+  ...parseAbi([
+    "error NotMorpho()",
+    "error UnexpectedCallback()",
+    "error AlreadyInitialized()",
+    "error ZeroAddress()",
+    "error FeeTooHigh()",
+    "error NotPreLiquidation()",
+  ]),
   { type: "error", name: "Error", inputs: [{ name: "message", type: "string" }] },
 ] as const;
 
@@ -31,8 +40,22 @@ function findRevertData(e: unknown): Hex | undefined {
   return undefined;
 }
 
-function fromRevertString(msg: string): string {
+/** Morpho's own revert strings for a move: its flash loan pays from the USDG it holds idle, and the permission. */
+function moveMessage(m: string): string | null {
+  if (m.includes("transfer reverted")) return MORPHO_SHORT;
+  if (m.includes("unauthorized")) return SIGN_AGAIN;
+  return null;
+}
+
+/** A move borrows the whole debt from Morpho for a moment, which only the USDG Morpho holds idle can fund. */
+const MORPHO_SHORT = "Not enough USDG in Morpho to move this now. Try later.";
+/** The signatures a move carries were used (or overtaken) before it landed: v9's NotAuthorized, or v8's Morpho refusal. */
+export const SIGN_AGAIN = "Signatures already used. Sign again.";
+
+function fromRevertString(msg: string, ctx: ErrorContext = {}): string {
   const m = msg.toLowerCase();
+  const move = ctx.move ? moveMessage(m) : null;
+  if (move) return move;
   const hit = Object.entries(morphoErrors).find(([k]) => m.includes(k));
   if (hit) return hit[1];
   if (m.includes("sparkvault/insufficient-liquidity")) return VAULT_SHORT;
@@ -53,11 +76,16 @@ function deviationMessage(ctx: ErrorContext): string {
     return ctx.exit
       ? `Pool is below ${ctx.symbol}'s rate. Close with your USDG instead, or wait.`
       : `Pool price is too far from ${ctx.symbol}'s rate. Try a smaller amount or wait.`;
-  return "Pool price is too far from the oracle. Try a smaller amount or wait.";
+  return ctx.exit
+    ? "Pool price is too far from the oracle. Close with your USDG instead, or wait."
+    : "Pool price is too far from the oracle. Try a smaller amount or wait.";
 }
 
-/** The skate9 account's (and its factory's) own refusals, in words. */
-function accountMessage(name: string, ctx: ErrorContext): string | null {
+/**
+ * The skate9 account's (and its factory's) own refusals, in words. Price refusals only ever block adding: they make
+ * no promise about closing, which a sale far under the oracle can't always do.
+ */
+function accountMessage(name: string, ctx: ErrorContext): string {
   const sym = ctx.symbol ?? "The";
   switch (name) {
     case "TooLittleReceived":
@@ -66,15 +94,15 @@ function accountMessage(name: string, ctx: ErrorContext): string | null {
     case "PoolBelowOracle":
       return "Pool trades far under the oracle, so the price may be stale. Try again later.";
     case "StalePrice":
-      return `${sym} price is too old to add leverage. Closing still works.`;
+      return `${sym} price is too old to add leverage. Try again when it updates.`;
     case "PricePaused":
-      return `${sym} price is paused by its issuer. Closing still works.`;
+      return `${sym} price is paused by its issuer. Try again when it's back.`;
     case "OracleUnavailable":
-      return "Price unavailable. Closing still works.";
+      return "Price unavailable. Try again later.";
     case "MarketNotListed":
       return "This market is closed to new positions.";
     case "LtvTooHigh":
-      return "Would go past the order's LTV limit.";
+      return "Would land above your LTV limit. Nothing was traded.";
     case "PositionMoved":
       return "Route touched your position. Nothing was traded.";
     case "ReservedSpent":
@@ -87,21 +115,52 @@ function accountMessage(name: string, ctx: ErrorContext): string | null {
       return "Price limit is too wide.";
     case "NotSuccessor":
       return "Move isn't ready yet. Try again later.";
+    case "FeeAboveMax":
+      return "skate9's fee went up. Check the new preview.";
+    case "Expired":
+      return "Took too long. Nothing was traded.";
+    case "NotOwner":
+      return "This account belongs to another wallet. Switch wallets and try again.";
+    case "NoOrder":
+      return "No order is filling here.";
+    case "TooSoon":
+      return "Too soon for the next chunk.";
+    case "NotExpired":
+      return "This order hasn't run out yet.";
+    case "NotKeeper":
+      return "Only skate9's keeper fills chunks.";
+    case "RevokeFailed":
+      return "Permission wasn't handed back. Nothing moved.";
+    case "RouterNotAllowed":
+      return "Route isn't allowed. Nothing was traded.";
+    case "NotAuthorized":
+      return SIGN_AGAIN;
+    case "SessionClosed":
+      return "Market is closed. Fills resume when it opens.";
+    case "BadDelay":
+      return "Too soon for this change.";
+    case "BadGuard":
+      return "This market's price guard isn't set.";
+    case "Reentrancy":
+      return "Refused a nested call. Nothing was traded.";
+    // The account's, and the vault router's (same selector): nothing to deposit, sell, repay or move.
+    case "NothingToDo":
+      return ctx.move ? "Nothing left to move here." : "Nothing to change here.";
     case "LeftoverBalance":
     case "NotPaid":
-    case "NothingToDo":
     case "NoMinimum":
     case "InvalidReceiver":
       return "Vault refused the deposit or redeem. Nothing was traded.";
     default:
-      return null;
+      return `Refused (${name}). Nothing was traded.`;
   }
 }
 
-/** Which market an action is on, and whether it reduces the position. */
+/** Which market an action is on, whether it reduces the position, and whether it's a move into the account. */
 export interface ErrorContext {
   symbol?: string;
   exit?: boolean;
+  move?: boolean;
 }
 
 /** Turn wallet / RPC / revert errors into one plain sentence that says what happened and what to do. */
@@ -143,14 +202,15 @@ export function friendlyError(e: unknown, ctx: ErrorContext = {}): string {
       if (decoded.errorName === "TransactionDeadlinePassed") {
         return "Transaction expired. Nothing was traded.";
       }
-      if (decoded.errorName === "Error") return fromRevertString(String(decoded.args[0]));
-      const account = accountMessage(decoded.errorName, ctx);
-      if (account) return account;
+      if (decoded.errorName === "Error") return fromRevertString(String(decoded.args[0]), ctx);
+      return accountMessage(decoded.errorName, ctx);
     } catch {
       /* not an error we know how to decode */
     }
   }
 
+  const move = ctx.move ? moveMessage(text) : null;
+  if (move) return move;
   const hit = Object.entries(morphoErrors).find(([k]) => text.includes(k));
   if (hit) return hit[1];
   if (text.includes("sparkvault/insufficient-liquidity")) return VAULT_SHORT;

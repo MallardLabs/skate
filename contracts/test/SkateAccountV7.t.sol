@@ -22,7 +22,7 @@ contract SkateAccountV7Test is SkateAccountV5Base {
     /* HELPERS */
 
     function _fee(uint256 amount) internal pure returns (uint256) {
-        return amount * FEE_BPS / 10_000;
+        return (amount * FEE_BPS + 9_999) / 10_000;
     }
 
     function _treasuryUsdg() internal view returns (uint256) {
@@ -40,7 +40,7 @@ contract SkateAccountV7Test is SkateAccountV5Base {
     }
 
     function _poolGuard() internal {
-        SkateAccountFactory.Guard memory g;
+        SkateAccountFactory.Guard memory g = testGuard(mp(), 0);
         g.maxPremiumBps = 300;
         g.poolId = PoolId.unwrap(PoolIdLibrary.toId(market(NVDA).poolKey));
         factory.setGuard(mp(), g, market(NVDA).poolKey);
@@ -304,6 +304,7 @@ contract SkateAccountV7Test is SkateAccountV5Base {
         uint256 debt = owed();
         SkateAccountFactory next =
             new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager);
+        next.setGuard(mp(), testGuard(mp(), 1e6), market(NVDA).poolKey);
         next.setMarket(mp(), true, FEE_BPS);
         next.setPredecessor(address(factory), true);
         factory.setSuccessor(address(next));
@@ -328,6 +329,7 @@ contract SkateAccountV7Test is SkateAccountV5Base {
         Position memory before = pos(NVDA, acct);
         SkateAccountFactory next =
             new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager);
+        next.setGuard(mp(), testGuard(mp(), 1e6), market(NVDA).poolKey);
         next.setMarket(mp(), true, FEE_BPS);
         next.setPredecessor(address(factory), true);
         factory.setSuccessor(address(next));
@@ -418,15 +420,15 @@ contract SkateAccountV7Test is SkateAccountV5Base {
         _mockSqrtPrice(2_500_000_000);
         uint256 pool = factory.poolPrice(mp(), PoolId.unwrap(PoolIdLibrary.toId(market(NVDA).poolKey)));
         assertGt(pool, type(uint256).max / 10_300);
-        (uint16 premium,,) = factory.checkBuy(mp(), 1_000e6, 100, 0, 100);
-        assertEq(premium, 300);
+        factory.checkBuy(mp(), 1_000e6, 100, 0, 100, 0);
+        assertEq(factory.checkOpen(mp()), 300);
     }
 
     /* L-2: a chunk order's first chunk meets the market's minimum too */
 
     function test_L2_firstChunkBelowTheMinimumRefused() public {
         (SkateAccount.OpenParams memory first, ChunkParams memory rest) = _chunkSetup();
-        SkateAccountFactory.Guard memory g;
+        SkateAccountFactory.Guard memory g = testGuard(mp(), 0);
         g.minChunk = 100e6;
         factory.setGuard(mp(), g, market(NVDA).poolKey);
         first.depositLoan = 40e6;
@@ -442,7 +444,7 @@ contract SkateAccountV7Test is SkateAccountV5Base {
     /* I-2: a price guard's pool must be the market's own */
 
     function test_I2_setGuardChecksThePool() public {
-        SkateAccountFactory.Guard memory g;
+        SkateAccountFactory.Guard memory g = testGuard(mp(), 0);
         g.maxPremiumBps = 300;
         PoolKey memory other = market(MSTR).poolKey;
         // Another market's pool, named consistently, is still refused.

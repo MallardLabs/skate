@@ -1,4 +1,4 @@
-import type { ActivityItem, ActivityKind } from "@skate/sdk";
+import { collateralValue, type ActivityItem, type ActivityKind } from "@skate/sdk";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -14,6 +14,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { m } from "motion/react";
+import { collateralWorth } from "../../lib/activity";
 import { cn } from "../../lib/cn";
 import { fmtToken, fmtUsd, shortAddr } from "../../lib/format";
 import { isYieldMarket } from "../../lib/skate";
@@ -53,7 +54,7 @@ const LABELS: Record<ActivityKind, string> = {
   fee: "skate9 fee on {s}",
   trim: "Trimmed {s}",
   move: "Moved {s} to your account",
-  authorize: "Enabled skate9",
+  authorize: "Allowed Morpho's adapter",
 };
 
 /** Yield markets (Earn) say "loop" where a long just names the market. */
@@ -93,16 +94,22 @@ interface Part {
   wide?: boolean;
 }
 
-/** The amounts line: collateral and debt deltas, liquidation details, and the position afterwards. */
-function amountParts(i: ActivityItem): Part[] {
+/**
+ * The amounts line: collateral and debt deltas, liquidation details, and the position afterwards. With `priceAt` (the
+ * oracle's price at a block), a collateral change shows what it was worth then: a chunk order's every fill at its own
+ * block's price.
+ */
+export function amountParts(i: ActivityItem, priceAt?: (block: bigint) => bigint | undefined): Part[] {
   const mk = i.market;
-  if (!mk) return [{ text: i.authorized === false ? "Morpho authorization revoked" : "Morpho authorization" }];
+  if (!mk) return [{ text: i.authorized === false ? "It can't manage your Morpho positions now" : "It can manage your Morpho positions" }];
   const sym = mk.symbol;
   const dec = mk.collateral.decimals;
+  const usd = (raw: bigint | undefined) => (raw === undefined ? "" : ` (${fmtUsd(Number(raw) / 1e6, { cents: true })})`);
   const parts: Part[] = [];
   if (i.kind === "liquidation" && i.liquidation) {
     const l = i.liquidation;
-    parts.push({ text: `−${fmtToken(l.seized, dec, 4)} ${sym} seized`, tone: "down" });
+    const price = priceAt?.(i.blockNumber);
+    parts.push({ text: `−${fmtToken(l.seized, dec, 4)} ${sym} seized${usd(price === undefined ? undefined : collateralValue(l.seized, price))}`, tone: "down" });
     parts.push({ text: `${fmtToken(l.repaid, 6, 2)} USDG repaid` });
     if (l.badDebt > 0n) parts.push({ text: `${fmtToken(l.badDebt, 6, 2)} USDG bad debt`, tone: "down" });
     parts.push({ text: `by ${shortAddr(l.liquidator)}`, wide: true });
@@ -116,7 +123,7 @@ function amountParts(i: ActivityItem): Part[] {
     parts.push({ text: "no swap", wide: true });
     return parts;
   }
-  if (i.collateralDelta !== 0n) parts.push({ text: `${signed(i.collateralDelta, dec, 4)} ${sym}` });
+  if (i.collateralDelta !== 0n) parts.push({ text: `${signed(i.collateralDelta, dec, 4)} ${sym}${usd(priceAt && collateralWorth(i, priceAt))}` });
   if (i.debtDelta !== 0n)
     parts.push({ text: `${fmtToken(abs(i.debtDelta), 6, 2)} USDG ${i.debtDelta > 0n ? "borrowed" : "repaid"}` });
   // skate9's fee on the trade (a "fee" entry from an older account is all fee already).
@@ -130,18 +137,28 @@ function amountParts(i: ActivityItem): Part[] {
   return parts;
 }
 
-export function ActivityRow({ item: i, chainId, index }: { item: ActivityItem; chainId: number; index: number }) {
+export function ActivityRow({
+  item: i,
+  chainId,
+  index,
+  priceAt,
+}: {
+  item: ActivityItem;
+  chainId: number;
+  index: number;
+  priceAt?: (block: bigint) => bigint | undefined;
+}) {
   const sym = i.market?.symbol;
   const liquidated = i.kind === "liquidation";
   const Badge = BADGE[i.kind];
   const label = (sym && isYieldMarket(sym) && LOOP_LABELS[i.kind]) || LABELS[i.kind];
-  const base = i.kind === "authorize" ? (i.authorized === false ? "Revoked skate9" : "Enabled skate9") : label.replace("{s}", sym ?? "");
+  const base = i.kind === "authorize" ? (i.authorized === false ? "Turned off Morpho's adapter" : "Allowed Morpho's adapter") : label.replace("{s}", sym ?? "");
   // A chunk order: "Opened NVDA in 4 chunks", or where it stopped if it didn't finish.
   const c = i.chunks;
   const title = c
     ? `${base} in ${c.total} chunks${!c.ended ? `, ${c.parts.length} so far` : c.parts.length < c.total ? `, stopped at ${c.parts.length}` : ""}`
     : base;
-  const parts = amountParts(i);
+  const parts = amountParts(i, priceAt);
   const href = explorerTxUrl(chainId, i.txHash);
   const time = i.timestamp ? timeFmt.format(new Date(i.timestamp * 1000)) : null;
 

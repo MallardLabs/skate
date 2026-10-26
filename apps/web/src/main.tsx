@@ -8,9 +8,20 @@ import { domMax, LazyMotion, MotionConfig } from "motion/react";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { WagmiProvider } from "wagmi";
+import { BUILD_COMMIT } from "./lib/env";
+import { reloadOnce, sessionStore } from "./lib/staleBuild";
 import "./lib/theme"; // follows the OS from the start, not just once the menu has been opened
 import { wagmiConfig } from "./lib/wagmi";
+import { RouteError } from "./routes/__root";
 import { routeTree } from "./routeTree.gen";
+
+// Which commit this bundle is (<html data-build>), for bug reports and checking a deploy.
+document.documentElement.dataset.build = BUILD_COMMIT;
+
+// A route chunk from before a deploy is gone: load the new build (once; after that the route error shows).
+window.addEventListener("vite:preloadError", (e) => {
+  if (reloadOnce(sessionStore(), () => window.location.reload())) e.preventDefault();
+});
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -22,6 +33,7 @@ const router = createRouter({
   routeTree,
   context: { queryClient },
   defaultPreload: "intent",
+  defaultErrorComponent: RouteError,
   scrollRestoration: true,
 });
 

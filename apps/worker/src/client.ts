@@ -9,8 +9,9 @@ import type { Venue, VenueFunding } from './types';
 /** Robinhood's 24/5 stock session (Sun 20:00 → Fri 20:00 ET): open now, and when it next opens (null while open). */
 export { isUsEquity24x5Open, nextUsEquityOpen } from './keeper/decide';
 
-/** The message a wallet signs to link Telegram alerts (POST /v1/alerts/telegram/link). */
-export { alertsLinkMessage, LINK_SIGNATURE_MAX_S } from './alerts/message';
+/** The message a wallet signs to link, unlink or re-level Telegram alerts (POST /v1/alerts/telegram/...). */
+export { alertsMessage, LINK_SIGNATURE_MAX_S } from './alerts/message';
+export type { AlertsAction, AlertsMessageFields, AlertsNonceResponse, AlertsSignedBody } from './alerts/message';
 
 /** Venues whose public APIs block Cloudflare Workers but not browsers. */
 export const BROWSER_FALLBACK_VENUES: readonly Venue[] = ['binance', 'bitget'];

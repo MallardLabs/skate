@@ -120,20 +120,17 @@ contract SkateVaultRouterTest is Test {
         _empty();
     }
 
-    function test_deposit_maxTakesWhatArrived() public {
+    /// @dev A:H604: a deposit refuses the whole balance, so a donation sitting here can't join someone's buy (and trip
+    /// its premium check); only a redeem (a full close) takes what arrived.
+    function test_H604_depositRefusesTheWholeBalance() public {
         usdg.mint(address(router), 500e6);
-        uint256 expected = vault.previewDeposit(500e6);
-        uint256 shares = router.deposit(IERC4626(address(vault)), acct, type(uint256).max, expected);
-        assertEq(shares, expected);
-        assertEq(vault.balanceOf(acct), expected);
-        _empty();
+        vm.expectRevert(SkateVaultRouter.WholeBalanceOnRedeemOnly.selector);
+        router.deposit(IERC4626(address(vault)), acct, type(uint256).max, 1);
     }
 
     function test_max_withNothingPaidInReverts() public {
         vm.expectRevert(SkateVaultRouter.NothingToDo.selector);
         router.redeem(IERC4626(address(vault)), acct, type(uint256).max, 1);
-        vm.expectRevert(SkateVaultRouter.NothingToDo.selector);
-        router.deposit(IERC4626(address(vault)), acct, type(uint256).max, 1);
     }
 
     /* SPARK MOCK */

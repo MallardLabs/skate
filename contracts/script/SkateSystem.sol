@@ -18,6 +18,8 @@ import {MarketParamsLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/Mar
 // at the same addresses; local chains deploy the same code, compiled through src/deps/UniswapDeps.sol.
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
+import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {RouterParameters} from "../lib/universal-router/contracts/types/RouterParameters.sol";
 
@@ -77,22 +79,41 @@ abstract contract SkateSystem {
     /// @dev Robinhood Chain mainnet. The mocks (public faucets, keeper-fed feeds, the minting market maker) must never
     /// reach it.
     uint256 internal constant MAINNET_CHAIN_ID = 4663;
+    /// @dev The chains that count as testnets: Robinhood Chain testnet, Base Sepolia (the Base mainnet mirror,
+    /// BaseMirror.sol) and a local node. Every other chain gets mainnet's protections, so a new production chain can't
+    /// inherit testnet settings by accident.
+    uint256 internal constant TESTNET_CHAIN_ID = 46630;
+    uint256 internal constant BASE_SEPOLIA_CHAIN_ID = 84532;
+    uint256 internal constant LOCAL_CHAIN_ID = 31337;
 
-    /// @dev How long a successor factory waits before accounts can hand positions to it: a week on mainnet, an hour on
-    /// testnets.
+    /// @dev Uniswap's official v4 PoolManager and V4Quoter on Base Sepolia. The SDK encodes UniversalRouter 2.1.1's v4
+    /// calls (per-hop price floors), so the mirror runs that build on top of the official PoolManager rather than
+    /// relying on whichever router version the chain has.
+    address internal constant BASE_SEPOLIA_POOL_MANAGER = 0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408;
+    address internal constant BASE_SEPOLIA_V4_QUOTER = 0x4A6513c898fe1B2d0E78d3b0e0A4a151589B1cBa;
+    /// @dev The account version this source deploys, recorded in the deployment file for the SDK.
+    uint256 internal constant ACCOUNT_VERSION = 9;
+
+    function isTestnet() internal view returns (bool) {
+        return block.chainid == TESTNET_CHAIN_ID || block.chainid == BASE_SEPOLIA_CHAIN_ID
+            || block.chainid == LOCAL_CHAIN_ID;
+    }
+
+    /// @dev How long a successor factory waits before accounts can hand positions to it: an hour on testnets, a week
+    /// everywhere else.
     function successorDelay() internal view returns (uint256) {
-        return block.chainid == MAINNET_CHAIN_ID ? 7 days : 1 hours;
+        return isTestnet() ? 1 hours : 7 days;
     }
 
-    /// @dev How long a fee increase waits before it applies: a week on mainnet (as long as a chunk order can live),
-    /// an hour on testnets.
+    /// @dev How long a fee increase waits before it applies: an hour on testnets, a week everywhere else (as long as a
+    /// chunk order can live).
     function feeDelay() internal view returns (uint256) {
-        return block.chainid == MAINNET_CHAIN_ID ? 7 days : 1 hours;
+        return isTestnet() ? 1 hours : 7 days;
     }
 
-    /// @dev Reverts on mainnet: for every path that deploys mock tokens, feeds or the market maker.
+    /// @dev Reverts anywhere but a testnet: for every path that deploys mock tokens, feeds or the market maker.
     function requireTestnet() internal view {
-        require(block.chainid != MAINNET_CHAIN_ID, "mocks are testnet only");
+        require(isTestnet(), "mocks are testnet only");
     }
 
     struct CollateralConfig {
@@ -146,11 +167,29 @@ abstract contract SkateSystem {
         SkateAccountFactory accountFactory; // zero until DeployAccounts (or a fresh DeploySkate) has run
         SkateAccountFactory previousAccountFactory; // the version accountFactory replaced (zero if none)
         SkateVaultRouter vaultRouter; // enters and exits vault markets; zero until one is deployed
+        uint256 accountVersion; // accountFactory's version (ACCOUNT_VERSION for one this source deployed)
+        uint256 previousAccountVersion;
+        // Factories older than the previous one whose accounts may still hold positions, newest first: the app,
+        // keepers and alerts read them, and moves from them stay open (DeployAccounts PREDECESSORS).
+        OlderAccounts[] olderAccounts;
     }
+
+    /// @dev One entry of the file's olderAccountFactories (fields in the JSON's key order, as forge parses them).
+    struct OlderAccounts {
+        address factory;
+        address implementation;
+        uint256 version;
+    }
+
+    string internal constant OLDER_ACCOUNTS_TYPE = "OlderAccounts(address factory,address implementation,uint256 version)";
 
     /// @notice The factory a redeploy replaces, when users move from an older one instead (DeployAccounts PREVIOUS): its
     /// trim contracts are reused too.
     SkateAccountFactory internal replacedAccountFactory;
+
+    /// @notice Whether listAccountMarket lists the market or only sets it up (guard, fee, trims) for ListAccountMarkets
+    /// to list once its fee is in force (DeployAccounts LIST_LATER).
+    bool internal listMarkets = true;
 
     /// @notice skate9's fee on each trade per market (docs/fees.md): 10 bps on longs, 1 bp on Earn's yield loops.
     uint16 internal constant LONG_FEE_BPS = 10;
@@ -220,6 +259,12 @@ abstract contract SkateSystem {
         g.maxPremiumBps = yield ? YIELD_PREMIUM_BPS : PREMIUM_BPS;
         g.minChunk = MIN_CHUNK_USDG;
         if (m.poolKey.tickSpacing != 0) g.poolId = PoolId.unwrap(PoolIdLibrary.toId(m.poolKey));
+        // Stock feeds follow the 24/5 session (the testnet keeper's copies too). A stock token that reports
+        // oraclePaused() (the real ones, and mocks deployed from this source) must keep answering it; older testnet
+        // mocks don't have it.
+        g.session = isStock(symbol);
+        (bool ok, bytes memory paused) = address(m.token).staticcall(abi.encodeWithSignature("oraclePaused()"));
+        g.pauseProbe = isStock(symbol) && ok && paused.length == 32;
     }
 
     /// @notice Deploys Morpho's PreLiquidationFactory and the account factory with `owner` as admin and `keeper` as
@@ -240,6 +285,8 @@ abstract contract SkateSystem {
         address keeper,
         address plFactory
     ) internal {
+        // Off a testnet the guard's pool checks need Uniswap's PoolManager (B:L-52).
+        require(isTestnet() || address(d.uniswap.poolManager) != address(0), "no Uniswap PoolManager");
         d.accountFactory = new SkateAccountFactory(
             d.morpho, owner, feeRecipient, plFactory, successorDelay(), feeDelay(), d.uniswap.poolManager
 
@@ -255,8 +302,13 @@ abstract contract SkateSystem {
     /// @notice Lists `m` on the account factory at its fee and price guard, with a PreLiquidation contract for gentle
     /// trims (one per market and parameter set: an existing one is reused).
     function listAccountMarket(Deployment memory d, MarketDeployment memory m) internal {
-        d.accountFactory.setMarket(m.params, true, accountFeeBps(m.token.symbol()));
-        d.accountFactory.setGuard(m.params, accountGuard(m), m.poolKey);
+        // A market lists only once it has a guard. Its fee, like every increase, applies FEE_DELAY later. Off a
+        // testnet every market but a vault's is checked against its pool, so a file entry without one is refused
+        // rather than listed without the check (B:L-52).
+        SkateAccountFactory.Guard memory g = accountGuard(m);
+        require(isTestnet() || m.vault || g.poolId != bytes32(0), "market has no pool for its guard");
+        d.accountFactory.setGuard(m.params, g, m.poolKey);
+        d.accountFactory.setMarket(m.params, listMarkets, accountFeeBps(m.token.symbol()));
         address plFactory = d.accountFactory.PRE_LIQUIDATION_FACTORY();
         if (plFactory == address(0)) return;
         // PreLiquidation contracts are CREATE2-deployed per (market, params), so a second create reverts.
@@ -418,13 +470,19 @@ abstract contract SkateSystem {
     }
 
     /// @notice Robinhood Chain's official Uniswap contracts when they exist on this chain (testnet, mainnet or a fork
-    /// of either), otherwise fresh deployments of the same code.
+    /// of either); on Base Sepolia the official PoolManager and V4Quoter with UniversalRouter 2.1.1 deployed on top;
+    /// otherwise fresh deployments of the same code.
     function uniswapForChain(address owner, address wNative) internal returns (Uniswap memory u) {
         if (RH_UNIVERSAL_ROUTER.code.length > 0 && RH_POOL_MANAGER.code.length > 0 && RH_V4_QUOTER.code.length > 0) {
             return Uniswap(IPoolManager(RH_POOL_MANAGER), RH_V4_QUOTER, RH_UNIVERSAL_ROUTER);
         }
-        u.poolManager = IPoolManager(VM.deployCode("PoolManager.sol:PoolManager", abi.encode(owner)));
-        u.v4Quoter = VM.deployCode("V4Quoter.sol:V4Quoter", abi.encode(address(u.poolManager)));
+        if (block.chainid == BASE_SEPOLIA_CHAIN_ID && BASE_SEPOLIA_POOL_MANAGER.code.length > 0) {
+            u.poolManager = IPoolManager(BASE_SEPOLIA_POOL_MANAGER);
+            u.v4Quoter = BASE_SEPOLIA_V4_QUOTER;
+        } else {
+            u.poolManager = IPoolManager(VM.deployCode("PoolManager.sol:PoolManager", abi.encode(owner)));
+            u.v4Quoter = VM.deployCode("V4Quoter.sol:V4Quoter", abi.encode(address(u.poolManager)));
+        }
         RouterParameters memory params = RouterParameters({
             permit2: PERMIT2,
             weth9: wNative,
@@ -442,6 +500,15 @@ abstract contract SkateSystem {
 
     /// @param owner Owner of Morpho, the mocks, and updater of the feeds. Must be the account executing the deploy.
     function deploySkate(address owner, CollateralConfig[] memory collaterals) internal returns (Deployment memory d) {
+        return deploySkate(owner, owner, collaterals);
+    }
+
+    /// @notice As above, with `keeper` as the account factory's keeper and an updater on every feed (the rate setter
+    /// on a vault market), as the deployment file records it.
+    function deploySkate(address owner, address keeper, CollateralConfig[] memory collaterals)
+        internal
+        returns (Deployment memory d)
+    {
         requireTestnet();
         d.morpho = IMorpho(VM.deployCode("Morpho.sol:Morpho", abi.encode(owner)));
         d.irm = VM.deployCode("AdaptiveCurveIrm.sol:AdaptiveCurveIrm", abi.encode(address(d.morpho)));
@@ -464,13 +531,23 @@ abstract contract SkateSystem {
         for (uint256 i; i < collaterals.length; ++i) {
             d.markets[i] = _deployMarket(d, owner, collaterals[i]);
         }
-        deployAccountFactory(d, owner, owner, owner);
+        if (keeper != owner) {
+            d.usdgFeed.setUpdater(keeper, true);
+            for (uint256 i; i < d.markets.length; ++i) {
+                // A vault market has no feed: the keeper copies mainnet's rate into the vault instead.
+                if (d.markets[i].vault) SkateMockSparkVault(address(d.markets[i].token)).setSetter(keeper, true);
+                else d.markets[i].feed.setUpdater(keeper, true);
+            }
+        }
+        deployAccountFactory(d, owner, owner, keeper);
+        d.accountVersion = ACCOUNT_VERSION;
     }
 
     function _deployMarket(Deployment memory d, address owner, CollateralConfig memory c)
         internal
         returns (MarketDeployment memory m)
     {
+        requireTestnet();
         if (c.vaultVsr != 0) {
             _deployVault(d, owner, c, m);
         } else {
@@ -659,12 +736,100 @@ abstract contract SkateSystem {
         }
         if (VM.keyExistsJson(json, ".accountFactory")) {
             d.accountFactory = SkateAccountFactory(VM.parseJsonAddress(json, ".accountFactory"));
+            // Files from before v9 don't record versions: the account factory was v8 and the previous one v7.1 (7: the
+            // same ABI as v7).
+            d.accountVersion = versionAt(json, ".accountVersion", 8);
         }
         if (VM.keyExistsJson(json, ".previousAccountFactory")) {
             d.previousAccountFactory = SkateAccountFactory(VM.parseJsonAddress(json, ".previousAccountFactory"));
+            d.previousAccountVersion = versionAt(json, ".previousAccountVersion", 7);
+        }
+        if (VM.keyExistsJson(json, ".olderAccountFactories")) {
+            // One by one: a version may be 7.1, which no uint parses (versionAt reads it as 7, the same ABI).
+            uint256 n;
+            while (VM.keyExistsJson(json, string.concat(".olderAccountFactories[", VM.toString(n), "]"))) ++n;
+            d.olderAccounts = new OlderAccounts[](n);
+            for (uint256 i; i < n; ++i) {
+                string memory k = string.concat(".olderAccountFactories[", VM.toString(i), "]");
+                d.olderAccounts[i] = OlderAccounts(
+                    VM.parseJsonAddress(json, string.concat(k, ".factory")),
+                    VM.parseJsonAddress(json, string.concat(k, ".implementation")),
+                    versionAt(json, string.concat(k, ".version"), 7)
+                );
+            }
         }
         if (VM.keyExistsJson(json, ".vaultRouter")) {
             d.vaultRouter = SkateVaultRouter(VM.parseJsonAddress(json, ".vaultRouter"));
+        }
+    }
+
+    /* RETIRING A VERSION */
+
+    /// @dev Retire `f`: delist every market in the file with fee zero (positions there can still be reduced, closed and
+    /// moved, but no longer opened), stop its keeper (older versions' fills have fewer bounds), and move every account
+    /// that still stores an interest-cut rate (v5 and v6 charge the rate stored at their last action) to the zero rate
+    /// now, so interest after retirement isn't charged. Only markets in the current file are delisted: a market removed
+    /// from the file must be delisted by hand.
+    function retireFactory(SkateAccountFactory f, Deployment memory d) internal {
+        address a = address(f);
+        for (uint256 i; i < d.markets.length; ++i) {
+            // Every version since v1 has this setMarket.
+            (bool ok,) = a.call(
+                abi.encodeWithSignature(
+                    "setMarket((address,address,address,address,uint256),bool,uint16)", d.markets[i].params, false, 0
+                )
+            );
+            require(ok, "setMarket failed");
+        }
+        // v3 on have a keeper; older versions answer nothing.
+        (bool has, bytes memory k) = a.staticcall(abi.encodeWithSignature("keeper()"));
+        if (has && k.length == 32 && abi.decode(k, (address)) != address(0)) {
+            (bool ok,) = a.call(abi.encodeWithSignature("setKeeper(address)", address(0)));
+            require(ok, "setKeeper failed");
+        }
+        checkpointStoredRates(a, d);
+    }
+
+    /// @dev For each account of `factory` and each market in the file, call checkpoint(mp) where the account stores a
+    /// non-zero fee rate. Uses view reads first, so nothing that would revert is broadcast; versions with no stored rate
+    /// (v1 to v4, v7 on) answer nothing and are skipped.
+    function checkpointStoredRates(address factory, Deployment memory d) internal {
+        address[] memory accounts = accountsOf(factory);
+        for (uint256 a; a < accounts.length; ++a) {
+            for (uint256 i; i < d.markets.length; ++i) {
+                (bool ok, bytes memory ret) =
+                    accounts[a].staticcall(abi.encodeWithSignature("feeRate(bytes32)", Id.unwrap(d.markets[i].id)));
+                if (!ok || ret.length != 32 || abi.decode(ret, (uint256)) == 0) continue;
+                (ok,) = accounts[a].call(
+                    abi.encodeWithSignature("checkpoint((address,address,address,address,uint256))", d.markets[i].params)
+                );
+                require(ok, "checkpoint failed");
+                
+            }
+        }
+    }
+
+    /// @dev Every account `factory` made: accountCount/accountsPage (v5 on), or allAccounts (v4 and before).
+    function accountsOf(address factory) internal view returns (address[] memory accounts) {
+        (bool ok, bytes memory ret) = factory.staticcall(abi.encodeWithSignature("accountCount()"));
+        if (ok && ret.length == 32) {
+            uint256 n = abi.decode(ret, (uint256));
+            (ok, ret) = factory.staticcall(abi.encodeWithSignature("accountsPage(uint256,uint256)", 0, n));
+            require(ok, "accountsPage");
+            return abi.decode(ret, (address[]));
+        }
+        (ok, ret) = factory.staticcall(abi.encodeWithSignature("allAccounts()"));
+        if (ok) accounts = abi.decode(ret, (address[]));
+    }
+
+    /// @dev An account version from the file (`dflt` when absent). Versions are whole numbers, except v7.1, which
+    /// the SDK records as 7.1: it has v7's ABI, so it reads as 7 here.
+    function versionAt(string memory json, string memory key, uint256 dflt) internal view returns (uint256) {
+        if (!VM.keyExistsJson(json, key)) return dflt;
+        try VM.parseJsonUint(json, key) returns (uint256 v) {
+            return v;
+        } catch {
+            return 7;
         }
     }
 
@@ -708,6 +873,21 @@ abstract contract SkateSystem {
         if (!m.vault && VM.keyExistsJson(json, string.concat(k, ".poolIndex"))) {
             m.poolIndex = VM.parseJsonUint(json, string.concat(k, ".poolIndex"));
             m.poolKey = d.marketMaker.pool(m.poolIndex).key;
+        } else if (!m.vault && VM.keyExistsJson(json, string.concat(k, ".poolTickSpacing"))) {
+            // No market maker (mainnet): the pool the file records, so the account guard gets its pool check.
+            int256 spacing = VM.parseJsonInt(json, string.concat(k, ".poolTickSpacing"));
+            if (spacing != 0) {
+                (address c0, address c1) = address(m.token) < address(d.usdg)
+                    ? (address(m.token), address(d.usdg))
+                    : (address(d.usdg), address(m.token));
+                m.poolKey = PoolKey({
+                    currency0: Currency.wrap(c0),
+                    currency1: Currency.wrap(c1),
+                    fee: uint24(VM.parseJsonUint(json, string.concat(k, ".poolFee"))),
+                    tickSpacing: int24(spacing),
+                    hooks: IHooks(VM.parseJsonAddress(json, string.concat(k, ".poolHooks")))
+                });
+            }
         }
     }
 
@@ -736,21 +916,47 @@ abstract contract SkateSystem {
         if (address(d.accountFactory) != address(0)) {
             VM.serializeAddress(root, "accountFactory", address(d.accountFactory));
             VM.serializeAddress(root, "accountImplementation", d.accountFactory.IMPLEMENTATION());
+            VM.serializeUint(root, "accountVersion", d.accountVersion == 0 ? ACCOUNT_VERSION : d.accountVersion);
         }
         if (address(d.vaultRouter) != address(0)) VM.serializeAddress(root, "vaultRouter", address(d.vaultRouter));
         if (address(d.previousAccountFactory) != address(0)) {
             VM.serializeAddress(root, "previousAccountFactory", address(d.previousAccountFactory));
             VM.serializeAddress(root, "previousAccountImplementation", d.previousAccountFactory.IMPLEMENTATION());
+            VM.serializeUint(root, "previousAccountVersion", d.previousAccountVersion);
         }
+        // Written as a placeholder here and filled in below: forge serializes no arrays of objects.
+        if (d.olderAccounts.length > 0) VM.serializeString(root, "olderAccountFactories", "");
 
         string memory marketsJson;
         for (uint256 i; i < d.markets.length; ++i) {
+            // The trim contract accounts authorize (the listed one, if it passes the factory's checks), pinned so the
+            // keeper never takes an RPC's word for it. Zero: no trims.
+            if (address(d.accountFactory) != address(0)) {
+                VM.serializeAddress(
+                    string.concat("market:", d.markets[i].token.symbol()),
+                    "preLiquidation",
+                    d.accountFactory.trimmerFor(d.markets[i].params)
+                );
+            }
             marketsJson = VM.serializeString("markets", d.markets[i].token.symbol(), marketJson(d.markets[i]));
         }
         string memory out = VM.serializeString(root, "markets", marketsJson);
 
         path = string.concat("deployments/", VM.toString(block.chainid), ".json");
         VM.writeJson(out, path);
+        if (d.olderAccounts.length > 0) VM.writeJson(olderAccountsJson(d.olderAccounts), path, ".olderAccountFactories");
+    }
+
+    /// @dev `older` as a JSON array of {factory, implementation, version} objects.
+    function olderAccountsJson(OlderAccounts[] memory older) internal returns (string memory out) {
+        out = "[";
+        for (uint256 i; i < older.length; ++i) {
+            string memory k = string.concat("older:", VM.toString(i));
+            VM.serializeAddress(k, "factory", older[i].factory);
+            VM.serializeAddress(k, "implementation", older[i].implementation);
+            out = string.concat(out, i == 0 ? "" : ",", VM.serializeUint(k, "version", older[i].version));
+        }
+        out = string.concat(out, "]");
     }
 
     /// @dev One market's entry: the Morpho market, its feed, and its Uniswap v4 pool. A vault market has neither: its

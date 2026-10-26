@@ -115,6 +115,8 @@ contract SkateV8UpgradeForkTest is Test, SkateSystem {
     function test_fork_v8OpenAndCloseChargeTheFee() public {
         MarketDeployment memory m = _market("NVDA");
         SkateAccountFactory v8 = d.accountFactory;
+        // The new factory's fees, like every increase, apply FEE_DELAY after they're set (v9).
+        vm.warp(block.timestamp + v8.FEE_DELAY());
         address acct = v8.accountOf(DEMO);
         address recipient = v8.feeRecipient();
         uint256 feeBps = v8.feeBps(m.id);
@@ -125,8 +127,8 @@ contract SkateV8UpgradeForkTest is Test, SkateSystem {
         // Open: the fee is its share of the borrow, paid in USDG in the same transaction.
         uint256 u0 = usdg.balanceOf(recipient);
         uint256 borrow = _open(v8, m);
-        assertEq(usdg.balanceOf(recipient) - u0, borrow * feeBps / 10_000, "open pays its fee");
-        assertGt(borrow * feeBps / 10_000, 0);
+        assertEq(usdg.balanceOf(recipient) - u0, (borrow * feeBps + 9_999) / 10_000, "open pays its fee");
+        assertGt((borrow * feeBps + 9_999) / 10_000, 0);
         assertEq(usdg.balanceOf(acct), 0);
 
         // Close with a sale: the fee on its proceeds in USDG, and on the NVDA kept, in NVDA.
@@ -156,13 +158,13 @@ contract SkateV8UpgradeForkTest is Test, SkateSystem {
 
         uint256 keptFee = nvda.balanceOf(recipient) - n0;
         uint256 kept = nvda.balanceOf(DEMO) - dn0 + keptFee;
-        assertEq(keptFee, kept * feeBps / 10_000, "withdrawal pays its fee");
+        assertEq(keptFee, (kept * feeBps + 9_999) / 10_000, "withdrawal pays its fee");
         assertGt(keptFee, 0);
         // The sale's fee is on its proceeds or the oracle value of what it sold, whichever is more.
         uint256 saleFee = usdg.balanceOf(recipient) - u0;
         uint256 received = usdg.balanceOf(DEMO) - du0 + saleFee + repaid;
         (uint256 fair,) = v8.swapBounds(m.params, c0 - kept, true, 0, 0);
-        assertEq(saleFee, (received > fair ? received : fair) * feeBps / 10_000, "sale pays its fee");
+        assertEq(saleFee, ((received > fair ? received : fair) * feeBps + 9_999) / 10_000, "sale pays its fee");
         assertGt(saleFee, 0);
         assertEq(usdg.balanceOf(acct), 0);
         assertEq(nvda.balanceOf(acct), 0);
@@ -243,6 +245,7 @@ contract SkateV8UpgradeForkTest is Test, SkateSystem {
             maxOracleDeviationBps: 200,
             deadline: block.timestamp + 600,
             maxFeeBps: uint16(LONG_FEE_BPS),
+            maxLtv: 1e18,
             swap: _swap(m, address(d.usdg), acct)
         });
         // A v7.1 account takes the v7.1 OpenParams (no fee cap): encode for whichever version `factory` is.

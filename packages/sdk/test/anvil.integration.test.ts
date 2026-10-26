@@ -1,7 +1,8 @@
 /**
  * End-to-end against the real contracts on a local anvil chain.
  * Prereq: `anvil` on :8545, then `forge script script/DeploySkate.s.sol --rpc-url http://127.0.0.1:8545 --broadcast
- * --private-key <anvil key 0>` and `pnpm sync-deployments`. Skipped automatically when anvil isn't reachable.
+ * --private-key <anvil key 0>` and `pnpm sync-deployments --local` (re-sync without it before committing). Skipped
+ * automatically when anvil isn't reachable.
  * SKATE_ANVIL_RPC points it elsewhere, e.g. a throwaway `anvil --port 8547 --fork-url http://127.0.0.1:8545`.
  */
 import {

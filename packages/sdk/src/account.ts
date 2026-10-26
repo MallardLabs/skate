@@ -1,7 +1,20 @@
 import { concat, encodeFunctionData, getContractAddress, keccak256, maxUint256, pad, type Address, type Hex, type PublicClient } from "viem";
-import { accountAbi, accountFactoryAbi, vaultRouterAbi } from "./abis";
+import {
+  accountAbi,
+  accountAbiV71,
+  accountAbiV8,
+  accountFactoryAbi,
+  mirrorRouterAbi,
+  morphoAbi,
+  tokenAbi,
+  vaultRouterAbi,
+  type AccountVersion,
+} from "./abis";
 import type { DeleverageArgs, OpenArgs, RepayArgs, SignedAuthorization } from "./bundles";
-import type { SkateDeployment, SkateMarket } from "./deployments";
+import type { AccountsDeployment, SkateDeployment, SkateMarket } from "./deployments";
+import { ORACLE_PRICE_SCALE } from "./math";
+import { planRepayClose } from "./plan";
+import type { MarketSnapshot, UserPosition } from "./reads";
 import { assertSkatePool, encodeRouterSwap, MAX_BUY_TOLERANCE_BPS, MAX_SELL_TOLERANCE_BPS, type SwapBounds } from "./swap";
 
 /**
@@ -23,6 +36,20 @@ export interface AccountHolder {
   deployed: boolean;
   /** The wallet's account on the previous skate9 version: its positions are there to be moved to the current one. */
   previous?: boolean;
+  /**
+   * The account's version, which picks the ABI its calls are encoded with. Absent: the deployment's previous version
+   * when `previous`, else its current one.
+   */
+  version?: AccountVersion;
+}
+
+/** The version of `holder`'s account (null for the wallet): its own, or the one the deployment gives it. */
+export function holderVersion(d: SkateDeployment, holder: Holder): AccountVersion | null {
+  if (holder.kind === "wallet") return null;
+  if (holder.version !== undefined) return holder.version;
+  const v = holder.previous ? d.previousAccounts?.version : d.accounts?.version;
+  if (v === undefined) throw new Error("This deployment has no skate9 accounts");
+  return v;
 }
 
 /** ERC-1167 minimal proxy creation code around `implementation` (OpenZeppelin Clones). */
@@ -30,7 +57,7 @@ const cloneInitCode = (implementation: Address): Hex =>
   concat(["0x3d602d80600a3d3981f3363d3d373d3d3d363d73", implementation, "0x5af43d82803e903d91602b57fd5bf3"]);
 
 /** The account address for `owner`, deployed or not (the factory's accountOf, computed offline). */
-export function predictAccount(accounts: NonNullable<SkateDeployment["accounts"]>, owner: Address): Address {
+export function predictAccount(accounts: Pick<AccountsDeployment, "factory" | "implementation">, owner: Address): Address {
   return getContractAddress({
     opcode: "CREATE2",
     from: accounts.factory,
@@ -52,7 +79,7 @@ export async function readHolder(client: PublicClient, d: SkateDeployment, owner
   if (!d.accounts) return { kind: "wallet", address: owner };
   const address = predictAccount(d.accounts, owner);
   const code = await client.getCode({ address });
-  return { kind: "account", address, deployed: !!code && code !== "0x" };
+  return { kind: "account", address, deployed: !!code && code !== "0x", version: d.accounts.version };
 }
 
 /** One route step for SkateAccount: an allowlisted router, how it's paid, and the call. */
@@ -109,8 +136,37 @@ export function vaultLeg(
 }
 
 /**
- * The route for any market: its vault (vaultLeg, which needs `amountIn`, the plan's `routeIn`) or its Uniswap pool
- * (uniswapLeg).
+ * A mirror deployment's SkateMirrorRouter, aggregator style: the account approves exactly `amountIn` (the plan's
+ * `routeIn`; maxUint256 sells all it approves, its whole balance), the router pulls it and pays `recipient` at
+ * mainnet's aggregator price, held to the minimum, the per-unit floor and the deadline.
+ */
+export function mirrorRouterLeg(
+  d: SkateDeployment,
+  m: SkateMarket,
+  tokenIn: Address,
+  recipient: Address,
+  amountIn: bigint,
+  b: SwapBounds,
+): SwapLeg {
+  if (!d.mirrorRouter) throw new Error("This deployment has no mirror router");
+  if (m.vault) throw new Error(`${m.symbol} is a vault market`);
+  if (amountIn <= 0n) throw new Error("Swap has no amount");
+  if (b.minAmountOut <= 0n || b.minPriceX36 <= 0n) throw new Error("Swap has no price floor");
+  if (b.deadline <= 0n) throw new Error("Swap has no deadline");
+  const selling = tokenIn.toLowerCase() === m.collateral.address.toLowerCase();
+  if (!selling && tokenIn.toLowerCase() !== m.loan.address.toLowerCase()) throw new Error(`Token ${tokenIn} is not in ${m.symbol}`);
+  const tokenOut = selling ? m.loan.address : m.collateral.address;
+  const data = encodeFunctionData({
+    abi: mirrorRouterAbi,
+    functionName: "swap",
+    args: [tokenIn, tokenOut, amountIn, b.minAmountOut, b.minPriceX36, recipient, b.deadline],
+  });
+  return { target: d.mirrorRouter, spender: d.mirrorRouter, prefund: false, data };
+}
+
+/**
+ * The route for any market: its vault (vaultLeg), the mirror router on a mirror deployment (mirrorRouterLeg), or its
+ * Uniswap pool (uniswapLeg). The vault and the mirror router need `amountIn`, the plan's `routeIn`.
  */
 export function marketLeg(
   d: SkateDeployment,
@@ -120,8 +176,9 @@ export function marketLeg(
   b: SwapBounds,
   amountIn?: bigint,
 ): SwapLeg {
-  if (!m.vault) return uniswapLeg(d, m, tokenIn, recipient, b);
-  if (amountIn === undefined) throw new Error(`${m.symbol} needs the amount the account sends its vault`);
+  if (!m.vault && !d.mirrorRouter) return uniswapLeg(d, m, tokenIn, recipient, b);
+  if (amountIn === undefined) throw new Error(`${m.symbol} needs the amount the account sends its route`);
+  if (!m.vault) return mirrorRouterLeg(d, m, tokenIn, recipient, amountIn, b);
   return vaultLeg(d, m, tokenIn, recipient, amountIn, b.minAmountOut);
 }
 
@@ -140,10 +197,16 @@ export interface AccountContext {
   account: AccountHolder;
 }
 
-/** Call the account directly, or deploy it and call it in one transaction through the factory. */
-function viaAccount(d: SkateDeployment, account: AccountHolder, data: Hex): TxRequest {
+/**
+ * Call the account directly, or deploy it and call it in one transaction through the factory. Only the current
+ * version's account deploys this way: createAndCall deploys the wallet's current account and runs the call there, so
+ * a call meant for an older account that was never deployed (anyone can supply collateral to its address) would act
+ * on the current account's position instead.
+ */
+export function viaAccount(d: SkateDeployment, account: AccountHolder, data: Hex): TxRequest {
   if (account.deployed) return { to: account.address, data };
   if (!d.accounts) throw new Error("This deployment has no skate9 accounts");
+  if (account.previous || holderVersion(d, account) !== d.accounts.version) throw new Error("This account isn't deployed");
   return { to: d.accounts.factory, data: encodeFunctionData({ abi: accountFactoryAbi, functionName: "createAndCall", args: [data] }) };
 }
 
@@ -168,12 +231,90 @@ export function routeTolerance(m: SkateMarket, maxLossBps: number, side: "buy" |
 }
 
 /**
- * Open or increase through the account. `a` and `maxLossBps` come from planIncrease (its args and preview); `leg`
- * defaults to the market's own route (marketLeg: its Uniswap pool, or its vault).
+ * An open's arguments for a skate9 account: the planner's, plus the highest LTV (WAD) the buy may leave the position
+ * at. A v9 account reverts a buy that lands above it, so an open sized on a wrong read of the position can't land
+ * deeper than the owner chose. Older versions have no such check.
  */
-export function accountOpenTx(ctx: AccountContext, a: OpenArgs, maxLossBps: number, leg?: SwapLeg): TxRequest {
+export type AccountOpenArgs = OpenArgs & { maxLtv?: bigint };
+
+/** SkateAccount ChunkParams, as encoded. */
+export interface ChunkRest {
+  depositLoan: bigint;
+  borrowAssets: bigint;
+  chunks: number;
+  maxOracleDeviationBps: number;
+  minInterval: number;
+  deadline: number;
+  maxLtv: bigint;
+}
+
+/**
+ * open (or openChunked, with `rest`) calldata for a `version` account: v7 and v7.1 have no fee cap, v9 adds the LTV
+ * ceiling, which a v9 buy must carry (under the market's LLTV).
+ */
+export function encodeOpen(
+  version: AccountVersion,
+  m: SkateMarket,
+  a: AccountOpenArgs,
+  maxOracleDeviationBps: number,
+  swap: SwapLeg,
+  rest?: ChunkRest,
+): Hex {
+  const base = {
+    market: m.params,
+    depositCollateral: a.equityCollateral,
+    depositLoan: a.equityLoan,
+    borrowAssets: a.borrowAssets,
+    minCollateralOut: a.minCollateralOut,
+    maxOracleDeviationBps,
+    deadline: a.deadline,
+    swap,
+  };
+  if (version >= 9) {
+    // Ignored on chain when adding collateral alone.
+    const buys = a.borrowAssets + a.equityLoan > 0n;
+    const maxLtv = a.maxLtv ?? 0n;
+    if (buys && (maxLtv <= 0n || maxLtv > m.params.lltv)) throw new Error("A v9 open needs its LTV ceiling (maxLtv), at most the LLTV");
+    const p = { ...base, maxFeeBps: a.maxFeeBps ?? 0, maxLtv: buys ? maxLtv : 0n };
+    return rest
+      ? encodeFunctionData({ abi: accountAbi, functionName: "openChunked", args: [p, rest] })
+      : encodeFunctionData({ abi: accountAbi, functionName: "open", args: [p] });
+  }
+  if (version >= 8) {
+    const p = { ...base, maxFeeBps: a.maxFeeBps ?? 0 };
+    return rest
+      ? encodeFunctionData({ abi: accountAbiV8, functionName: "openChunked", args: [p, rest] })
+      : encodeFunctionData({ abi: accountAbiV8, functionName: "open", args: [p] });
+  }
+  // v7 and v7.1 (which the deploy scripts record as 7).
+  if (version >= 7) {
+    return rest
+      ? encodeFunctionData({ abi: accountAbiV71, functionName: "openChunked", args: [base, rest] })
+      : encodeFunctionData({ abi: accountAbiV71, functionName: "open", args: [base] });
+  }
+  throw new Error(`Can't open on a version ${version} account`);
+}
+
+/**
+ * The version an open on `account` is encoded for. Only the current version's account takes new money: a buy on an
+ * older one is refused (move the position first). Collateral alone may still go in, which only lowers its risk.
+ */
+export function openVersion(d: SkateDeployment, account: AccountHolder, buys: boolean): AccountVersion {
+  const version = holderVersion(d, account)!;
+  const current = !account.previous && version === d.accounts?.version;
+  if (buys && !current) throw new Error("Open on the current account. Move this position first.");
+  return version;
+}
+
+/**
+ * Open or increase through the account. `a` and `maxLossBps` come from planIncrease (its args and preview); `leg`
+ * defaults to the market's own route (marketLeg: its Uniswap pool, or its vault). Encoded for the account's version;
+ * a v9 buy carries `a.maxLtv`.
+ */
+export function accountOpenTx(ctx: AccountContext, a: AccountOpenArgs, maxLossBps: number, leg?: SwapLeg): TxRequest {
   const { deployment: d, market: m, account } = ctx;
   const amountIn = a.borrowAssets + a.equityLoan;
+  const version = openVersion(d, account, amountIn > 0n);
   const swap =
     amountIn === 0n
       ? NO_SWAP
@@ -183,24 +324,7 @@ export function accountOpenTx(ctx: AccountContext, a: OpenArgs, maxLossBps: numb
           minPriceX36: a.minPriceX36,
           deadline: a.deadline,
         }, a.routeIn));
-  const data = encodeFunctionData({
-    abi: accountAbi,
-    functionName: "open",
-    args: [
-      {
-        market: m.params,
-        depositCollateral: a.equityCollateral,
-        depositLoan: a.equityLoan,
-        borrowAssets: a.borrowAssets,
-        minCollateralOut: a.minCollateralOut,
-        maxOracleDeviationBps: routeTolerance(m, maxLossBps, "buy"),
-        deadline: a.deadline,
-        maxFeeBps: a.maxFeeBps ?? 0,
-        swap,
-      },
-    ],
-  });
-  return viaAccount(d, account, data);
+  return viaAccount(d, account, encodeOpen(version, m, a, routeTolerance(m, maxLossBps, "buy"), swap));
 }
 
 /**
@@ -210,19 +334,26 @@ export function accountOpenTx(ctx: AccountContext, a: OpenArgs, maxLossBps: numb
 export function accountReduceTx(ctx: AccountContext, a: DeleverageArgs, maxLossBps: number, leg?: SwapLeg): TxRequest {
   const { deployment: d, market: m, account } = ctx;
   const closes = a.withdrawRest || a.collateralToSell === maxUint256;
-  // Selling everything: the vault router takes the whole balance the account sends (maxUint256), so a trim that lands
-  // between signing and inclusion can't make the close revert (DOS-4). Pools take what they're sent anyway. A vault
-  // sells at its own rate, which is what its oracle reads, so the account's floor at the oracle price on what it
-  // actually sells protects the sale; the absolute minimum, sized on the balance at planning, would refuse a close a
-  // trim had shrunk, so it drops to 1 (the router refuses 0). The account still needs the proceeds to cover the debt.
-  const wholeVault = m.vault && a.collateralToSell === maxUint256;
-  const routeIn = a.collateralToSell === maxUint256 ? maxUint256 : a.routeIn;
-  const minLoanOut = wholeVault ? 1n : a.minLoanOut;
+  // Selling everything: the account sells whatever balance it holds when the close lands, which a trim in between
+  // can shrink (DOS-4, A:F-08). The absolute minimum, sized on the balance at planning, would then refuse the close,
+  // so it drops to 1 (routers refuse 0) and the bound goes per unit instead: on a pool, the planned minimum over the
+  // planned amount, as the router's per-hop price floor (never under the plan's oracle floor); on a vault, which sells
+  // at the rate its oracle reads, the account's own floor at the oracle price on what it actually sells. The vault
+  // router takes the whole balance (maxUint256). The account still needs the proceeds to cover the debt.
+  const whole = a.collateralToSell === maxUint256;
+  const routeIn = whole ? maxUint256 : a.routeIn;
+  const minLoanOut = whole ? 1n : a.minLoanOut;
+  let minPriceX36 = a.minPriceX36;
+  if (whole && !m.vault) {
+    if (!a.routeIn || a.routeIn === maxUint256) throw new Error("A whole-position sale needs the amount it was planned on");
+    const perUnit = (a.minLoanOut * ORACLE_PRICE_SCALE) / a.routeIn;
+    if (perUnit > minPriceX36) minPriceX36 = perUnit;
+  }
   const swap =
     leg ??
     marketLeg(d, m, m.collateral.address, account.address, {
       minAmountOut: minLoanOut,
-      minPriceX36: a.minPriceX36,
+      minPriceX36,
       deadline: a.deadline,
     }, routeIn);
   const data = encodeFunctionData({
@@ -253,6 +384,40 @@ export function accountRepayTx(ctx: AccountContext, a: RepayArgs): TxRequest {
     args: [{ market: ctx.market.params, pull: a.pull, repayShares: a.repayShares, withdrawCollateral: a.withdrawCollateral }],
   });
   return viaAccount(ctx.deployment, ctx.account, data);
+}
+
+/**
+ * Take collateral out with no repay and no sale (a withdraw-only repay; planWithdraw sizes it): `amount`, or
+ * maxUint256 for all of it once there's no debt. It pays skate9's fee in the asset, and pulls no USDG, so it works
+ * from an account whose USDG is frozen.
+ */
+export const accountWithdrawTx = (ctx: AccountContext, amount: bigint): TxRequest =>
+  accountRepayTx(ctx, { pull: 0n, repayShares: 0n, withdrawCollateral: amount });
+
+/**
+ * The exit for an account the loan token's issuer froze (it can't pull or receive USDG, so repay and reduce revert),
+ * sent from the owner's wallet in order: approve Morpho for the debt and its accrual buffer, repay the account's
+ * whole debt on Morpho directly (anyone may repay for anyone), then take every unit of collateral back with a
+ * withdraw-only repay. Repaying the planned shares means a repay of even one share by someone else first makes the
+ * Morpho step revert: read the position again and rebuild.
+ */
+export function frozenAccountExitTxs(
+  ctx: AccountContext,
+  snap: Pick<MarketSnapshot, "market" | "oraclePrice" | "accountVersion">,
+  position: UserPosition,
+): TxRequest[] {
+  const { deployment: d, market: m, account } = ctx;
+  const txs: TxRequest[] = [];
+  if (position.borrowShares > 0n) {
+    const pull = planRepayClose({ snap: snap as MarketSnapshot, position }).args.pull;
+    txs.push({ to: m.loan.address, data: encodeFunctionData({ abi: tokenAbi, functionName: "approve", args: [d.morpho, pull] }) });
+    txs.push({
+      to: d.morpho,
+      data: encodeFunctionData({ abi: morphoAbi, functionName: "repay", args: [m.params, 0n, position.borrowShares, account.address, "0x"] }),
+    });
+  }
+  txs.push(accountWithdrawTx(ctx, maxUint256));
+  return txs;
 }
 
 /** Add collateral without borrowing (lowers leverage): an open with nothing to swap, so no deadline to keep. */
@@ -287,11 +452,11 @@ export function accountMigrateTx(
   revoke?: SignedAuthorization,
   maxFeeBps = 0,
 ): TxRequest {
-  const data = encodeFunctionData({
-    abi: accountAbi,
-    functionName: "migrate",
-    args: [ctx.market.params, source, allow ?? NO_AUTH, revoke ?? NO_AUTH, maxFeeBps],
-  });
+  const args = [ctx.market.params, source, allow ?? NO_AUTH, revoke ?? NO_AUTH] as const;
+  const data =
+    holderVersion(ctx.deployment, ctx.account)! >= 8
+      ? encodeFunctionData({ abi: accountAbi, functionName: "migrate", args: [...args, maxFeeBps] })
+      : encodeFunctionData({ abi: accountAbiV71, functionName: "migrate", args });
 
   return viaAccount(ctx.deployment, ctx.account, data);
 }

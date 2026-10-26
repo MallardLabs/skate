@@ -355,6 +355,18 @@ describe("stale price policy", () => {
       planIncrease({ snap: recent, position: empty, addLoan: 1n * 10n ** 6n, targetLeverage: 2, quoter, maxStalenessSeconds: 60 }),
     ).rejects.toBeInstanceOf(StalePriceError);
   });
+
+  it("never lets a custom window open a paused or unlisted market (A:H655)", async () => {
+    const fresh = { priceUpdatedAt: Number(NOW) - 60 };
+    const paused = snapshot(market, 180, { ...fresh, openCheck: "paused" });
+    const unlisted = snapshot(market, 180, { ...fresh, openCheck: "unlisted" });
+    const add = (snap: MarketSnapshot) =>
+      planIncrease({ snap, position: empty, addLoan: 1n * 10n ** 6n, targetLeverage: 2, quoter, maxStalenessSeconds: 24 * 3600 });
+    await expect(add(paused)).rejects.toBeInstanceOf(StalePriceError);
+    await expect(add(unlisted)).rejects.toThrow("NVDA isn't open for new positions.");
+    // Exits are unaffected.
+    await expect(planClose({ snap: paused, position, receive: "loan", quoter, maxStalenessSeconds: 24 * 3600 })).resolves.toBeDefined();
+  });
 });
 
 describe("guards", () => {

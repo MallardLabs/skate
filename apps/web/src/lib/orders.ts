@@ -5,7 +5,8 @@ import type { Address, Hex, PublicClient } from "viem";
 import { useConfig } from "wagmi";
 import { getAccount, sendTransaction, switchChain, waitForTransactionReceipt } from "wagmi/actions";
 import { friendlyError } from "./errors";
-import { skateKeys, useHolder, useNetwork, useRefreshSkate, useSkateClient, useSnapshots } from "./skate";
+import { fillPause } from "./hours";
+import { skateKeys, useHolder, useKeeperState, useNetwork, useRefreshSkate, useSkateClient, useSnapshots } from "./skate";
 
 /**
  * Chunk orders for the island: the account's live orders, plus ones that just ended (done or stopped) until they're
@@ -61,12 +62,14 @@ export interface IslandOrder {
   /** Expected saving over one trade for the whole order, in USD, when known. */
   saving: number | null;
   account: Address;
+  /** Why fills wait, when the keeper holds them (the market's session, the sequencer); null otherwise. */
+  why: string | null;
 }
 
 /** About a minute between fills: the keeper runs every minute, right after it pulls the pools back. */
 const FILL_EVERY_S = 60;
 
-function toIsland(o: ChunkOrder, account: Address, paused: boolean): IslandOrder {
+function toIsland(o: ChunkOrder, account: Address, paused: boolean, why: string | null): IslandOrder {
   const meta = readOrderMeta(account, o.market.id);
   const left = o.loanLeft + o.borrowLeft;
   const perChunk = o.chunksLeft > 0 ? Number(left) / o.chunksLeft / 1e6 : 0;
@@ -75,7 +78,8 @@ function toIsland(o: ChunkOrder, account: Address, paused: boolean): IslandOrder
   return {
     key: `${account}:${o.market.id}`,
     market: o.market,
-    status: paused ? "paused" : "filling",
+    status: paused || why ? "paused" : "filling",
+    why,
     filled: o.chunksTotal - o.chunksLeft,
     total: o.chunksTotal,
     lev: meta?.lev ?? null,
@@ -130,6 +134,7 @@ export function useHasLiveOrder(marketId: Hex | undefined) {
 export function useOrders() {
   const { account, live, client } = useLiveOrders();
   const snaps = useSnapshots();
+  const keeper = useKeeperState();
 
   // Orders seen live, so one that disappears can be shown as done or stopped until dismissed.
   const seen = useRef(new Map<string, IslandOrder>());
@@ -139,8 +144,13 @@ export function useOrders() {
     if (!account || !live.data) return [];
     // Fills wait while the price can't be used to add leverage (the factory's guard; the 30-minute hint without one).
     const waiting = (s: MarketSnapshot | undefined) => !!s && (s.openCheck !== null ? s.openCheck !== "ok" : s.priceStale);
-    return live.data.map((o) => toIsland(o, account, waiting(snaps.data?.[o.market.symbol])));
-  }, [account, live.data, snaps.data]);
+    // And while the keeper holds them: a session market out of hours, or the sequencer behind or just back.
+    const why = (s: MarketSnapshot | undefined) => fillPause({ session: !!s?.guard?.session, sessionClosed: keeper.sessionClosed, sequencer: keeper.sequencer });
+    return live.data.map((o) => {
+      const s = snaps.data?.[o.market.symbol];
+      return toIsland(o, account, waiting(s), why(s));
+    });
+  }, [account, live.data, snaps.data, keeper.sessionClosed, keeper.sequencer]);
 
   // Each chunk changes the position: refresh positions, balances and activity when one lands or an order ends.
   const refresh = useRefreshSkate();

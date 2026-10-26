@@ -14,7 +14,7 @@ vi.mock('@skate/sdk', async (importOriginal) => ({
   },
 }));
 
-const { getMarketRates } = await import('../src/markets');
+const { getMarketRates, MARKETS_FAIL_S } = await import('../src/markets');
 const { default: worker } = await import('../src/index');
 
 const SYMBOLS = getDeployment(46630).markets.map((m) => m.symbol);
@@ -62,13 +62,22 @@ describe('GET /v1/markets', () => {
     expect(warn).toHaveBeenCalledWith('[markets] MSTR: read failed:', 'MSTR: RPC Request failed');
   });
 
-  it('throws when no market could be read, without caching the failure', async () => {
+  it('throws when no market could be read, and remembers that for a few seconds only', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
     for (const s of SYMBOLS) reads.fail.add(s);
     await expect(getMarketRates(ENV, ctx())).rejects.toThrow('no testnet market could be read');
+    expect(reads.calls).toBe(SYMBOLS.length);
 
+    // A burst of requests during an RPC outage reads nothing more.
     reads.fail.clear();
+    await expect(getMarketRates(ENV, ctx())).rejects.toThrow('no testnet market could be read');
+    expect(reads.calls).toBe(SYMBOLS.length);
+
+    clock.mockReturnValue(now + MARKETS_FAIL_S * 1000);
     expect(Object.keys((await getMarketRates(ENV, ctx())).markets)).toHaveLength(SYMBOLS.length);
+    expect(MARKETS_FAIL_S).toBe(15);
   });
 
   it('is served by the worker with a cache header', async () => {

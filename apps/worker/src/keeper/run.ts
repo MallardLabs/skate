@@ -1,15 +1,24 @@
-import { createWalletClient, type Hex } from 'viem';
+import { createWalletClient, encodeFunctionData, type Address, type Hex, type PrivateKeyAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { robinhoodTestnet } from 'viem/chains';
 import { cacheGet, cachePut } from '../cache';
 import type { Env } from '../env';
-import type { KeeperAction, KeeperAlign, KeeperRunSummary } from '../types';
-import { readFeeds, shortError, testnetClient, testnetTransport } from './chain';
+import type { FeedKey, KeeperAction, KeeperAlign, KeeperRunSummary } from '../types';
+import { keeperStore } from '../state';
+import { readFeeds, shortError, signingClient, signingTransport } from './chain';
 import { FEED_ABI, FEED_KEYS, feedMarketOpen, MARKET_MAKER_ABI, marketMaker, refreshSeconds, syrupApy, testnetFeeds } from './config';
-import { accruedRound, decideUpdate } from './decide';
+import { accruedRound, ANCHOR_WINDOW_S, decideUpdate, jumpBps, MAX_WINDOW_MOVE_BPS, type RoundData } from './decide';
+import { alertOperator, type OpsAlert } from './ops';
+import { keeperSender, receiptWait, type Sender } from './send';
 
 const LAST_RUN_KEY = 'keeper:lastRun:v1';
 const RECEIPT_TIMEOUT_MS = 20_000;
+/**
+ * Each feed's testnet answer when its current ANCHOR_WINDOW_S window began, and when that was (unix ms); and the newest
+ * mainnet round the feed took (`mainnetAt`, its updatedAt in unix seconds), which no older round may replace.
+ */
+const ANCHORS_KEY = 'keeper:anchors:v1';
+type Anchors = Partial<Record<FeedKey, { answer: string; at: number; mainnetAt?: number }>>;
 
 /** Isolate-local copy; the Cache API copy lets other isolates (e.g. the one serving /v1/keeper/status) see it. */
 let lastRun: KeeperRunSummary | null = null;
@@ -28,7 +37,37 @@ export function normalizePrivateKey(pk: string | undefined): Hex | null {
   return /^0x[0-9a-fA-F]{64}$/.test(hex) ? (hex as Hex) : null;
 }
 
-export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
+/** Derived accounts, per isolate: deriving one costs a public-key computation, which status requests shouldn't redo. */
+const accounts = new Map<Hex, PrivateKeyAccount>();
+
+/** The keeper's account for a normalized key, derived once per isolate. Throws on a key outside the curve's range. */
+export function keeperAccount(pk: Hex): PrivateKeyAccount {
+  let a = accounts.get(pk);
+  if (!a) accounts.set(pk, (a = privateKeyToAccount(pk)));
+  return a;
+}
+
+/** The keeper's address for KEEPER_PK, or null when it is unset, malformed or can't sign. */
+export function keeperAddress(env: Pick<Env, 'KEEPER_PK'>): Address | null {
+  const pk = normalizePrivateKey(env.KEEPER_PK);
+  if (!pk) return null;
+  try {
+    return keeperAccount(pk).address;
+  } catch {
+    return null;
+  }
+}
+
+/** A sender for `account` on the signing RPC (see ./send.ts), and the client its reads and receipts go through. */
+export function signingSender(env: Env, account: PrivateKeyAccount) {
+  const client = signingClient(env);
+  const wallet = createWalletClient({ account, chain: robinhoodTestnet, transport: signingTransport(env) });
+  const send: Sender = keeperSender(client, account.address, (tx) => wallet.sendTransaction(tx));
+  return { client, send };
+}
+
+/** @param opts.deadline Unix ms the minute's chain must be done by: receipt waits end by then, and no alignment starts after. */
+export async function runKeeper(env: Env, opts: { deadline?: number } = {}): Promise<KeeperRunSummary> {
   const startedAt = Date.now();
   const finish = async (
     keeper: string | null,
@@ -52,25 +91,31 @@ export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
 
   const pk = normalizePrivateKey(env.KEEPER_PK);
   if (!pk) return finish(null, [], env.KEEPER_PK ? 'KEEPER_PK is malformed; skipping run' : 'KEEPER_PK not set; skipping run');
-  const account = privateKeyToAccount(pk);
+  const account = keeperAccount(pk);
 
   const configured = testnetFeeds(env);
   if (!FEED_KEYS.some((k) => configured[k])) {
     return finish(account.address, FEED_KEYS.map((feed) => ({ feed, action: 'skipped', reason: `FEED_${feed} not set` })));
   }
 
-  const snapshot = await readFeeds(env);
+  // The testnet side (the rounds the move bounds measure against, and the block) from the RPC the keeper signs from;
+  // mainnet's rounds only where two providers agree.
+  const { client: publicClient, send } = signingSender(env, account);
+  const store = keeperStore(env);
+  const [snapshot, saved] = await Promise.all([
+    readFeeds(env, { testnet: publicClient, agree: true }),
+    store.get<Anchors>(ANCHORS_KEY).catch(() => null),
+  ]);
   const blockTs = snapshot.testnetBlockTimestamp;
   if (blockTs === null) return finish(account.address, [], 'testnet RPC unavailable (no latest block)');
-
-  const publicClient = testnetClient(env);
-  const wallet = createWalletClient({ account, chain: robinhoodTestnet, transport: testnetTransport(env) });
+  const anchors: Anchors = saved ?? {};
+  let anchorsChanged = false;
+  const alerts: OpsAlert[] = [];
 
   const refresh = BigInt(refreshSeconds(env));
   const nowMs = Date.now();
   const results: KeeperAction[] = [];
   const sent: { index: number; hash: Hex }[] = [];
-  let nonce: number | null = null;
 
   // Sequential sends with a locally tracked nonce: no reliance on the RPC's pending-nonce view between txs.
   for (const f of snapshot.feeds) {
@@ -93,27 +138,46 @@ export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
       results.push({ feed: f.key, action: 'failed', error: f.error ?? 'feed read failed' });
       continue;
     }
+    // The window's anchor: where the testnet feed stood when it began, a new one every ANCHOR_WINDOW_S. The keeper never
+    // copies an answer further from it than MAX_WINDOW_MOVE_BPS, so one that far was set by hand (a move it refused,
+    // found real): a new window starts there.
+    let anchor = anchors[f.key];
+    const setByHand = !!anchor && f.testnet.answer > 0n && jumpBps(BigInt(anchor.answer), f.testnet.answer) > MAX_WINDOW_MOVE_BPS;
+    if (f.testnet.answer > 0n && (!anchor || nowMs - anchor.at >= ANCHOR_WINDOW_S * 1000 || setByHand)) {
+      anchors[f.key] = anchor = { ...anchor, answer: f.testnet.answer.toString(), at: nowMs };
+      anchorsChanged = true;
+    }
+    // A mainnet round the feed took (copied, or already holding its answer): no older round replaces it. An accrued
+    // round is the keeper's own, not mainnet's.
+    const took = (round: RoundData, answer: string) => {
+      const a = anchors[f.key];
+      if (accrued || (a?.mainnetAt !== undefined && a.mainnetAt >= Number(round.updatedAt))) return;
+      anchors[f.key] = { ...(a ?? { answer, at: nowMs }), mainnetAt: Number(round.updatedAt) };
+      anchorsChanged = true;
+    };
     const decision = decideUpdate({
       mainnet: source,
       testnet: f.testnet,
       testnetBlockTimestamp: blockTs,
       marketOpen: feedMarketOpen(f.key, nowMs),
       refreshSeconds: refresh,
+      ...(anchor && { anchor: BigInt(anchor.answer) }),
+      ...(!accrued && anchor?.mainnetAt !== undefined && { lastMainnetAt: BigInt(anchor.mainnetAt) }),
     });
     if (!decision.update) {
+      if (source.answer === f.testnet.answer && source.decimals === f.testnet.decimals) took(source, f.testnet.answer.toString());
       results.push({ feed: f.key, action: 'skipped', reason: decision.reason });
+      if (decision.moveBps !== undefined) {
+        const pct = Math.round(Number(decision.moveBps) / 100);
+        const where = decision.reason.includes('window') ? 'this window' : 'from the testnet feed';
+        alerts.push({ key: `keeper:move:${f.key}`, text: `${f.key} moved ${pct}% ${where} on mainnet, and the keeper won't copy it. Set it by hand if it's real.` });
+      }
       continue;
     }
     try {
-      nonce ??= await publicClient.getTransactionCount({ address: account.address, blockTag: 'pending' });
-      const hash = await wallet.writeContract({
-        address: f.testnetAddress,
-        abi: FEED_ABI,
-        functionName: 'setAnswer',
-        args: [decision.answer, decision.publishedAt],
-        nonce,
-      });
-      nonce++;
+      const data = encodeFunctionData({ abi: FEED_ABI, functionName: 'setAnswer', args: [decision.answer, decision.publishedAt] });
+      const hash = await send(f.testnetAddress, data, 'feed');
+      took(source, decision.answer.toString());
       sent.push({ index: results.length, hash });
       results.push({
         feed: f.key,
@@ -127,7 +191,6 @@ export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
       });
     } catch (err) {
       results.push({ feed: f.key, action: 'failed', error: shortError(err) });
-      nonce = null; // resync from the chain before the next send
     }
   }
 
@@ -135,7 +198,7 @@ export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
     sent.map(async ({ index, hash }) => {
       const feed = results[index]!.feed;
       try {
-        const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
+        const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: receiptWait(RECEIPT_TIMEOUT_MS, opts.deadline) });
         if (receipt.status !== 'success') results[index] = { feed, action: 'failed', error: `tx ${hash} reverted` };
       } catch (err) {
         results[index] = { feed, action: 'failed', error: `tx ${hash}: ${shortError(err)}` };
@@ -146,15 +209,16 @@ export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
   // After the oracle moves (and after users' own trades), pull the pools back to it, as mainnet arbitrageurs would.
   const mm = marketMaker(env);
   let align: KeeperAlign | undefined;
-  if (mm) {
+  if (mm && Date.now() > (opts.deadline ?? Infinity)) {
+    align = { action: 'skipped', reason: 'out of time' };
+  } else if (mm) {
     try {
       const pools = await publicClient.readContract({ address: mm, abi: MARKET_MAKER_ABI, functionName: 'misaligned' });
       if (pools.length === 0) {
         align = { action: 'skipped', reason: 'pools at the oracle price' };
       } else {
-        nonce ??= await publicClient.getTransactionCount({ address: account.address, blockTag: 'pending' });
-        const hash = await wallet.writeContract({ address: mm, abi: MARKET_MAKER_ABI, functionName: 'alignAll', nonce });
-        const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
+        const hash = await send(mm, encodeFunctionData({ abi: MARKET_MAKER_ABI, functionName: 'alignAll' }), 'align');
+        const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: receiptWait(RECEIPT_TIMEOUT_MS, opts.deadline) });
         align =
           receipt.status === 'success'
             ? { action: 'aligned', pools: pools.map(Number), txHash: hash }
@@ -165,6 +229,8 @@ export async function runKeeper(env: Env): Promise<KeeperRunSummary> {
     }
   }
 
+  if (anchorsChanged) await store.put(ANCHORS_KEY, anchors, 7 * 86_400).catch((err) => console.error('[keeper] anchors not saved:', shortError(err)));
+  await alertOperator(env, store, alerts);
   return finish(account.address, results, undefined, align);
 }
 

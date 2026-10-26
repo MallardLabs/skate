@@ -3,7 +3,7 @@
  */
 import { decodeFunctionData, getAddress, maxUint256, type Hex } from "viem";
 import { describe, expect, it } from "vitest";
-import { accountAbi, accountFactoryAbi } from "../src/abis";
+import { accountAbiV8, accountFactoryAbi } from "../src/abis";
 import {
   accountOpenTx,
   accountReduceTx,
@@ -41,8 +41,9 @@ const deployment: SkateDeployment = {
   uniswap: { poolManager: ZERO, v4Quoter: ZERO, universalRouter: ROUTER },
   marketMaker: null,
   usdg: USDG,
-  accounts: { factory: FACTORY, implementation: IMPLEMENTATION },
+  accounts: { factory: FACTORY, implementation: IMPLEMENTATION, version: 8 },
   previousAccounts: null,
+  olderAccounts: [],
   vaultRouter: null,
   markets: [market],
 };
@@ -68,7 +69,7 @@ describe("account address", () => {
 });
 
 describe("account transactions", () => {
-  const open = (data: Hex) => decodeFunctionData({ abi: accountAbi, data });
+  const open = (data: Hex) => decodeFunctionData({ abi: accountAbiV8, data });
 
   it("calls a deployed account directly, with the plan's limit as the oracle tolerance", () => {
     const tx = accountOpenTx({ deployment, market, account: deployed }, openArgs, 179.4);

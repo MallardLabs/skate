@@ -4,6 +4,7 @@ import { TriangleAlert } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import type { Hash } from "viem";
 import { MainnetPortfolio } from "../components/mainnet/MainnetViews";
+import { PermissionsStrip } from "../components/portfolio/Permissions";
 import { PositionRow } from "../components/portfolio/PositionRow";
 import { ClosedNotice, ConnectCard, EmptyCard, NetworkCard, RowsSkeleton } from "../components/portfolio/states";
 import { Totals, TotalsSkeleton } from "../components/portfolio/Totals";
@@ -11,16 +12,21 @@ import { ShareSheet, type ShareData } from "../components/ShareSheet";
 import { Notice } from "../components/ui";
 import { useViewNetwork } from "../lib/network";
 import { pnlFrom, useCostBasis, type PnlStatus } from "../lib/pnl";
-import { hasPosition, isYieldMarket, sortMarkets, useNetwork, usePositions } from "../lib/skate";
+import { isYieldMarket, sortMarkets, useHoldings, useNetwork, usePositionRows, type MarketViews } from "../lib/skate";
 import { useTitle } from "../lib/useTitle";
 
-/** Portfolio: open positions, longs then Earn loops. `m` expands that market's position. */
+/**
+ * Portfolio: open positions, longs then Earn loops, one row per holder (the skate9 account, then the wallet or an older
+ * account beside it). `m` expands that row: a market's symbol for the account's, `NVDA:wallet` and the like for others.
+ */
 export const Route = createFileRoute("/portfolio")({
   validateSearch: (s: Record<string, unknown>): { m?: string } => (typeof s.m === "string" && s.m ? { m: s.m } : {}),
   component: PortfolioPage,
 });
 
 type Closed = { symbol: string; hash?: Hash; chainId: number };
+
+const somethingUnread = (ms: MarketViews[]) => ms.some((m) => m.unreadable.length > 0);
 
 /** Longs first, then Earn's yield loops. A group with no positions isn't shown. */
 const GROUPS = [
@@ -38,7 +44,9 @@ function Portfolio() {
   const { m: expanded } = Route.useSearch();
   const navigate = Route.useNavigate();
   const { status, isConnected } = useNetwork();
-  const positions = usePositions();
+  const positions = usePositionRows();
+  // A holder whose read failed this round: its rows may be missing until the next one.
+  const partial = useHoldings(somethingUnread).data === true;
   const [closed, setClosed] = useState<Closed | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [share, setShare] = useState<{ open: boolean; data: ShareData | null }>({ open: false, data: null });
@@ -47,30 +55,36 @@ function Portfolio() {
     () =>
       positions.data
         ? sortMarkets(
-            positions.data
-              .filter((v) => hasPosition(v.position))
-              .map((view) => ({ symbol: view.market.symbol, view, metrics: positionMetrics(view.market, view.position, view.snap.oraclePrice) })),
+            positions.data.map((view) => ({
+              key: view.key,
+              symbol: view.market.symbol,
+              view,
+              metrics: positionMetrics(view.market, view.position, view.snap.oraclePrice),
+            })),
           )
         : null,
     [positions.data],
   );
-  const basisInput = useMemo(() => rows?.map((r) => ({ market: r.view.market, collateral: r.view.position.collateral })) ?? [], [rows]);
+  const basisInput = useMemo(
+    () => rows?.map((r) => ({ key: r.key, market: r.view.market, holder: r.view.holder.address, collateral: r.view.position.collateral })) ?? [],
+    [rows],
+  );
   const basis = useCostBasis(basisInput);
 
   // `?m` is the one source of truth for which row is open, so links can deep-link a position.
   const onToggle = useCallback(
-    (symbol: string, forceOpen?: boolean) =>
+    (key: string, forceOpen?: boolean) =>
       void navigate({
-        search: (prev) => (prev.m === symbol && !forceOpen ? {} : { m: symbol }),
+        search: (prev) => (prev.m === key && !forceOpen ? {} : { m: key }),
         replace: true,
         resetScroll: false,
       }),
     [navigate],
   );
-  const onBusy = useCallback((symbol: string, b: boolean) => setBusy((cur) => (b ? symbol : cur === symbol ? null : cur)), []);
+  const onBusy = useCallback((key: string, b: boolean) => setBusy((cur) => (b ? key : cur === key ? null : cur)), []);
   const onClosed = useCallback(
-    (symbol: string, hash: Hash, chainId: number) => {
-      setClosed({ symbol, hash, chainId });
+    (key: string, hash: Hash, chainId: number) => {
+      setClosed({ symbol: key.split(":")[0]!, hash, chainId });
       void navigate({ search: {}, replace: true, resetScroll: false });
       window.scrollTo({ top: 0, behavior: "smooth" });
     },
@@ -92,7 +106,7 @@ function Portfolio() {
     equity += eq;
     exposure += toHuman(r.metrics.collateralValue, dec);
     debt += toHuman(r.view.position.debt, dec);
-    const b = basis[r.symbol];
+    const b = basis[r.key];
     const p = pnlFrom(eq, b);
     if (p && b?.basisUsd !== null && b?.basisUsd !== undefined) {
       pnl += p.usd;
@@ -137,14 +151,14 @@ function Portfolio() {
                 </h2>
                 <ul className="flex flex-col gap-3">
                   {list.map((r) => {
-                    const b = basis[r.symbol];
+                    const b = basis[r.key];
                     return (
-                      <li key={r.symbol}>
+                      <li key={r.key}>
                         <PositionRow
                           view={r.view}
                           metrics={r.metrics}
-                          open={expanded === r.symbol || busy === r.symbol}
-                          locked={busy === r.symbol}
+                          open={expanded === r.key || busy === r.key}
+                          locked={busy === r.key}
                           pnlStatus={b?.status ?? "loading"}
                           basisUsd={b?.basisUsd ?? null}
                           openedAt={b?.openedAt}
@@ -168,6 +182,10 @@ function Portfolio() {
     <div className="mx-auto w-full max-w-[760px] pt-2 sm:pt-4">
       <h1 className="sr-only">Portfolio</h1>
       {closed && isConnected && <ClosedNotice {...closed} className="mb-5" />}
+      {isConnected && status.kind === "ok" && <PermissionsStrip className="mb-5" />}
+      {isConnected && status.kind === "ok" && partial && (
+        <Notice icon={TriangleAlert} lead="Couldn't read all your positions. Retrying…" className="mb-5" />
+      )}
       {body}
       <ShareSheet open={share.open} onClose={closeShare} data={share.data} />
     </div>

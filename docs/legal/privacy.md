@@ -1,13 +1,13 @@
 # skate9 Privacy Policy
 
-Last updated: October 12, 2026
+Last updated: October 21, 2026
 
 > **In short**
 >
 > - We don't ask for your name or email address, we don't set tracking cookies and we don't use analytics.
-> - Your wallet address and transactions are public on the blockchain. skate9 reads them to show your positions, and no one can delete them.
+> - Your wallet address and transactions are public on the blockchain, and so is your skate9 account, which anyone can link to your wallet. skate9 reads them to show your positions, and no one can delete them.
 > - Cloudflare, our host, sees your IP address. So do services your browser connects to, such as blockchain nodes, wallet connectors and some exchanges.
-> - Your settings stay in your browser. If you turn on Telegram alerts, we store your chat ID, wallet address and alert level until you turn the alerts off.
+> - Your settings stay in your browser. If you turn on Telegram alerts, we store your chat ID, wallet address and alert level until you unsubscribe.
 > - We don't sell your data.
 
 ## 1. Who we are
@@ -32,7 +32,7 @@ skate9 runs mostly in your browser, so we learn very little about you.
 
 When you connect a wallet, skate9 reads the balances, positions and transaction history of your address on Robinhood Chain. This happens in your browser. We don't send your address to our servers unless you turn on Telegram alerts.
 
-Blockchain data is public and permanent. Anyone can see it, and no one, including us, can change or delete it.
+Blockchain data is public and permanent. Anyone can see it, and no one, including us, can change or delete it. Your skate9 account's address is derived from your wallet address, and the account records your wallet as its owner, so anyone can link the two.
 
 ### Technical data
 

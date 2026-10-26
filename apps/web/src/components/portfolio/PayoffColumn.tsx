@@ -45,6 +45,8 @@ export interface PreviewProps {
   swapCost: bigint | null;
   /** skate9's fee on this action in USDG (null while it's planned); undefined where the position pays none. */
   skateFee?: bigint | null;
+  /** Trims act on this position (trimsOn): where they start shows instead of the health. */
+  trims?: boolean;
   dim?: boolean;
   onShare: () => void;
 }
@@ -60,6 +62,7 @@ export function PayoffColumn({
   after,
   swapCost,
   skateFee,
+  trims,
   dim,
   onShare,
 }: PreviewProps) {
@@ -111,7 +114,7 @@ export function PayoffColumn({
       >
         <Change label="Liquidation" from={fmtLiq(b.liquidationPrice)} to={a ? fmtLiq(a.liquidationPrice) : undefined} tone={riskTone} />
         <Change label="LTV" from={fmtPct(b.ltv, 1)} to={a ? fmtPct(a.ltv, 1) : undefined} />
-        {snap.trims ? (
+        {trims && snap.trims ? (
           <Change
             label="Trims from"
             from={fmtLiq(trimFrom(b.liquidationPrice, snap))}

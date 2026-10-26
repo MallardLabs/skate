@@ -26,6 +26,7 @@ contract SkateMockFeed {
     error NotUpdater();
     error InvalidAnswer();
     error FutureTimestamp();
+    error OlderAnswer();
 
     constructor(uint8 decimals_, string memory description_, int256 initialAnswer, address owner_) {
         decimals = decimals_;
@@ -35,10 +36,15 @@ contract SkateMockFeed {
         _set(initialAnswer, block.timestamp);
     }
 
+    /// @notice Hand the feed to `newOwner`, who becomes an updater; the old owner stops being one.
     function setOwner(address newOwner) external {
         if (msg.sender != owner) revert NotOwner();
         if (newOwner == address(0)) revert NotOwner();
+        isUpdater[msg.sender] = false;
+        emit UpdaterSet(msg.sender, false);
         owner = newOwner;
+        isUpdater[newOwner] = true;
+        emit UpdaterSet(newOwner, true);
         emit OwnerSet(newOwner);
     }
 
@@ -49,10 +55,12 @@ contract SkateMockFeed {
     }
 
     /// @param answer Price scaled by `decimals`.
-    /// @param publishedAt When the upstream source published this price. Must not be in the future.
+    /// @param publishedAt When the upstream source published this price. Must not be in the future, nor older than the
+    /// round in force: a delayed keeper run can't move the feed back in time.
     function setAnswer(int256 answer, uint256 publishedAt) external {
         if (!isUpdater[msg.sender]) revert NotUpdater();
         if (publishedAt > block.timestamp) revert FutureTimestamp();
+        if (publishedAt < _updatedAt) revert OlderAnswer();
         _set(answer, publishedAt);
     }
 

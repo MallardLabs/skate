@@ -56,7 +56,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
 
     /// @dev NVDA's guard: a 3% max premium, read against its Uniswap pool.
     function _poolGuard() internal {
-        SkateAccountFactory.Guard memory g;
+        SkateAccountFactory.Guard memory g = testGuard(mp(), 0);
         g.maxPremiumBps = 300;
         g.minChunk = 1e6;
         g.poolId = _poolId(NVDA);
@@ -66,6 +66,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
     /// @dev A second v6 factory that takes positions from this one.
     function _successor() internal returns (SkateAccountFactory next, address b) {
         next = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager);
+        next.setGuard(mp(), testGuard(mp(), 1e6), market(NVDA).poolKey);
         next.setMarket(mp(), true, FEE_BPS);
         next.setPredecessor(address(factory), true);
         factory.setSuccessor(address(next));
@@ -156,7 +157,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
 
         // The keeper's honest fill into that pool.
         vm.warp(vm.getBlockTimestamp() + 61);
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectRevert(SkateAccountFactory.PoolBelowOracle.selector);
         account().fillChunk(_id(), 1, urSwap(address(d.usdg)));
 
@@ -168,7 +169,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         uint256 amountIn = loanIn + borrow;
         (uint256 fair,) = factory.swapBounds(mp(), amountIn, false, 100, 1);
         uint256 forward = fair * 10_200 / 10_000;
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectRevert(SkateAccountFactory.PoolBelowOracle.selector);
         account().fillChunk(_id(), 1, _divert(route, amountIn, forward));
 
@@ -185,7 +186,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
     function test_ORACLE1_withoutPoolIdTheDivertingRouteFills() public {
         // Control: the same premium with no pool registered (v5's check). The diverting route passes, since the
         // account only sees what reaches it.
-        SkateAccountFactory.Guard memory g;
+        SkateAccountFactory.Guard memory g = testGuard(mp(), 0);
         g.maxPremiumBps = 300;
         g.minChunk = 1e6;
         factory.setGuard(mp(), g, market(NVDA).poolKey);
@@ -199,7 +200,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         uint256 amountIn = afterFee(loanIn + borrow);
         (uint256 fair,) = factory.swapBounds(mp(), amountIn, false, 100, 1);
         uint256 forward = fair * 10_200 / 10_000;
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         uint256 bought = account().fillChunk(_id(), 1, _divert(route, amountIn, forward));
         assertEq(bought, forward);
         assertGt(nvda().balanceOf(address(route)), fair * 3 / 100, "route kept the surplus");
@@ -211,7 +212,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         (loanIn, borrow) = _next();
         amountIn = afterFee(loanIn + borrow);
         (fair,) = factory.swapBounds(mp(), amountIn, false, 100, 1);
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectRevert(SkateAccountFactory.PoolBelowOracle.selector);
         account().fillChunk(_id(), 1, _divert(route, amountIn, fair * 10_200 / 10_000));
     }
@@ -367,8 +368,9 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         assertEq(factory.ordersCount(), 1);
         // The loan token refuses transfers to the owner (a freeze).
         vm.mockCallRevert(address(d.usdg), abi.encodeCall(IERC20.transfer, (user, 30_000e6)), bytes("frozen"));
+        // v9 (B:L-27): the event reports what was refunded, none here; the deposit stays free in the account.
         vm.expectEmit(true, false, false, true, acct);
-        emit SkateAccount.OrderEnded(_id(), 3, 30_000e6);
+        emit SkateAccount.OrderEnded(_id(), 3, 0);
         vm.prank(user);
         account().cancelOrder(_id());
         assertEq(orderOf(_id()).chunksLeft, 0);

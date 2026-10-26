@@ -14,6 +14,7 @@ import {SkateSystem} from "./SkateSystem.sol";
 /// Optional env: TARGET_UTILIZATION_BPS (default 9000), MARKET (a symbol: seed only that market).
 contract SeedUtilization is Script, SkateSystem {
     function run() external {
+        requireTestnet();
         string memory json = vm.readFile(string.concat("deployments/", vm.toString(block.chainid), ".json"));
         Deployment memory d = loadDeployment(json);
         d.markets = loadMarkets(json, d);

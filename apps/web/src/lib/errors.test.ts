@@ -1,0 +1,77 @@
+/**
+ * Every refusal from a skate9 account or its factory reads as a plain sentence (B:I-22), with no promise that doesn't
+ * hold (B:L-12), and a move that Morpho can't fund or that runs on used signatures says so (B:L-23, 10-19:SIG-3).
+ */
+import { accountAbi, universalRouterAbi } from "@skate/sdk";
+import { encodeErrorResult, type Hex } from "viem";
+import { describe, expect, it } from "vitest";
+import { friendlyError } from "./errors";
+
+/** A revert as the RPC reports it from estimateGas: the error's data on the error, or deeper in its causes. */
+const reverted = (data: Hex) => Object.assign(new Error("execution reverted"), { cause: { data } });
+const accountError = (errorName: string, args?: readonly unknown[]) =>
+  reverted(encodeErrorResult({ abi: accountAbi, errorName, args } as never));
+
+describe("account and factory errors in words (B:I-22)", () => {
+  const cases: [string, readonly unknown[] | undefined, string][] = [
+    ["FeeAboveMax", [100n, 10n], "skate9's fee went up. Check the new preview."],
+    ["Expired", undefined, "Took too long. Nothing was traded."],
+    ["NotOwner", undefined, "This account belongs to another wallet. Switch wallets and try again."],
+    ["NoOrder", undefined, "No order is filling here."],
+    ["TooSoon", undefined, "Too soon for the next chunk."],
+    ["NotExpired", undefined, "This order hasn't run out yet."],
+    ["NotKeeper", undefined, "Only skate9's keeper fills chunks."],
+    ["RevokeFailed", undefined, "Permission wasn't handed back. Nothing moved."],
+    ["RouterNotAllowed", undefined, "Route isn't allowed. Nothing was traded."],
+    ["NotAuthorized", undefined, "Signatures already used. Sign again."],
+    ["SessionClosed", undefined, "Market is closed. Fills resume when it opens."],
+    ["LtvTooHigh", undefined, "Would land above your LTV limit. Nothing was traded."],
+    ["ReservedSpent", undefined, "Would spend your open order's deposit. Cancel the order first."],
+    ["PoolBelowOracle", undefined, "Pool trades far under the oracle, so the price may be stale. Try again later."],
+    ["PriceBehind", [1n, 2n], "Pool trades far under the oracle, so the price may be stale. Try again later."],
+    ["BadDelay", undefined, "Too soon for this change."],
+    ["BadGuard", undefined, "This market's price guard isn't set."],
+    ["Reentrancy", undefined, "Refused a nested call. Nothing was traded."],
+    ["OrderExists", undefined, "This market already has an order filling."],
+  ];
+  for (const [name, args, text] of cases) {
+    it(name, () => expect(friendlyError(accountError(name, args), { symbol: "NVDA" })).toBe(text));
+  }
+
+  it("says what NothingToDo means where it happened, not a vault's refusal", () => {
+    expect(friendlyError(accountError("NothingToDo"), { symbol: "NVDA", exit: true })).toBe("Nothing to change here.");
+    expect(friendlyError(accountError("NothingToDo"), { symbol: "NVDA", move: true })).toBe("Nothing left to move here.");
+  });
+
+  it("names any other refusal it decodes", () => {
+    expect(friendlyError(accountError("NotSuccessor"), {})).toBe("Move isn't ready yet. Try again later.");
+    const notMorpho = encodeErrorResult({ abi: [{ type: "error", name: "NotMorpho", inputs: [] }], errorName: "NotMorpho" });
+    expect(friendlyError(reverted(notMorpho), {})).toBe("Refused (NotMorpho). Nothing was traded.");
+    const router = encodeErrorResult({ abi: universalRouterAbi, errorName: "V4TooMuchRequested", args: [1n, 2n] });
+    expect(friendlyError(reverted(router), {})).toBe("Refused (V4TooMuchRequested). Nothing was traded.");
+  });
+});
+
+describe("price refusals promise only what holds (B:L-12)", () => {
+  it("says adding waits for the price, without claiming every close works", () => {
+    const stale = friendlyError(accountError("StalePrice", ["0x0000000000000000000000000000000000000001"]), { symbol: "NVDA" });
+    expect(stale).toBe("NVDA price is too old to add leverage. Try again when it updates.");
+    expect(friendlyError(accountError("PricePaused"), { symbol: "NVDA" })).toBe("NVDA price is paused by its issuer. Try again when it's back.");
+    expect(friendlyError(accountError("OracleUnavailable"), {})).toBe("Price unavailable. Try again later.");
+    for (const m of [stale, friendlyError(accountError("PricePaused"), {}), friendlyError(accountError("OracleUnavailable"), {})]) {
+      expect(m).not.toMatch(/always works|still works/);
+    }
+  });
+});
+
+describe("moves (B:L-23, 10-19:SIG-3)", () => {
+  it("says when Morpho hasn't the USDG to fund a move", () => {
+    const e = reverted(encodeErrorResult({ abi: [{ type: "error", name: "Error", inputs: [{ name: "message", type: "string" }] }], errorName: "Error", args: ["transfer reverted"] }));
+    expect(friendlyError(e, { symbol: "NVDA", move: true })).toBe("Not enough USDG in Morpho to move this now. Try later.");
+  });
+
+  it("asks for fresh signatures when a v8 move finds its permission missing", () => {
+    const e = reverted(encodeErrorResult({ abi: [{ type: "error", name: "Error", inputs: [{ name: "message", type: "string" }] }], errorName: "Error", args: ["unauthorized"] }));
+    expect(friendlyError(e, { symbol: "NVDA", move: true })).toBe("Signatures already used. Sign again.");
+  });
+});

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearMemoryCache } from '../src/cache';
 import { DEFAULT_SPUSDG_APY, DEFAULT_SYRUP_APY } from '../src/keeper/config';
 import worker from '../src/index';
-import { earlierRoundId, getYields, growthApy, rayRateApy } from '../src/yields';
+import { earlierRoundId, getYields, growthApy, rayRateApy, YIELDS_FAIL_S } from '../src/yields';
 
 // Chainlink syrupUSDG / USDG on Robinhood Chain mainnet: round 130 of phase 2, and 30 rounds earlier (2026-10-11).
 const PHASE = 2n << 64n;
@@ -102,16 +102,22 @@ describe('GET /v1/yields', () => {
     expect(fetchSpy.mock.calls.length).toBe(calls);
   });
 
-  it('falls back to SPUSDG_APY and SYRUP_APY when mainnet is unreachable, without caching the failure', async () => {
+  it('falls back to SPUSDG_APY and SYRUP_APY when mainnet is unreachable, and asks again after a minute', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('fetch failed'));
+    const down = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('fetch failed'));
     const y = await getYields(ENV);
     expect(y.assets.spUSDG).toMatchObject({ apy: DEFAULT_SPUSDG_APY, source: 'fallback' });
     expect(y.assets.syrupUSDG).toMatchObject({ apy: DEFAULT_SYRUP_APY, source: 'fallback' });
+    // One attempt per read, no retries: each of the three reads tried once.
+    expect(down.mock.calls.length).toBeLessThanOrEqual(3);
+    const attempts = down.mock.calls.length;
     const env = { ...ENV, SPUSDG_APY: '0.041', SYRUP_APY: '0.045' };
     expect((await getYields(env)).assets).toMatchObject({ spUSDG: { apy: 0.041 }, syrupUSDG: { apy: 0.045 } });
+    expect(down.mock.calls.length).toBe(attempts); // the failure is remembered
 
     vi.restoreAllMocks();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + YIELDS_FAIL_S * 1000);
     mockMainnet();
     const live = await getYields(ENV);
     expect(live.assets.spUSDG!.source).toBe('mainnet-vault-rate');

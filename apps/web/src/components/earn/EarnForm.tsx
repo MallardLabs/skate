@@ -1,15 +1,15 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, ChevronDown, CircleAlert, Layers, Loader2, TriangleAlert } from "lucide-react";
+import { ArrowRight, ChevronDown, CircleAlert, Layers, Loader2, Timer, TriangleAlert } from "lucide-react";
 import type { ReactNode, Ref, SVGProps } from "react";
 import { cn } from "../../lib/cn";
 import { netApy } from "../../lib/earn";
 import { fmtLev, fmtPct, fmtPrice, fmtUsd } from "../../lib/format";
 import { LeverageReadout, LeverageRuler } from "../LeverageRuler";
-import { FrozenPriceNotice } from "../MarketNotices";
+import { FeeRiseNotice, FrozenPriceNotice } from "../MarketNotices";
 import { fmtUnits } from "../portfolio/fmt";
 import { DepositTile } from "../trade/DepositTile";
 import { fmtLevShort } from "../trade/lib";
-import { TradeSettings } from "../trade/TradeForm";
+import { ElsewhereNotice, TradeSettings } from "../trade/TradeForm";
 import type { Trade } from "../trade/useTrade";
 import { ActionButton, AnimatedNumber, AssetMark, Notice, Skeleton } from "../ui";
 import { fmtApy } from "./fmt";
@@ -64,6 +64,9 @@ export function EarnForm({
 
       {t.snapsError && <Notice tone="danger" icon={CircleAlert} lead="Couldn't reach the network. Retrying." />}
       {t.snap && <FrozenPriceNotice snap={t.snap} mode="open" />}
+      {t.snap && <FeeRiseNotice snap={t.snap} />}
+      {t.gate.opens && <Notice icon={Timer} lead={t.gate.opens} />}
+      {t.elsewhere && <ElsewhereNotice view={t.elsewhere} />}
       {existingLev !== undefined && (
         <Notice
           icon={Layers}

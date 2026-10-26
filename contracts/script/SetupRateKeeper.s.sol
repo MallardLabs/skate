@@ -28,6 +28,7 @@ contract SetupRateKeeper is Script, SkateSystem {
     using MorphoBalancesLib for IMorpho;
 
     function run() external {
+        requireTestnet();
         string memory json = vm.readFile(string.concat("deployments/", vm.toString(block.chainid), ".json"));
         Deployment memory d = loadDeployment(json);
         d.markets = loadMarkets(json, d);

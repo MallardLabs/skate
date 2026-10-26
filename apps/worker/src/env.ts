@@ -1,6 +1,21 @@
 export interface Env {
+  /**
+   * Comma-separated RPC lists, tried in order. A URL that carries a provider key in its path or query must be set as a
+   * secret (`wrangler secret put`), never a plain var: vars are visible in the dashboard and the deploy logs.
+   */
   MAINNET_RPC_URL?: string;
   TESTNET_RPC_URL?: string;
+  /**
+   * Secret, optional. The one RPC the keeper reads signing state from and sends through (a private, keyed one). Unset =
+   * the first entry of TESTNET_RPC_URL, Robinhood's own; never a third-party fallback.
+   */
+  KEEPER_RPC_URL?: string;
+  /**
+   * The Base mirror keeper (src/mirror): Base mainnet RPCs it reads the markets it copies from, and Base Sepolia RPCs
+   * it signs on (the first entry only). Comma-separated lists; unset = public defaults.
+   */
+  BASE_RPC_URL?: string;
+  BASE_SEPOLIA_RPC_URL?: string;
   /** Testnet SkateMockFeed addresses; empty/unset = skip that feed. */
   FEED_NVDA?: string;
   FEED_MSTR?: string;
@@ -35,12 +50,27 @@ export interface Env {
   /** Secret. Testnet keeper key: updater on every mock feed, and the rate keeper's borrower (SetupRateKeeper). */
   KEEPER_PK?: string;
   /**
-   * Keeper state that must outlive a run: chunk and trim scan cursors, chunk backoffs, the sequencer pause.
+   * Secret, optional. A key of its own for chunk fills, so a flood of orders can only spend its ETH. The factory must
+   * name its address as keeper (setKeeper) before fills go out. Unset = KEEPER_PK.
+   */
+  KEEPER_FILL_PK?: string;
+  /**
+   * USDG (whole units) the trims step leaves in the keeper for the rate keeper's repays. Unset = what one run of the
+   * rate keeper could repay: per market in RATE_TARGETS, the keeper's debt there or a tenth of its supply, if less.
+   */
+  TRIMS_USDG_RESERVE?: string;
+  /** The operator's Telegram chat id for keeper alerts (short or failed trims, low balances), sent by the alert bot. */
+  KEEPER_ALERT_CHAT?: string;
+  /**
+   * Keeper state that must outlive a run: the run lease, chunk and trim scan cursors, chunk backoffs, the sequencer
+   * gate, the trims' borrower index and last summary, the feeds' window anchors, and which operator alerts went out.
    * Unset = the best-effort cache (isolate memory + Cache API), which can forget between runs.
    */
   KEEPER?: KVNamespace;
   /** Telegram liquidation alerts: link tokens, subscriptions and rate limits. Unset = alerts off. */
   ALERTS?: KVNamespace;
+  /** Workers Rate Limiting for the signed alert routes, per IP. Unbound = an isolate-local limiter (src/alerts/limits.ts). */
+  ALERTS_LIMITER?: RateLimit;
   /** Secret. The alert bot's token from @BotFather. */
   TELEGRAM_BOT_TOKEN?: string;
   /** Secret. The `secret_token` passed to setWebhook; Telegram echoes it in X-Telegram-Bot-Api-Secret-Token. */

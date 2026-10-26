@@ -40,7 +40,10 @@ export interface RatesSnapshot {
   keeperUsdg: bigint;
   /** The keeper's USDG allowance to Morpho, for repaying. */
   keeperAllowance: bigint;
+  /** The markets that could be read. */
   markets: RateMarketState[];
+  /** Symbols of the markets that couldn't (left out of `markets`). */
+  failed: string[];
 }
 
 const WAD = 10n ** 18n;
@@ -48,7 +51,8 @@ const ZERO = '0x0000000000000000000000000000000000000000' as Address;
 
 /**
  * Reads every market's totals, the IRM's stored rate at target, the oracle price and the keeper's position in one
- * Multicall3 batch, then brings them to the latest block the way Morpho and the IRM would at the next interaction.
+ * Multicall3 batch, then brings them to the latest block the way Morpho and the IRM would at the next interaction. A
+ * market any of whose reads fails (its oracle reverting, say) is left out and named in `failed`; the others go on.
  * `keeper` null = no keeper key: positions read as empty.
  */
 export async function readRates(
@@ -62,7 +66,7 @@ export async function readRates(
   const [block, results, balances] = await Promise.all([
     client.getBlock({ blockTag: 'latest' }),
     client.multicall({
-      allowFailure: false,
+      allowFailure: true,
       contracts: d.markets.flatMap((m) => [
         { address: d.morpho, abi: morphoAbi, functionName: 'market', args: [m.id] } as const,
         { address: d.irm, abi: irmAbi, functionName: 'rateAtTarget', args: [m.id] } as const,
@@ -79,12 +83,19 @@ export async function readRates(
     }),
   ]);
   const [keeperUsdg, keeperAllowance] = balances as readonly [bigint, bigint];
+  const failed: string[] = [];
 
-  const markets = d.markets.map((market, i): RateMarketState => {
-    const [totalSupply, , totalBorrow, totalBorrowShares, lastUpdate] = results[4 * i] as readonly bigint[];
-    const storedRateAtTarget = results[4 * i + 1] as bigint;
-    const [, borrowShares, collateral] = results[4 * i + 2] as readonly [bigint, bigint, bigint];
-    const price = results[4 * i + 3] as bigint;
+  const markets = d.markets.flatMap((market, i): RateMarketState[] => {
+    const reads = results.slice(4 * i, 4 * i + 4);
+    if (reads.some((r) => r.status !== 'success')) {
+      failed.push(market.symbol);
+      return [];
+    }
+    const value = (k: number) => (reads[k] as { result: unknown }).result;
+    const [totalSupply, , totalBorrow, totalBorrowShares, lastUpdate] = value(0) as readonly bigint[];
+    const storedRateAtTarget = value(1) as bigint;
+    const [, borrowShares, collateral] = value(2) as readonly [bigint, bigint, bigint];
+    const price = value(3) as bigint;
 
     // Interest since the last interaction, at the IRM's average rate over the gap (as Morpho will book it).
     const elapsed = block.timestamp > lastUpdate! ? Number(block.timestamp - lastUpdate!) : 0;
@@ -107,20 +118,22 @@ export async function readRates(
       targetApy === null
         ? null
         : decideRateMove({ targetApy, rateAtTarget, supply, borrow, keeperDebt, keeperCapacity, keeperUsdg, rampUtilization });
-    return {
-      market,
-      targetApy,
-      rateAtTarget,
-      supply,
-      borrow,
-      utilization,
-      borrowApy,
-      keeperDebt,
-      keeperBorrowShares: borrowShares,
-      keeperCapacity,
-      decision,
-    };
+    return [
+      {
+        market,
+        targetApy,
+        rateAtTarget,
+        supply,
+        borrow,
+        utilization,
+        borrowApy,
+        keeperDebt,
+        keeperBorrowShares: borrowShares,
+        keeperCapacity,
+        decision,
+      },
+    ];
   });
 
-  return { blockTimestamp: block.timestamp, keeperUsdg, keeperAllowance, markets };
+  return { blockTimestamp: block.timestamp, keeperUsdg, keeperAllowance, markets, failed };
 }

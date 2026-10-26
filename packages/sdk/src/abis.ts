@@ -15,6 +15,7 @@ export const morphoAbi = parseAbi([
   `function setAuthorizationWithSig((address authorizer, address authorized, bool isAuthorized, uint256 nonce, uint256 deadline) authorization, (uint8 v, bytes32 r, bytes32 s) signature)`,
   `function supply(${MP} marketParams, uint256 assets, uint256 shares, address onBehalf, bytes data) returns (uint256, uint256)`,
   `function withdraw(${MP} marketParams, uint256 assets, uint256 shares, address onBehalf, address receiver) returns (uint256, uint256)`,
+  `function repay(${MP} marketParams, uint256 assets, uint256 shares, address onBehalf, bytes data) returns (uint256, uint256)`,
   `function liquidate(${MP} marketParams, address borrower, uint256 seizedAssets, uint256 repaidShares, bytes data) returns (uint256, uint256)`,
   "event Borrow(bytes32 indexed id, address caller, address indexed onBehalf, address indexed receiver, uint256 assets, uint256 shares)",
   "event Repay(bytes32 indexed id, address indexed caller, address indexed onBehalf, uint256 assets, uint256 shares)",
@@ -99,6 +100,21 @@ export const tokenAbi = parseAbi([
 ]);
 
 /** Chainlink AggregatorV3 (real feeds on mainnet, SkateMockFeed on testnet). */
+/** SkateMirrorRouter: an aggregator stand-in on a mirror deployment, quoting mainnet's aggregator prices. */
+export const mirrorRouterAbi = parseAbi([
+  "function quote(address tokenIn, address tokenOut, uint256 amountIn) view returns (uint256)",
+  "function quoteIn(address tokenIn, address tokenOut, uint256 amountOut) view returns (uint256)",
+  "function quoteOf(address collateral) view returns ((uint256 mid, uint64 buySpread, uint64 sellSpread, uint64 buySlope, uint64 sellSlope, uint40 updatedAt))",
+  "function swap(address tokenIn, address tokenOut, uint256 amountIn, uint256 minOut, uint256 minPriceX36, address recipient, uint256 deadline) returns (uint256)",
+  "function setQuotes(address[] collaterals, (uint256 mid, uint64 buySpread, uint64 sellSpread, uint64 buySlope, uint64 sellSlope, uint40 updatedAt)[] quotes)",
+]);
+
+/** SkateFaucet: mints a fixed amount of each token it lists (the Base mirror's B20 stocks, which have no faucet()). */
+export const skateFaucetAbi = parseAbi([
+  "function faucet(address token)",
+  "function amountOf(address token) view returns (uint256)",
+]);
+
 export const feedAbi = parseAbi([
   "function decimals() view returns (uint8)",
   "function description() view returns (string)",
@@ -184,6 +200,13 @@ export const morphoErrors: Record<string, string> = {
 /** SkateAccount's route step: an allowlisted router, whether it's paid up front, and the call. */
 const SWAP = "(address target, address spender, bool prefund, bytes data)";
 
+/**
+ * A skate9 account version, as the deployment names it: 9, 8, 7.1, 7 and so on. Each version's accounts keep their
+ * own ABI for as long as they hold positions, so anything that encodes or decodes an account call picks it by the
+ * holder's version (accountAbiFor).
+ */
+export type AccountVersion = number;
+
 /** Errors the account factory's checks raise inside account calls (they reach the app through the account). */
 const FACTORY_ERRORS = [
   "error MarketNotListed()",
@@ -195,21 +218,41 @@ const FACTORY_ERRORS = [
   "error BadOrder()",
   "error BadGuard()",
   "error PoolBelowOracle()",
+  "error LtvTooHigh()",
+  "error PriceBehind(uint256 received, uint256 oracleValue)",
+  // v9: keeper fills only from an EOA keeper, and none on a session market while its exchange is shut.
+  "error NotKeeper()",
+  "error SessionClosed()",
+  "error BadDelay()",
 ] as const;
 
 /** A chunk order's later chunks (SkateAccount ChunkParams). */
 const CHUNK_PARAMS =
   "(uint256 depositLoan, uint256 borrowAssets, uint16 chunks, uint16 maxOracleDeviationBps, uint32 minInterval, uint40 deadline, uint64 maxLtv)";
 
-/** SkateAccount: a wallet's own contract that holds its Morpho positions (contracts/src/SkateAccount.sol). */
-export const accountAbi = parseAbi([
-  `function open((${MP} market, uint256 depositCollateral, uint256 depositLoan, uint256 borrowAssets, uint256 minCollateralOut, uint16 maxOracleDeviationBps, uint256 deadline, uint16 maxFeeBps, ${SWAP} swap) p) returns (uint256 collateralBought)`,
-  `function reduce((${MP} market, uint256 repayShares, uint256 collateralToSell, uint256 minLoanOut, uint16 maxOracleDeviationBps, bool withdrawRest, uint256 deadline, ${SWAP} swap) p) returns (uint256 assetsRepaid)`,
-  `function repay((${MP} market, uint256 pull, uint256 repayShares, uint256 withdrawCollateral) p) returns (uint256 assetsRepaid)`,
+/** SkateAccount OpenParams: v7.1 has no fee cap, v8 adds maxFeeBps, v9 the LTV ceiling (maxLtv) a buy may land at. */
+const OPEN_PARAMS_V71 = `(${MP} market, uint256 depositCollateral, uint256 depositLoan, uint256 borrowAssets, uint256 minCollateralOut, uint16 maxOracleDeviationBps, uint256 deadline, ${SWAP} swap)`;
+const OPEN_PARAMS_V8 = `(${MP} market, uint256 depositCollateral, uint256 depositLoan, uint256 borrowAssets, uint256 minCollateralOut, uint16 maxOracleDeviationBps, uint256 deadline, uint16 maxFeeBps, ${SWAP} swap)`;
+const OPEN_PARAMS = `(${MP} market, uint256 depositCollateral, uint256 depositLoan, uint256 borrowAssets, uint256 minCollateralOut, uint16 maxOracleDeviationBps, uint256 deadline, uint16 maxFeeBps, uint64 maxLtv, ${SWAP} swap)`;
+
+/**
+ * A live chunk order (SkateAccount ChunkOrder): v8 adds the fee the order was placed at, v9 the collateral after the
+ * last fill (less at the next one ends the order) and the price guard it was placed under.
+ */
+const ORDER_V71 = `(${MP} market, uint128 loanLeft, uint128 borrowLeft, uint16 chunksLeft, uint16 chunksTotal, uint16 maxOracleDeviationBps, uint32 minInterval, uint40 lastFill, uint40 deadline, uint64 maxLtv)`;
+const ORDER_V8 = `(${MP} market, uint128 loanLeft, uint128 borrowLeft, uint16 chunksLeft, uint16 chunksTotal, uint16 maxOracleDeviationBps, uint32 minInterval, uint40 lastFill, uint40 deadline, uint64 maxLtv, uint16 feeBps)`;
+const ORDER = `(${MP} market, uint128 loanLeft, uint128 borrowLeft, uint16 chunksLeft, uint16 chunksTotal, uint16 maxOracleDeviationBps, uint32 minInterval, uint40 lastFill, uint40 deadline, uint64 maxLtv, uint16 feeBps, uint128 collateralAfter, uint32 guard)`;
+
+const SIGNED_AUTHORIZATION = [
   "struct MorphoAuthorization { address authorizer; address authorized; bool isAuthorized; uint256 nonce; uint256 deadline; }",
   "struct MorphoSignature { uint8 v; bytes32 r; bytes32 s; }",
   "struct SignedAuthorization { MorphoAuthorization authorization; MorphoSignature signature; }",
-  `function migrate(${MP} mp, address source, SignedAuthorization allow, SignedAuthorization revoke, uint16 maxFeeBps)`,
+] as const;
+
+/** What every account version from v7 on shares: same signatures, same selectors. */
+const ACCOUNT_SHARED = [
+  `function reduce((${MP} market, uint256 repayShares, uint256 collateralToSell, uint256 minLoanOut, uint16 maxOracleDeviationBps, bool withdrawRest, uint256 deadline, ${SWAP} swap) p) returns (uint256 assetsRepaid)`,
+  `function repay((${MP} market, uint256 pull, uint256 repayShares, uint256 withdrawCollateral) p) returns (uint256 assetsRepaid)`,
   "function authorizeSuccessor(address next)",
   "function revokeSuccessor()",
   "function successor() view returns (address)",
@@ -217,11 +260,9 @@ export const accountAbi = parseAbi([
   `function syncTrims(${MP} mp)`,
   "function trimmer(bytes32 id) view returns (address)",
   "function trimsOff(bytes32 id) view returns (bool)",
-  `function openChunked((${MP} market, uint256 depositCollateral, uint256 depositLoan, uint256 borrowAssets, uint256 minCollateralOut, uint16 maxOracleDeviationBps, uint256 deadline, uint16 maxFeeBps, ${SWAP} swap) first, ${CHUNK_PARAMS} rest) returns (uint256 collateralBought)`,
   `function fillChunk(bytes32 id, uint256 minCollateralOut, ${SWAP} swap) returns (uint256 collateralBought)`,
   "function cancelOrder(bytes32 id)",
   "function expireOrder(bytes32 id)",
-  `function liveOrders() view returns (bytes32[] ids, (${MP} market, uint128 loanLeft, uint128 borrowLeft, uint16 chunksLeft, uint16 chunksTotal, uint16 maxOracleDeviationBps, uint32 minInterval, uint40 lastFill, uint40 deadline, uint64 maxLtv, uint16 feeBps)[] orders)`,
   "function reserved(address token) view returns (uint256)",
   "function sweep(address token)",
   "function owner() view returns (address)",
@@ -240,7 +281,6 @@ export const accountAbi = parseAbi([
   "event SuccessorAuthorized(address indexed next)",
   "event SuccessorRevoked(address indexed next)",
   "error NotSuccessor()",
-  "error NotKeeper()",
   "error OrderExists()",
   "error NoOrder()",
   "error TooSoon()",
@@ -248,29 +288,82 @@ export const accountAbi = parseAbi([
   "error NotOwner()",
   "error NothingToDo()",
   "error TooLittleReceived(uint256 received, uint256 minimum)",
-  "error PriceBehind(uint256 received, uint256 oracleValue)",
-  "error LtvTooHigh()",
   "error PositionMoved()",
   "error ReservedSpent()",
   "error RevokeFailed()",
   "error FeeAboveMax(uint256 feeBps, uint256 maxFeeBps)",
   "error Expired()",
   "error Reentrancy()",
+  // v9 migrate: the allow signature was already used (ask for fresh ones), or names the wrong authorizer or account.
+  "error NotAuthorized()",
   ...FACTORY_ERRORS,
+] as const;
+
+/**
+ * SkateAccount v9: a wallet's own contract that holds its Morpho positions (contracts/src/SkateAccount.sol). Opens
+ * carry the LTV ceiling the owner chose; chunk orders remember their collateral and price guard.
+ */
+export const accountAbi = parseAbi([
+  ...SIGNED_AUTHORIZATION,
+  `function open(${OPEN_PARAMS} p) returns (uint256 collateralBought)`,
+  `function openChunked(${OPEN_PARAMS} first, ${CHUNK_PARAMS} rest) returns (uint256 collateralBought)`,
+  `function migrate(${MP} mp, address source, SignedAuthorization allow, SignedAuthorization revoke, uint16 maxFeeBps)`,
+  `function liveOrders() view returns (bytes32[] ids, ${ORDER}[] orders)`,
+  // A refund the owner couldn't receive (a frozen address) stays in the account, free for a sweep.
+  "event RefundHeld(address indexed token, uint256 amount)",
+  ...ACCOUNT_SHARED,
 ]);
 
-/** SkateAccountFactory: deploys accounts and holds the listed markets, fees, price guards and router allowlist. */
-export const accountFactoryAbi = parseAbi([
+/** SkateAccount v8 (git 19098a5), live on testnet: opens cap the fee, orders keep the fee they were placed at. */
+export const accountAbiV8 = parseAbi([
+  ...SIGNED_AUTHORIZATION,
+  `function open(${OPEN_PARAMS_V8} p) returns (uint256 collateralBought)`,
+  `function openChunked(${OPEN_PARAMS_V8} first, ${CHUNK_PARAMS} rest) returns (uint256 collateralBought)`,
+  `function migrate(${MP} mp, address source, SignedAuthorization allow, SignedAuthorization revoke, uint16 maxFeeBps)`,
+  `function liveOrders() view returns (bytes32[] ids, ${ORDER_V8}[] orders)`,
+  ...ACCOUNT_SHARED,
+]);
+
+/**
+ * SkateAccount v7.1 (git 2cad18e): no fee cap on opens or moves, orders without a fee. v7 (0xECcC…7C49) has the same
+ * ABI, and the deploy scripts, which keep versions as whole numbers, record 7.1 as 7.
+ */
+export const accountAbiV71 = parseAbi([
+  ...SIGNED_AUTHORIZATION,
+  `function open(${OPEN_PARAMS_V71} p) returns (uint256 collateralBought)`,
+  `function openChunked(${OPEN_PARAMS_V71} first, ${CHUNK_PARAMS} rest) returns (uint256 collateralBought)`,
+  `function migrate(${MP} mp, address source, SignedAuthorization allow, SignedAuthorization revoke)`,
+  `function liveOrders() view returns (bytes32[] ids, ${ORDER_V71}[] orders)`,
+  ...ACCOUNT_SHARED,
+]);
+
+/** The ABI of a version's accounts. Versions before 7 have none here: their positions are only read through Morpho. */
+export function accountAbiFor(version: AccountVersion): typeof accountAbi | typeof accountAbiV8 | typeof accountAbiV71 {
+  if (version >= 9) return accountAbi;
+  if (version >= 8) return accountAbiV8;
+  if (version >= 7) return accountAbiV71;
+  throw new Error(`No account ABI for version ${version}`);
+}
+
+/** Just a version's liveOrders, for a multicall over many accounts (map the results with chunkOrdersFrom). */
+export const liveOrdersAbiFor = (version: AccountVersion) =>
+  accountAbiFor(version).filter((x) => x.type === "function" && x.name === "liveOrders");
+
+/** The factory's price guard (Guard): v9 adds whether the market keeps exchange hours and probes its pause flag. */
+const GUARD_V8 = "(uint32[4] maxAge, uint16 maxPremiumBps, uint128 minChunk, bytes32 poolId)";
+const GUARD = "(uint32[4] maxAge, uint16 maxPremiumBps, uint128 minChunk, bytes32 poolId, bool session, bool pauseProbe)";
+
+/** What every account factory from v8 on shares. */
+const FACTORY_SHARED = [
   "function accountOf(address user) view returns (address)",
   "function createAccount(address user) returns (address)",
   "function createAndCall(bytes data) returns (address account, bytes result)",
   "function marketConfig(bytes32 id) view returns (bool listed, uint16 feeBps, uint16 nextFeeBps, uint40 nextFeeFrom, bool known)",
   "function feeBps(bytes32 id) view returns (uint16)",
   "function FEE_DELAY() view returns (uint256)",
+  "function IMPLEMENTATION() view returns (address)",
   "function guardian() view returns (address)",
-
   "function isListed(bytes32 id) view returns (bool)",
-  "function guardOf(bytes32 id) view returns ((uint32[4] maxAge, uint16 maxPremiumBps, uint128 minChunk, bytes32 poolId))",
   `function poolPrice(${MP} mp, bytes32 poolId) view returns (uint256)`,
   `function checkOpen(${MP} mp) view returns (uint16 maxPremiumBps)`,
   `function trimmerFor(${MP} mp) view returns (address)`,
@@ -291,7 +384,36 @@ export const accountFactoryAbi = parseAbi([
   "function isPredecessor(address factory) view returns (bool)",
   "event AccountCreated(address indexed owner, address indexed account)",
   ...FACTORY_ERRORS,
+] as const;
+
+/**
+ * SkateAccountFactory v9: deploys accounts and holds the listed markets, fees, price guards and router allowlist. Its
+ * guard history lets a chunk order be held to the guard it was placed under.
+ */
+export const accountFactoryAbi = parseAbi([
+  ...FACTORY_SHARED,
+  `function guardOf(bytes32 id) view returns (${GUARD} g)`,
+  "function guardCount(bytes32 id) view returns (uint256)",
+  `function guardAt(bytes32 id, uint256 i) view returns (${GUARD})`,
+  "function sessionClosed() view returns (bool)",
+  "function SESSION_PRICE_AGE() view returns (uint256)",
+  "function checkFiller(bytes32 id, address filler) view returns (bool listed)",
+  `function moveTerms(${MP} mp, address source, address owner) view returns (uint256 fee, bool trimsOff)`,
+  `function saleTerms(${MP} mp, uint256 amount) view returns (uint256 fair, uint256 bps)`,
+  "function feeTerms(bytes32 id) view returns (uint256 bps, address recipient)",
+  "function namesSuccessor(address next) view returns (bool)",
+  "function isPredecessorAccount(address source, address owner) view returns (bool)",
+  `function checkLtv(${MP} mp, uint256 maxLtv, address trim)`,
+  `function checkBought(${MP} mp, uint256 out, uint256 fair, uint256 order) view`,
+  `function health(${MP} mp, address account) view returns (uint256 debt, uint256 value)`,
 ]);
+
+/** SkateAccountFactory v8 (git 19098a5): one guard per market, without the session and pause-probe flags. */
+export const accountFactoryAbiV8 = parseAbi([...FACTORY_SHARED, `function guardOf(bytes32 id) view returns (${GUARD_V8})`]);
+
+/** A version's factory ABI (v8's for v8 and older: guardOf is the only read here that differs). */
+export const accountFactoryAbiFor = (version: AccountVersion): typeof accountFactoryAbi | typeof accountFactoryAbiV8 =>
+  version >= 9 ? accountFactoryAbi : accountFactoryAbiV8;
 
 /** Morpho PreLiquidation (lib/pre-liquidation): what skate9's gentle trims run through, one contract per market. */
 export const preLiquidationAbi = parseAbi([

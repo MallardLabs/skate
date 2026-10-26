@@ -162,6 +162,98 @@ export interface KeeperStatusResponse {
   feeds: KeeperFeedStatus[];
   /** The rate keeper: each market's borrow rate against its target, and what the keeper does about it. */
   rates: RateKeeperStatus;
+  /** The trims step's last run; null before the first one (or without the KEEPER binding, after a restart). */
+  trims?: TrimsRunSummary | null;
+  /** Whether chunk fills may run, as the chunk keeper's sequencer gate last recorded it. */
+  sequencer?: SequencerStatus;
+  /** The current factory's exchange-hours session (v9); null on a factory without one. */
+  session?: SessionStatus | null;
+  /** The Base mirror keeper's last run (src/mirror); null before the first one. */
+  mirror?: MirrorRunSummary | null;
+  /** The other chains' trims and chunk-fill gate (Base Sepolia's), by chain id; `trims` and `sequencer` are Robinhood's. */
+  chains?: Record<string, { trims: TrimsRunSummary | null; sequencer: SequencerStatus }>;
+}
+
+/** One thing the Base mirror keeper did (or failed to) on a market: a feed, a rate, a supply, a borrow… */
+export interface MirrorAction {
+  market: string;
+  action: string;
+  txHash?: `0x${string}`;
+  detail?: string;
+  error?: string;
+}
+
+/** The Base mirror keeper's run (src/mirror/run.ts). */
+export interface MirrorRunSummary {
+  startedAt: number;
+  durationMs: number;
+  chainId: number | null;
+  actions: MirrorAction[];
+  error?: string;
+}
+
+/**
+ * The chunk keeper's sequencer gate. The chain has no uptime feed, so the keeper watches the chain's own clock on every
+ * RPC it has: fills stop while the sequencer is down and for an hour after it comes back.
+ */
+export interface SequencerStatus {
+  /** Whether chunk fills may run now. */
+  fill: boolean;
+  /** Every RPC's head lags: the sequencer looks halted. */
+  down: boolean;
+  /** Why fills are off. */
+  reason?: string;
+  /** Unix ms: since when every RPC's head has lagged, while it does. */
+  downSince?: number;
+  /** Unix ms: when the hour of grace began. */
+  resumedAt?: number;
+  /** Unix ms: when a run last saw the chain keeping up. */
+  seenAt?: number;
+}
+
+export interface SessionStatus {
+  /**
+   * The factory's sessionClosed(): Saturday 00:00 to Monday 02:00 UTC, and holidays the owner scheduled. No keeper
+   * fills on stock markets meanwhile. Null when it couldn't be read.
+   */
+  closed: boolean | null;
+}
+
+/** One trim (or trim permission sync) in a run. */
+export interface TrimsRunAction {
+  /** The account, shortened (0x1234abcd). */
+  account: string;
+  symbol: string;
+  /** 'short': it waits for USDG past what the rate keeper keeps. 'synced': the account was asked to follow the listing. */
+  action: 'trimmed' | 'short' | 'failed' | 'synced';
+  /** USDG repaid. */
+  repaid?: number;
+  reason?: string;
+}
+
+/** The trims step's last run: what it did, what it could see, and what it couldn't. */
+export interface TrimsRunSummary {
+  /** Unix ms. */
+  startedAt: number;
+  durationMs: number;
+  counts: { trimmed: number; short: number; failed: number; synced: number };
+  /** The run's trims and syncs, the first 50 (the counts cover all). */
+  actions: TrimsRunAction[];
+  /** The keeper's USDG (whole units), and the part kept for the rate keeper's repays; null when unreadable. */
+  keeperUsdg: number | null;
+  reserveUsdg: number;
+  /** The keeper's ETH; null when unreadable. */
+  keeperEth: number | null;
+  /** Borrowers the keeper knows of, each checked every run. */
+  borrowers: number;
+  /** Pages of every account read this run (the background rotation), of all of them. */
+  pages: { read: number; total: number };
+  /** Accounts each factory lists (null when it couldn't be read): the current one, the previous one, older ones. */
+  factories: { version: number; accounts: number | null }[];
+  /** Markets not trimmed this run, and why: snapshot failed, trims unknown, trim contract not pinned, price paused. */
+  skipped: { symbol: string; reason: string }[];
+  /** Set when the whole run was skipped or aborted. */
+  error?: string;
 }
 
 /**
@@ -224,14 +316,24 @@ export interface AlertsConfigResponse {
 /** Health factor thresholds a subscriber can pick. */
 export type AlertThreshold = 1.25 | 1.15 | 1.05;
 
-/** POST /v1/alerts/telegram/link body. */
+/**
+ * POST /v1/alerts/telegram/link, /unlink and /threshold body: the fields of the message the wallet signs (alertsMessage
+ * in @skate/worker/client) and its signature. The same shape as AlertsSignedBody in src/alerts/message.ts.
+ */
 export interface AlertsLinkRequest {
-  /** Wallet whose testnet positions to watch. */
+  /** Wallet whose testnet positions to watch (on every chain alerts cover), checksummed. */
   address: string;
-  threshold: AlertThreshold;
-  /** Unix seconds, at most 10 minutes ahead. */
+  /** link and threshold only: one of the AlertThreshold levels. */
+  threshold?: number;
+  /** The app's host the wallet signs on. */
+  domain: string;
+  /** The chain the wallet signed for (the app's, one of ALERTS_CHAIN_IDS); absent: 46630. */
+  chainId?: number;
+  /** From GET /v1/alerts/telegram/nonce, good for one request. */
+  nonce: string;
+  /** Unix seconds, the nonce's own expiry. */
   expires: number;
-  /** The wallet's EIP-191 (personal_sign) signature over alertsLinkMessage(address, threshold, expires). */
+  /** The wallet's EIP-191 (personal_sign) signature over the message. */
   signature: string;
 }
 

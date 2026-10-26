@@ -4,6 +4,8 @@
   // Mallard Labs Cloudflare account.
   "account_id": "df8279c833d38dca96f9a091ca3a9219",
   "workers_dev": true,
+  // No preview URLs: each uploaded version would stay reachable at its own URL, with the code and flags it was built with.
+  "preview_urls": false,
   "main": "src/index.ts",
   "compatibility_date": "2026-09-01",
   "observability": { "enabled": true },
@@ -14,19 +16,34 @@
   // Rate keeper: right after the price keeper, on the same trigger and key, it borrows or repays USDG from its own
   // position so each market's borrow APY sits at RATE_TARGETS. It only trades when users or time have moved a rate
   // more than 0.05 points from target, so usually a few transactions a day.
-  // Telegram liquidation alerts run on their own "*/5" trigger (ALERTS_CRON in src/alerts/config.ts): a separate
-  // invocation with its own limits, so they can't slow or break the keeper.
-  "triggers": { "crons": ["* * * * *", "*/5 * * * *"] },
+  // Telegram liquidation alerts run as the minute chain's last step every fifth minute (alertsDue in
+  // src/alerts/config.ts), so they never share the RPC with the keeper's sends. One chain at a time: a KV lease
+  // (src/keeper/schedule.ts) skips a minute while the last one still runs.
+  "triggers": { "crons": ["* * * * *"] },
   // Telegram alerts store link tokens and subscriptions in KV. Off until bound: create the namespace with
   // `wrangler kv namespace create skate-alerts`, then uncomment the next line with the id it prints.
   // "kv_namespaces": [{ "binding": "ALERTS", "id": "<namespace id>" }],
-  // Keeper state that must outlive a run: the chunk and trim scan cursors, the chunk backoffs, and the sequencer
-  // pause. When ALERTS is bound too, list both in this one array.
+  // Keeper state that must outlive a run: the run lease, the chunk and trim scan cursors, the chunk backoffs, the
+  // sequencer gate, the trims' borrower index and summary, the feeds' window anchors and the operator alerts sent. A few
+  // writes a minute, so the account needs Workers Paid. When ALERTS is bound too, list both in this one array.
   "kv_namespaces": [{ "binding": "KEEPER", "id": "09eefaf8aa0443a5884585961cfde85b" }],
+  // Per-IP limit on the signed alert routes (src/alerts/limits.ts), counted by Cloudflare before any KV use. Without it
+  // an isolate-local limiter stands in.
+  "ratelimits": [{ "name": "ALERTS_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } }],
   "vars": {
-    // Comma-separated; tried in order (the public Robinhood RPC intermittently rejects Cloudflare egress).
+    // Comma-separated; tried in order (the public Robinhood RPC intermittently rejects Cloudflare egress). The keeper
+    // signs only from the first entry (or KEEPER_RPC_URL). An RPC URL with a key in its path or query is a secret, never
+    // a var: vars show in the dashboard and in deploy output.
     "MAINNET_RPC_URL": "https://rpc.mainnet.chain.robinhood.com,https://robinhood.drpc.org,https://4663.rpc.thirdweb.com",
     "TESTNET_RPC_URL": "https://rpc.testnet.chain.robinhood.com,https://robinhood-testnet.drpc.org",
+    // The Base mirror keeper (src/mirror, contracts/script/BaseMirror.sol): every minute, beside the chain above and on
+    // its own lease, it copies Base mainnet's Morpho stock markets onto their Base Sepolia mirror (feed rounds, borrow
+    // rates, supply and borrow, B20 multipliers, pools back to the oracle). It reads mainnet from BASE_RPC_URL and signs
+    // on the first entry of BASE_SEPOLIA_RPC_URL, with KEEPER_PK. Off until @skate/sdk lists a mirror deployment.
+    "BASE_RPC_URL": "https://mainnet.base.org,https://base-rpc.publicnode.com,https://base.drpc.org",
+    // Base's own RPC first (the only one signing reads), then fallbacks for reads: like Robinhood's, Base's public RPCs
+    // don't always answer Cloudflare's egress.
+    "BASE_SEPOLIA_RPC_URL": "https://sepolia.base.org,https://base-sepolia-rpc.publicnode.com,https://base-sepolia.drpc.org,https://base-sepolia.gateway.tenderly.co",
     "KEEPER_REFRESH_SECONDS": "300",
     // Testnet SkateMockFeed addresses. Empty = that feed is skipped.
     "FEED_NVDA": "0xf5EBF95beB1797Ab0Ff573B81bE16F3d777E71AC",
@@ -53,6 +70,8 @@
     // Telegram alert bot's username, without @ (used in t.me links). Empty = alerts off.
     "TELEGRAM_BOT_USERNAME": ""
   }
-  // Secrets (not vars), locally via .dev.vars, in production via `wrangler secret put <NAME>`: KEEPER_PK, and for
-  // alerts TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET.
+  // Secrets (not vars), locally via .dev.vars, in production via `wrangler secret put <NAME>`: KEEPER_PK; optionally
+  // KEEPER_FILL_PK (chunk fills' own key) and KEEPER_RPC_URL (a private RPC to sign from); for alerts
+  // TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET. Optional vars: KEEPER_ALERT_CHAT (the operator's Telegram chat for
+  // keeper alerts) and TRIMS_USDG_RESERVE (src/env.ts).
 }

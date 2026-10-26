@@ -97,7 +97,7 @@ contract SkateMockSparkVaultTest is Test {
     }
 
     function test_setVsr_bySetterWithinBounds_keepsWhatAccrued() public {
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectRevert(SkateMockSparkVault.NotSetter.selector);
         vault.setVsr(RAY);
         vault.setSetter(keeper, true);
@@ -105,7 +105,7 @@ contract SkateMockSparkVaultTest is Test {
         vm.warp(block.timestamp + 365 days);
         uint256 accrued = vault.nowChi();
         uint256 cap = vault.maxVsr();
-        vm.startPrank(keeper);
+        vm.startPrank(keeper, keeper);
         vm.expectRevert(SkateMockSparkVault.VsrOutOfBounds.selector);
         vault.setVsr(RAY - 1);
         vm.expectRevert(SkateMockSparkVault.VsrOutOfBounds.selector);

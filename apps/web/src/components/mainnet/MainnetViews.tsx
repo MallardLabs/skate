@@ -6,12 +6,13 @@ import { useAccount } from "wagmi";
 import { cn } from "../../lib/cn";
 import { referenceLeverage, snapBorrowApr, type RateInputs } from "../../lib/compare";
 import { openConnect } from "../../lib/connect";
-import { cleanDecimal, fmtPct, fmtPrice, fmtToken, fmtUsd } from "../../lib/format";
+import { cleanDecimal, fmtPct, fmtPrice, fmtToken, fmtUsd, shortAddr } from "../../lib/format";
 import { useFunding } from "../../lib/funding";
 import { useLastSeen } from "../../lib/lastSeen";
 import { useMainnet } from "../../lib/mainnet";
 import { setViewNetwork } from "../../lib/network";
 import { FUNDING_ASSET } from "../../lib/skate";
+import { explorerAddressUrl } from "../../lib/wagmi";
 import { fmtApy } from "../earn/fmt";
 import { LeverageReadout, LeverageRuler } from "../LeverageRuler";
 import { PayoffChart } from "../PayoffChart";
@@ -24,8 +25,9 @@ import { AssetMark, buttonClass, Skeleton, Stat } from "../ui";
 import { ThesisLogo } from "./ThesisLogo";
 
 /*
- * Robinhood Chain mainnet, read only: the Thesis curation vault and its markets, on the same screens as testnet. The
- * amount and leverage can be played with; the action stays disabled because skate9 has no contracts there yet.
+ * Robinhood Chain mainnet, read only: a curation vault and its markets, on the same screens as testnet. The amount and
+ * leverage can be played with; the action stays disabled because skate9 has no contracts there yet. Who runs the vault
+ * comes from the chain: a curator is named only once the SDK's view lists its address (curatorName).
  */
 
 /** skate9's fee on each trade of a long (0.1%), for the preview and the cost comparison. */
@@ -351,7 +353,7 @@ function TradeView({ snap, wallet }: { snap: MainnetMarketSnapshot; wallet: Main
 
 /* ---------- Earn ---------- */
 
-/** Earn on mainnet: deposit USDG into the Thesis curation vault. */
+/** Earn on mainnet: deposit USDG into the curation vault. */
 export function MainnetEarn() {
   const q = useOverview();
   if (q.isError && !q.data) return <Failed retry={() => void q.refetch()} />;
@@ -362,7 +364,7 @@ export function MainnetEarn() {
 /** "Oct 30" from "2026-10-30". */
 const fmtMaturity = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 
-function EarnView({ vault, wallet }: { vault: MainnetVaultSnapshot; wallet: MainnetWalletSnapshot | null }) {
+export function EarnView({ vault, wallet }: { vault: MainnetVaultSnapshot; wallet: MainnetWalletSnapshot | null }) {
   const [amount, setAmount] = useState("");
   const [card, cardH] = useHeight();
   const deposit = Number(amount) || 0;
@@ -372,7 +374,15 @@ function EarnView({ vault, wallet }: { vault: MainnetVaultSnapshot; wallet: Main
   const hero = (
     <section aria-labelledby="earn-h" className="flex w-full flex-col items-center gap-2.5 text-center sm:gap-4">
       <h1 id="earn-h" className="text-[13px] font-medium text-ink-2 sm:text-lg">
-        Lend dollars through a vault from <ThesisLogo height="0.84em" className="text-ink" />
+        {vault.curatorName === "Thesis" ? (
+          <>
+            Lend dollars through a vault from <ThesisLogo height="0.84em" className="text-ink" />
+          </>
+        ) : vault.curatorName ? (
+          `Lend dollars through a vault from ${vault.curatorName}`
+        ) : (
+          "Lend dollars through a Morpho vault"
+        )}
       </h1>
       {/* As on testnet, the line hides while the vault earns nothing. */}
       {vault.apy > 0 && (
@@ -392,8 +402,8 @@ function EarnView({ vault, wallet }: { vault: MainnetVaultSnapshot; wallet: Main
       <div className="flex items-center pb-2">
         <span className="flex h-10 min-w-0 items-center gap-2.5 rounded-full border border-line bg-raised py-[5px] pr-4 pl-[5px]">
           <AssetMark symbol="USDG" size={30} />
-          <span className="text-base font-semibold">USDG Vault</span>
-          <ThesisLogo height={11} className="text-ink-2" />
+          <span className="truncate text-base font-semibold">{vault.name}</span>
+          {vault.curatorName === "Thesis" && <ThesisLogo height={11} className="shrink-0 text-ink-2" />}
         </span>
       </div>
       <DepositInput value={amount} onChange={setAmount} balance={wallet?.usdgBalance} />
@@ -426,7 +436,7 @@ function EarnView({ vault, wallet }: { vault: MainnetVaultSnapshot; wallet: Main
 }
 
 /** Where the vault lends, and how much of it can be withdrawn now. */
-function VaultPanel({ vault, minHeight }: { vault: MainnetVaultSnapshot; minHeight: number | null }) {
+export function VaultPanel({ vault, minHeight }: { vault: MainnetVaultSnapshot; minHeight: number | null }) {
   const total = usd(vault.totalAssets);
   const idleWeight = total > 0 ? usd(vault.idle) / total : 0;
   const lent = vault.allocations.reduce((s, a) => s + usd(a.supplied), 0);
@@ -449,7 +459,7 @@ function VaultPanel({ vault, minHeight }: { vault: MainnetVaultSnapshot; minHeig
     <Panel label="Where the vault lends" minHeight={minHeight}>
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-[15px] font-semibold">Where it lends</h2>
-        <span className="text-xs font-medium text-ink-3">picked by Thesis</span>
+        <span className="text-xs font-medium text-ink-3">picked by {vault.curatorName ?? "its curator"}</span>
       </div>
       <div aria-hidden className="mt-3.5 flex h-2 gap-[3px]">
         {rows
@@ -479,9 +489,21 @@ function VaultPanel({ vault, minHeight }: { vault: MainnetVaultSnapshot; minHeig
         <Stat label="Utilization" value={utilization === null ? "—" : fmtPct0(utilization)} />
         <Stat label="Deposits" value={fmtUsd(total, { compact: true })} />
         <Stat label="Ready to withdraw" value={fmtUsd(ready, { compact: true })} />
-        <Stat label="Curator" value="Thesis" />
+        <Stat label="Curator" value={vault.curatorName ?? <Curator address={vault.curator} />} />
       </dl>
     </Panel>
+  );
+}
+
+/** An unnamed curator: its address, short, linked to mainnet's explorer. */
+function Curator({ address }: { address: string }) {
+  const href = explorerAddressUrl(robinhoodMainnetView.chainId, address);
+  return href ? (
+    <a href={href} target="_blank" rel="noreferrer noopener" className="hover:underline">
+      {shortAddr(address)}
+    </a>
+  ) : (
+    shortAddr(address)
   );
 }
 
@@ -524,7 +546,7 @@ export function MainnetPortfolio() {
         ) : (
           <>
             <dl className="grid grid-cols-2 gap-x-4 gap-y-5">
-              <Stat label="Thesis vault" value={fmtUsd(usd(w.vaultAssets))} />
+              <Stat label={q.data?.vault.curatorName ? `${q.data.vault.curatorName} vault` : "Vault"} value={fmtUsd(usd(w.vaultAssets))} />
               <Stat label="USDG in wallet" value={fmtUsd(usd(w.usdgBalance))} />
             </dl>
             {held.length > 0 && (
@@ -555,7 +577,7 @@ export function MainnetOnlyTestnet() {
     <StateCard
       icon={Eye}
       title="Mainnet is view only"
-      body="Trade, Earn and Portfolio show the Thesis vault and markets."
+      body="Trade, Earn and Portfolio show the mainnet vault and markets."
       action={
         <button type="button" onClick={() => setViewNetwork("testnet")} className={stateAction("secondary")}>
           Switch to testnet

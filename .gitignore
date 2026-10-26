@@ -13,3 +13,14 @@ contracts/deployments/31337.json
 .DS_Store
 .tanstack/
 *.tsbuildinfo
+# Secrets in every shape (Wrangler also reads .dev.vars.<env>), and local tool and audit folders.
+.dev.vars*
+!.dev.vars.example
+*.key
+*.pem
+keystore*/
+audits/
+artifacts/
+.claude/
+.grok/
+.agents/

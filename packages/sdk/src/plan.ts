@@ -1,13 +1,16 @@
 import { maxUint256 } from "viem";
-import type { DeleverageArgs, OpenArgs, RepayArgs } from "./bundles";
-import { BPS, collateralValue, leverageToBps, mulDivDown, mulDivUp, ORACLE_PRICE_SCALE, toSharesDown } from "./math";
+import type { AccountVersion } from "./abis";
+import type { AccountOpenArgs } from "./account";
+import type { DeleverageArgs, RepayArgs } from "./bundles";
+import { BPS, collateralValue, leverageToBps, mulDivDown, mulDivUp, ORACLE_PRICE_SCALE, toSharesDown, WAD } from "./math";
 import { positionMetrics, type PositionMetrics } from "./position";
-import { FEED_STALE_AFTER_S, type MarketSnapshot, type UserPosition } from "./reads";
+import { FEED_STALE_AFTER_S, poolFeePipsToBps, type MarketSnapshot, type UserPosition } from "./reads";
 import {
   assertWithinOracle,
   DEFAULT_DEADLINE_SECONDS,
   DEFAULT_MAX_ORACLE_DEVIATION_BPS,
   DEFAULT_SLIPPAGE_BPS,
+  MAX_SELL_TOLERANCE_BPS,
   oracleAmountOut,
   oracleFloorX36,
   oracleMinOut,
@@ -42,26 +45,30 @@ export interface Preview {
   skateFee?: bigint;
 }
 
-/** skate9's fee on `amount` at `feeBps`, rounded down as SkateAccount rounds it. */
-export const tradeFee = (amount: bigint, feeBps: number | bigint): bigint => (amount * BigInt(feeBps)) / BPS;
+/** Whether a version's accounts round skate9's fee up (v9 on) or down (v8 and older). */
+export const feeRoundsUp = (version: AccountVersion | null | undefined): boolean => (version ?? 0) >= 9;
+
+/** skate9's fee on `amount` at `feeBps`, rounded as the account rounds it: up from v9 (`roundUp`), down before. */
+export const tradeFee = (amount: bigint, feeBps: number | bigint, roundUp = false): bigint =>
+  roundUp ? (amount * BigInt(feeBps) + BPS - 1n) / BPS : (amount * BigInt(feeBps)) / BPS;
 
 /**
  * skate9's fee on a sale, as SkateAccount.reduce charges it: on what the sale brings back or the oracle value of the
  * collateral sold, whichever is more. The sale's proceeds must cover the repayment and this fee.
  */
-export const saleFee = (received: bigint, fairValue: bigint, feeBps: number | bigint): bigint =>
-  tradeFee(received > fairValue ? received : fairValue, feeBps);
+export const saleFee = (received: bigint, fairValue: bigint, feeBps: number | bigint, roundUp = false): bigint =>
+  tradeFee(received > fairValue ? received : fairValue, feeBps, roundUp);
 
 /**
  * The loan token to put into a buy so that, after skate9's fee comes out of it, at least `net` is swapped: the
  * account takes `tradeFee(gross)` and swaps the rest.
  */
-export function grossOfTradeFee(net: bigint, feeBps: number | bigint): bigint {
+export function grossOfTradeFee(net: bigint, feeBps: number | bigint, roundUp = false): bigint {
   const f = BigInt(feeBps);
   if (f === 0n || net === 0n) return net;
   let gross = (net * BPS + BPS - f - 1n) / (BPS - f);
-  while (gross - tradeFee(gross, f) < net) gross += 1n;
-  while (gross > net && gross - 1n - tradeFee(gross - 1n, f) >= net) gross -= 1n;
+  while (gross - tradeFee(gross, f, roundUp) < net) gross += 1n;
+  while (gross > net && gross - 1n - tradeFee(gross - 1n, f, roundUp) >= net) gross -= 1n;
   return gross;
 }
 
@@ -83,10 +90,16 @@ export interface ProtectionOptions {
   /** Seconds from the snapshot's block time until the swap expires (default 600). */
   deadlineSeconds?: number;
   /**
-   * skate9's fee on each trade, in bps (the snapshot's `tradeFeeBps` for a position held in a skate9 account; 0, the
-   * default, for one on the wallet or an older account version, which charge none).
+   * skate9's fee on each trade, in bps: the holder's own factory's fee (readHoldings' `tradeFeeBps`; the snapshot's
+   * for the current account). 0, the default, for a position on the wallet, whose bundles charge none. An older
+   * account version charges its own factory's fee, not 0.
    */
   tradeFeeBps?: number;
+  /**
+   * The account version the plan is for, which rounds skate9's fee: up from v9, down before. Default: the
+   * snapshot's (the deployment's current version). Pass the holder's for a position on an older account.
+   */
+  accountVersion?: AccountVersion;
   /**
    * Price age in seconds past which the price counts as stale. Default: the account factory's price guard (the
    * snapshot's `openCheck`, the same check the account runs on-chain), or the 30-minute `priceStale` without one.
@@ -137,20 +150,43 @@ export function assertFreshPrice(
 ): void {
   const age = Math.max(0, Number(snap.timestamp) - snap.priceUpdatedAt);
   const check = snap.openCheck ?? null;
+  // A custom window only changes how old a price may be: a paused or unlisted market stays shut to new money (A:H655).
+  const shut = action === "increase" && (check === "paused" || check === "unlisted");
   const blocked =
-    o.maxStalenessSeconds !== undefined ? age > o.maxStalenessSeconds : check !== null ? check !== "ok" : snap.priceStale;
+    shut ||
+    (o.maxStalenessSeconds !== undefined ? age > o.maxStalenessSeconds : check !== null ? check !== "ok" : snap.priceStale);
   if (!blocked) return;
   if (check === "unlisted") throw new Error(`${snap.market.symbol} isn't open for new positions.`);
   const maxAge = o.maxStalenessSeconds ?? (snap.guard?.maxAge[0] || FEED_STALE_AFTER_S);
   throw new StalePriceError(snap.market.symbol, age, maxAge, action, check === "paused" ? "paused" : "stale");
 }
 
-function protection(snap: MarketSnapshot, o: ProtectionOptions, action: "increase" | "reduce") {
+/**
+ * The protection settings, defaulted and checked (whole bps in range, a whole positive deadline, skate9's fee at most
+ * 1%): throws "Invalid <name>: <value>" otherwise. Every planner runs it before planning.
+ */
+export function protectionInputs(o: ProtectionOptions) {
   const slippageBps = bpsOption("slippageBps", o.slippageBps ?? DEFAULT_SLIPPAGE_BPS);
   const maxDeviationBps = bpsOption("maxOracleDeviationBps", o.maxOracleDeviationBps ?? DEFAULT_MAX_ORACLE_DEVIATION_BPS);
   const equityCap = o.maxEquityLossBps === undefined ? undefined : bpsOption("maxEquityLossBps", o.maxEquityLossBps, 2 ** 31);
   const deadlineSeconds = o.deadlineSeconds ?? DEFAULT_DEADLINE_SECONDS;
   if (!Number.isInteger(deadlineSeconds) || deadlineSeconds <= 0) throw new Error(`Invalid deadlineSeconds: ${deadlineSeconds}`);
+  const tradeFeeBps = bpsOption("tradeFeeBps", o.tradeFeeBps ?? 0, 101);
+  return { slippageBps, maxDeviationBps, equityCap, deadlineSeconds, tradeFeeBps };
+}
+
+/**
+ * The widest oracle limit an exit may opt into: the most a skate9 account lets a sale fill under the oracle
+ * (MAX_SELL_TOLERANCE_BPS), less the slippage on top. Pass it as `maxOracleDeviationBps` when a sale is refused
+ * because the oracle sits above the market (a frozen price); the default stays DEFAULT_MAX_ORACLE_DEVIATION_BPS.
+ */
+export const widestExitDeviationBps = (slippageBps = DEFAULT_SLIPPAGE_BPS): number => MAX_SELL_TOLERANCE_BPS - slippageBps;
+
+function protection(snap: MarketSnapshot, o: ProtectionOptions, action: "increase" | "reduce") {
+  const { slippageBps, maxDeviationBps, equityCap, deadlineSeconds, tradeFeeBps } = protectionInputs(o);
+  if (action === "reduce" && maxDeviationBps + slippageBps > MAX_SELL_TOLERANCE_BPS) {
+    throw new Error(`Invalid maxOracleDeviationBps: ${maxDeviationBps} plus ${slippageBps} slippage is past ${MAX_SELL_TOLERANCE_BPS} bps`);
+  }
   if (snap.oraclePrice <= 0n) throw new Error("No oracle price");
 
   if (o.refuseWhenStale ?? action === "increase") assertFreshPrice(snap, o, action);
@@ -158,7 +194,9 @@ function protection(snap: MarketSnapshot, o: ProtectionOptions, action: "increas
   const swapLossBps = maxDeviationBps + slippageBps;
   return {
     slip: BigInt(slippageBps),
-    tradeFee: BigInt(bpsOption("tradeFeeBps", o.tradeFeeBps ?? 0, 101)),
+    tradeFee: BigInt(tradeFeeBps),
+    /** The account rounds the fee up (v9 on). */
+    up: feeRoundsUp(o.accountVersion ?? snap.accountVersion),
     maxDeviationBps,
     deadline: snap.timestamp + BigInt(deadlineSeconds),
     /** On-chain limit vs the oracle for a swap worth `swapValue` USDG on `equity`, in bps of the swap. */
@@ -196,8 +234,15 @@ export function increaseSwapValue(leverageBps: bigint, equity: bigint, collatera
   return num > 0n ? (num * (BPS - feeBps) * BPS) / ((BPS - feeBps) * BPS + leverageBps * feeBps) : 0n;
 }
 
-/** Pool LP fee in bps, used to size swaps so the position lands on the target leverage. */
-const poolFeeBps = (snap: MarketSnapshot) => BigInt(snap.swapFeeBps);
+/**
+ * The pool's LP fee in whole bps, rounded up, to size swaps so the position lands on the target leverage: from the
+ * key's pips when the snapshot has them (refusing a dynamic-fee pool), else the snapshot's bps.
+ */
+export function poolFeeBps(snap: Pick<MarketSnapshot, "swapFeeBps" | "swapFeePips">): bigint {
+  if (snap.swapFeePips !== undefined) return poolFeePipsToBps(snap.swapFeePips);
+  if (!Number.isFinite(snap.swapFeeBps) || snap.swapFeeBps < 0) throw new Error(`Invalid pool fee: ${snap.swapFeeBps}`);
+  return BigInt(Math.ceil(snap.swapFeeBps));
+}
 
 /** Max leverage Morpho allows, and the cap Skate's slider uses (5 LTV points of headroom). */
 export function leverageLimits(lltv: bigint) {
@@ -210,8 +255,24 @@ export function currentLeverage(snap: MarketSnapshot, pos: UserPosition): number
 }
 
 export interface IncreasePlan {
-  args: OpenArgs;
+  /** The open. The planners set `maxLtv`, the LTV ceiling a v9 account holds it to (openLtvCeiling). */
+  args: AccountOpenArgs;
   preview: Preview;
+}
+
+/** How far above the worst fill a plan accepts its LTV ceiling sits: interest and a small price move in between. */
+export const OPEN_LTV_MARGIN = 10n ** 16n; // 1 LTV point
+
+/**
+ * The highest LTV (WAD) a buy may leave the position at: where the plan lands if its swap fills on its minimum, plus
+ * OPEN_LTV_MARGIN, never past the LLTV. It follows the leverage the owner chose, whatever position the plan was told
+ * about: an open sized on a wrong read (a lying RPC reporting collateral that isn't there) lands far above it, and a
+ * v9 account reverts it.
+ */
+export function openLtvCeiling(lltv: bigint, debt: bigint, worstValue: bigint): bigint {
+  const worst = worstValue > 0n ? (debt * WAD + worstValue - 1n) / worstValue : lltv;
+  const ceiling = worst + OPEN_LTV_MARGIN;
+  return ceiling < lltv ? ceiling : lltv;
 }
 
 /**
@@ -264,10 +325,10 @@ export async function planIncrease(
   // Slippage buffer on top. USDG equity covers part of it; if it over-covers, the swap simply returns more. skate9's
   // fee comes out of what goes in before the swap, so it's borrowed on top.
   const withBuffer = bump(needed, guard.slip);
-  const gross = grossOfTradeFee(withBuffer, guard.tradeFee);
+  const gross = grossOfTradeFee(withBuffer, guard.tradeFee, guard.up);
   const borrowAssets = gross > addU ? gross - addU : 0n;
   const amountIn = borrowAssets + addU;
-  const skateFee = tradeFee(amountIn, guard.tradeFee);
+  const skateFee = tradeFee(amountIn, guard.tradeFee, guard.up);
   const swapIn = amountIn - skateFee;
 
   const out = await quoter.quote(m.pool, m.loan.address, swapIn);
@@ -278,6 +339,7 @@ export async function planIncrease(
   const { minOut: minCollateralOut, minPriceX36 } = swapBounds(snap, "buyCollateral", swapIn, planned, out, maxLossBps);
   const collateral = baseCollateral + out;
   const debt = position.debt + borrowAssets;
+  const maxLtv = openLtvCeiling(m.params.lltv, debt, collateralValue(baseCollateral + minCollateralOut, snap.oraclePrice));
 
   return {
     args: {
@@ -289,6 +351,7 @@ export async function planIncrease(
       deadline: guard.deadline,
       routeIn: swapIn,
       maxFeeBps: Number(guard.tradeFee),
+      maxLtv,
     },
     preview: {
       collateral,
@@ -354,7 +417,7 @@ export async function planDecrease(
   );
   // Burn shares worth a little less than the guaranteed USDG less skate9's fee, so interest accrued before inclusion
   // is covered and the proceeds left over pay the fee.
-  const repayAssets = trim(minLoanOut - saleFee(minLoanOut, fair, guard.tradeFee), ACCRUAL_BUFFER_BPS);
+  const repayAssets = trim(minLoanOut - saleFee(minLoanOut, fair, guard.tradeFee, guard.up), ACCRUAL_BUFFER_BPS);
   const repayShares = toSharesDown(repayAssets, snap.state.totalBorrowAssets, snap.state.totalBorrowShares);
   if (repayShares >= position.borrowShares) {
     return planClose({ ...p, receive: "collateral" });
@@ -362,7 +425,7 @@ export async function planDecrease(
 
   const collateral = position.collateral - collateralToSell;
   const debt = position.debt - repayAssets;
-  const skateFee = saleFee(expectedOut, fair, guard.tradeFee);
+  const skateFee = saleFee(expectedOut, fair, guard.tradeFee, guard.up);
   return {
     args: {
       repayShares,
@@ -423,8 +486,8 @@ export async function planClose(
       maxLossBps,
     );
     // The account pays skate9's fee from what's left once the debt is repaid.
-    if (minLoanOut - saleFee(minLoanOut, fair, guard.tradeFee) < debtAtInclusion) throw new Error("Collateral no longer covers the debt");
-    const skateFee = saleFee(expectedOut, fair, guard.tradeFee);
+    if (minLoanOut - saleFee(minLoanOut, fair, guard.tradeFee, guard.up) < debtAtInclusion) throw new Error("Collateral no longer covers the debt");
+    const skateFee = saleFee(expectedOut, fair, guard.tradeFee, guard.up);
     return {
       args: {
         repayShares: position.borrowShares,
@@ -452,11 +515,11 @@ export async function planClose(
   // What the sale must bring back: the debt, plus skate9's fee on the sale, which the account pays from it. The fee is
   // on the oracle value of what's sold when that's more than the proceeds, so size it on what's about to be sold
   // (with the slippage buffer and a bp to spare).
-  let needed = grossOfTradeFee(debtAtInclusion, guard.tradeFee);
+  let needed = grossOfTradeFee(debtAtInclusion, guard.tradeFee, guard.up);
   let sellExact = await quoter.quoteIn(m.pool, m.collateral.address, needed);
   if (guard.tradeFee > 0n) {
     const selling = collateralValue(bump(sellExact, guard.slip + 1n), snap.oraclePrice);
-    const covered = debtAtInclusion + saleFee(needed, selling, guard.tradeFee);
+    const covered = debtAtInclusion + saleFee(needed, selling, guard.tradeFee, guard.up);
     if (covered > needed) {
       needed = covered;
       sellExact = await quoter.quoteIn(m.pool, m.collateral.address, needed);
@@ -480,7 +543,8 @@ export async function planClose(
   const { minOut: minLoanOut, minPriceX36 } = swapBounds(snap, "sellCollateral", collateralToSell, needed, expectedOut, maxLossBps);
   // The rest comes back as the asset, less skate9's fee on it in the asset.
   const rest = position.collateral - collateralToSell;
-  const skateFee = saleFee(needed, sold, guard.tradeFee) + collateralValue(tradeFee(rest, guard.tradeFee), snap.oraclePrice);
+  const skateFee =
+    saleFee(needed, sold, guard.tradeFee, guard.up) + collateralValue(tradeFee(rest, guard.tradeFee, guard.up), snap.oraclePrice);
   return {
     args: {
       repayShares: position.borrowShares,
@@ -526,11 +590,17 @@ const noSwap = { swapCost: 0n, worstCaseSwapCost: 0n, oracleDeviationBps: 0, max
  * trades from the oracle, and on a stale price. Repaying is free; in a skate9 account, the collateral coming back pays
  * skate9's fee (`tradeFeeBps`) in the asset.
  */
-export function planRepayClose(p: { snap: MarketSnapshot; position: UserPosition; tradeFeeBps?: number }): RepayPlan {
+export function planRepayClose(p: {
+  snap: MarketSnapshot;
+  position: UserPosition;
+  tradeFeeBps?: number;
+  /** As in ProtectionOptions: the holder's account version, which rounds the fee. */
+  accountVersion?: AccountVersion;
+}): RepayPlan {
   const { snap, position } = p;
   if (position.collateral === 0n && position.borrowShares === 0n) throw new Error("No position to close");
   const owes = position.borrowShares > 0n;
-  const taken = tradeFee(position.collateral, p.tradeFeeBps ?? 0);
+  const taken = tradeFee(position.collateral, p.tradeFeeBps ?? 0, feeRoundsUp(p.accountVersion ?? snap.accountVersion));
   const skateFee = collateralValue(taken, snap.oraclePrice);
   return {
     args: {
@@ -575,5 +645,61 @@ export function planRepay(p: { snap: MarketSnapshot; position: UserPosition; rep
     preview: { collateral, debt, ...noSwap, metrics: positionMetrics(snap.market, { collateral, debt }, snap.oraclePrice) },
     returned: 0n,
     closes: false,
+  };
+}
+
+/** How far (WAD) under the point trims start a planned LTV stays, so a small price move doesn't trim it. */
+export const TRIM_LINE_MARGIN = 5_000_000_000_000_000n; // 0.5 LTV points
+
+/**
+ * Plan a withdrawal through the account with no sale and no repay: the most collateral that keeps the position at or
+ * under `targetLtv` (WAD, under the LLTV, and TRIM_LINE_MARGIN under the trim line) at the oracle price, with interest
+ * accrued before inclusion covered. Send it with accountRepayTx (a withdraw-only repay). It is one round of the exit
+ * for when a sale through the account is refused (an oracle frozen far above the market): withdraw, sell from the
+ * wallet, repay with planRepay, again. A round that landed in the trim band would be trimmed for the trim fee, and the
+ * account doesn't stop it, so this does. The collateral coming out pays skate9's fee in the asset (`tradeFeeBps`).
+ * Everything comes out once there's no debt.
+ */
+export function planWithdraw(p: {
+  snap: MarketSnapshot;
+  position: UserPosition;
+  targetLtv: bigint;
+  tradeFeeBps?: number;
+  /** As in ProtectionOptions: the holder's account version, which rounds the fee. */
+  accountVersion?: AccountVersion;
+}): RepayPlan {
+  const { snap, position, targetLtv } = p;
+  if (targetLtv <= 0n || targetLtv >= snap.market.params.lltv) throw new Error(`Invalid target LTV: ${targetLtv}`);
+  if (position.collateral === 0n) throw new Error("Nothing to withdraw");
+  if (snap.oraclePrice <= 0n) throw new Error("No oracle price");
+  const owes = position.borrowShares > 0n;
+  if (owes && snap.trimsUnknown) throw new Error("Couldn't read this market's trims. Try again.");
+  if (owes && snap.trims && targetLtv >= snap.trims.preLltv - TRIM_LINE_MARGIN) {
+    throw new Error("Target LTV is too close to the trim line");
+  }
+  let taken = position.collateral;
+  if (owes) {
+    // The least collateral whose oracle value (rounded down, as Morpho values it) keeps the debt, with its buffer, at
+    // or under the target.
+    const owed = bump(position.debt, ACCRUAL_BUFFER_BPS);
+    const value = mulDivUp(owed, WAD, targetLtv);
+    const keep = mulDivUp(value, ORACLE_PRICE_SCALE, snap.oraclePrice);
+    if (keep >= position.collateral) throw new Error("Nothing to withdraw: the position is already at that LTV");
+    taken = position.collateral - keep;
+  }
+  const fee = tradeFee(taken, p.tradeFeeBps ?? 0, feeRoundsUp(p.accountVersion ?? snap.accountVersion));
+  const skateFee = collateralValue(fee, snap.oraclePrice);
+  const collateral = position.collateral - taken;
+  return {
+    args: { pull: 0n, repayShares: 0n, withdrawCollateral: owes ? taken : maxUint256 },
+    preview: {
+      collateral,
+      debt: position.debt,
+      ...noSwap,
+      metrics: positionMetrics(snap.market, { collateral, debt: position.debt }, snap.oraclePrice),
+      ...(skateFee > 0n && { skateFee }),
+    },
+    returned: taken - fee,
+    closes: !owes,
   };
 }

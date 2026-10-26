@@ -1,37 +1,8 @@
-import { defineChain, type Address, type Hex } from "viem";
+import { type Address, type Hex } from "viem";
+import type { AccountVersion } from "./abis";
 import { rawDeployments } from "./deployments.generated";
 
-export const robinhoodTestnet = defineChain({
-  id: 46630,
-  name: "Robinhood Chain Testnet",
-  nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
-  rpcUrls: { default: { http: ["https://rpc.testnet.chain.robinhood.com"] } },
-  blockExplorers: {
-    default: { name: "Blockscout", url: "https://explorer.testnet.chain.robinhood.com" },
-  },
-  contracts: { multicall3: { address: "0xcA11bde05977b3631167028862bE2a173976CA11" } },
-  testnet: true,
-});
-
-/** Robinhood Chain mainnet. No skate9 contracts here yet: the app only reads it (see mainnet.ts). */
-export const robinhoodMainnet = defineChain({
-  id: 4663,
-  name: "Robinhood Chain",
-  nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
-  rpcUrls: { default: { http: ["https://rpc.mainnet.chain.robinhood.com"] } },
-  blockExplorers: {
-    default: { name: "Blockscout", url: "https://robinhoodchain.blockscout.com" },
-  },
-  contracts: { multicall3: { address: "0xcA11bde05977b3631167028862bE2a173976CA11" } },
-});
-
-export const localAnvil = defineChain({
-  id: 31337,
-  name: "Anvil",
-  nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
-  rpcUrls: { default: { http: ["http://127.0.0.1:8545"] } },
-  testnet: true,
-});
+export { robinhoodTestnet, robinhoodMainnet, baseSepolia, localAnvil, skateChains } from "./chains";
 
 /** One market as written by scripts/sync-deployments.mjs. lltv is a WAD integer string. */
 export interface RawMarket {
@@ -48,6 +19,21 @@ export interface RawMarket {
   poolHooks: string;
   /** True when the collateral is an ERC-4626 vault on the loan token (spUSDG): it has no feed and no pool. */
   vault?: boolean;
+  /** The market's Morpho PreLiquidation (trim) contract the deployment vetted; null (or zero) without one. */
+  preLiquidation?: string | null;
+  /** A Base mirror market's collateral is a B20 token (Base's native standard, as Coinbase's stocks are). */
+  b20?: boolean;
+  /** A mirror market's source on its mainnet (the deployment's mirrorChainId): Morpho market, feed and token. */
+  mirrorMarketId?: string | null;
+  mirrorFeed?: string | null;
+  mirrorToken?: string | null;
+}
+
+/** An account factory older than the previous one, whose accounts may still hold positions. */
+export interface RawAccountFactory {
+  factory: string;
+  implementation: string;
+  version: AccountVersion;
 }
 
 /** Shape written by scripts/sync-deployments.mjs. */
@@ -72,8 +58,28 @@ export interface RawDeployment {
   /** The account version `accountFactory` replaced, whose accounts' positions can move in (null if none). */
   previousAccountFactory?: string | null;
   previousAccountImplementation?: string | null;
+  /** The account versions of accountFactory (absent: 8) and previousAccountFactory (absent: 7.1). */
+  accountVersion?: AccountVersion | null;
+  previousAccountVersion?: AccountVersion | null;
+  /** Factories older than the previous one that may still hold positions, newest first. */
+  olderAccountFactories?: RawAccountFactory[];
   /** SkateVaultRouter, which skate9 accounts buy and sell vault collateral through; null before the first vault market. */
   vaultRouter?: string | null;
+  /** The loan token's symbol (absent: USDG). `usdg` and `usdgFeed` hold the loan token and its feed whatever it is. */
+  loanSymbol?: string | null;
+  /** SkateFaucet, which hands out tokens with no faucet of their own (the Base mirror's B20 stocks); null if none. */
+  faucet?: string | null;
+  /** "mirror": the markets' IRM charges a rate the keeper copies from mainnet (SkateMirrorIrm). Absent: adaptive. */
+  irmKind?: "adaptive" | "mirror" | null;
+  /**
+   * SkateMirrorRouter: on a mirror deployment, where every non-vault market trades, at mainnet's aggregator prices (null:
+   * the markets' Uniswap pools).
+   */
+  mirrorRouter?: string | null;
+  /** A mirror deployment's mainnet: chain, Morpho and the loan token's USD feed there. */
+  mirrorChainId?: number | null;
+  mirrorMorpho?: string | null;
+  mirrorLoanFeed?: string | null;
   markets: RawMarket[];
 }
 
@@ -102,7 +108,8 @@ export interface SkateMarket {
   params: MarketParams;
   /** The collateral token; `feed` is the zero address for a vault market. */
   collateral: { address: Address; symbol: string; decimals: number; feed: Address };
-  loan: { address: Address; symbol: "USDG"; decimals: 6; feed: Address };
+  /** The loan token: USDG on Robinhood Chain, USDC on Base. Both have 6 decimals. */
+  loan: { address: Address; symbol: string; decimals: 6; feed: Address };
   /**
    * The Uniswap v4 pool every loop swaps through. A vault market has none: its key has fee and tick spacing 0 (which no
    * real v4 pool has), and quotes and legs go to the vault instead (see `vault`).
@@ -114,6 +121,22 @@ export interface SkateMarket {
    * vault (no feed).
    */
   vault: boolean;
+  /**
+   * The Morpho PreLiquidation contract the deployment pins for this market's trims (null or absent: none). Anything
+   * that leads to a signature trusts a factory's trimmerFor answer only when it is this address.
+   */
+  preLiquidation?: Address | null;
+  /** The collateral is a B20 token (Base's native standard). Absent: not one. */
+  b20?: boolean;
+  /** A mirror market's source: the mainnet Morpho market, feed and token it copies. Absent or null: not a mirror. */
+  mirror?: { marketId: Hex; feed: Address; token: Address } | null;
+}
+
+/** One skate9 account version: its factory, the implementation its accounts clone, and the version number. */
+export interface AccountsDeployment {
+  factory: Address;
+  implementation: Address;
+  version: AccountVersion;
 }
 
 /** Robinhood Chain's Uniswap v4 deployment (official on testnet and mainnet, same addresses on both). */
@@ -139,14 +162,32 @@ export interface SkateDeployment {
    * skate9 accounts: positions opened after the factory exists live in a per-wallet account contract (see
    * account.ts). Null on deployments without one, where the wallet itself is the Morpho borrower.
    */
-  accounts: { factory: Address; implementation: Address } | null;
+  accounts: AccountsDeployment | null;
   /**
    * The skate9 account version `accounts` replaced. Its owners move their positions into the new account: the old
    * account authorizes the new one (authorizeSuccessor), then the new one migrates each market in. Null if none.
    */
-  previousAccounts: { factory: Address; implementation: Address } | null;
+  previousAccounts: AccountsDeployment | null;
+  /**
+   * Account versions older than `previousAccounts` whose accounts may still hold positions, newest first. Read them so
+   * no position goes unseen (holders.ts); the app can't act through them.
+   */
+  olderAccounts: AccountsDeployment[];
   /** SkateVaultRouter, which accounts buy and sell vault markets' collateral through; null without vault markets. */
   vaultRouter: Address | null;
+  /** The loan token's symbol (USDG, or USDC on Base). Absent: USDG. */
+  loanSymbol?: string;
+  /** SkateFaucet for tokens with no faucet of their own. Absent or null: none. */
+  faucet?: Address | null;
+  /** How the markets' IRM sets rates: Morpho's AdaptiveCurveIrm, or a rate the keeper copies from mainnet. Absent: adaptive. */
+  irmKind?: "adaptive" | "mirror";
+  /** For a mirror deployment, the mainnet it copies: chain, Morpho and the loan token's USD feed. Absent or null: none. */
+  mirror?: { chainId: number; morpho: Address; loanFeed: Address } | null;
+  /**
+   * SkateMirrorRouter, which stands in for mainnet's aggregators on a mirror deployment: every non-vault market's swaps
+   * and quotes go to it instead of the market's Uniswap pool. Absent or null: none.
+   */
+  mirrorRouter?: Address | null;
   markets: SkateMarket[];
 }
 
@@ -163,7 +204,7 @@ export function poolKeyFor(collateral: Address, loan: Address, fee: number, tick
 }
 
 /** Builds a market from its raw config (also used for the dev-only LAB market). */
-export function toMarket(r: Pick<RawDeployment, "usdg" | "usdgFeed" | "adaptiveCurveIrm">, m: RawMarket): SkateMarket {
+export function toMarket(r: Pick<RawDeployment, "usdg" | "usdgFeed" | "adaptiveCurveIrm" | "loanSymbol">, m: RawMarket): SkateMarket {
   const a = (x: string) => x as Address;
   return {
     symbol: m.symbol,
@@ -176,11 +217,22 @@ export function toMarket(r: Pick<RawDeployment, "usdg" | "usdgFeed" | "adaptiveC
       lltv: BigInt(m.lltv),
     },
     collateral: { address: a(m.collateralToken), symbol: m.symbol, decimals: m.collateralDecimals, feed: a(m.feed) },
-    loan: { address: a(r.usdg), symbol: "USDG", decimals: 6, feed: a(r.usdgFeed) },
+    loan: { address: a(r.usdg), symbol: r.loanSymbol ?? "USDG", decimals: 6, feed: a(r.usdgFeed) },
     pool: poolKeyFor(a(m.collateralToken), a(r.usdg), m.poolFee, m.poolTickSpacing, a(m.poolHooks)),
     vault: !!m.vault,
+    // The deploy scripts write the zero address for a market without trims.
+    preLiquidation: m.preLiquidation && BigInt(m.preLiquidation) !== 0n ? a(m.preLiquidation) : null,
+    b20: !!m.b20,
+    mirror:
+      m.mirrorMarketId && m.mirrorFeed && m.mirrorToken
+        ? { marketId: m.mirrorMarketId as Hex, feed: a(m.mirrorFeed), token: a(m.mirrorToken) }
+        : null,
   };
 }
+
+/** Versions a deployment file leaves out: it named versions from account v9 on. */
+const DEFAULT_ACCOUNT_VERSION = 8;
+const DEFAULT_PREVIOUS_ACCOUNT_VERSION = 7.1;
 
 function toDeployment(r: RawDeployment): SkateDeployment {
   const a = (x: string) => x as Address;
@@ -196,13 +248,34 @@ function toDeployment(r: RawDeployment): SkateDeployment {
     usdg: a(r.usdg),
     accounts:
       r.accountFactory && r.accountImplementation
-        ? { factory: a(r.accountFactory), implementation: a(r.accountImplementation) }
+        ? {
+            factory: a(r.accountFactory),
+            implementation: a(r.accountImplementation),
+            version: r.accountVersion ?? DEFAULT_ACCOUNT_VERSION,
+          }
         : null,
     previousAccounts:
       r.previousAccountFactory && r.previousAccountImplementation
-        ? { factory: a(r.previousAccountFactory), implementation: a(r.previousAccountImplementation) }
+        ? {
+            factory: a(r.previousAccountFactory),
+            implementation: a(r.previousAccountImplementation),
+            version: r.previousAccountVersion ?? DEFAULT_PREVIOUS_ACCOUNT_VERSION,
+          }
         : null,
+    olderAccounts: (r.olderAccountFactories ?? []).map((f) => ({
+      factory: a(f.factory),
+      implementation: a(f.implementation),
+      version: f.version,
+    })),
     vaultRouter: r.vaultRouter ? a(r.vaultRouter) : null,
+    loanSymbol: r.loanSymbol ?? "USDG",
+    faucet: r.faucet ? a(r.faucet) : null,
+    mirrorRouter: r.mirrorRouter ? a(r.mirrorRouter) : null,
+    irmKind: r.irmKind ?? "adaptive",
+    mirror:
+      r.mirrorChainId && r.mirrorMorpho && r.mirrorLoanFeed
+        ? { chainId: r.mirrorChainId, morpho: a(r.mirrorMorpho), loanFeed: a(r.mirrorLoanFeed) }
+        : null,
     markets: r.markets.map((m) => toMarket(r, m)),
   };
 }

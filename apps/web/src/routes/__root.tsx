@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { createRootRouteWithContext, Link, Outlet } from "@tanstack/react-router";
+import { createRootRouteWithContext, Link, Outlet, type ErrorComponentProps } from "@tanstack/react-router";
 import { useLayoutEffect, useRef } from "react";
 import { SpaceBackground } from "../components/brand";
 import { ConnectDrawer } from "../components/ConnectDrawer";
@@ -8,11 +8,13 @@ import { introFadeShell, introFadeStage } from "../components/intro/engine";
 import { ChunkIsland } from "../components/island/ChunkIsland";
 import { Onboarding } from "../components/onboarding/Onboarding";
 import { buttonClass } from "../components/ui";
+import { isStaleChunkError } from "../lib/staleBuild";
 import { useTitle } from "../lib/useTitle";
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   component: Root,
   notFoundComponent: NotFound,
+  errorComponent: RouteError,
 });
 
 function Root() {
@@ -51,6 +53,21 @@ function NotFound() {
       <Link to="/" className={buttonClass("primary", "md")}>
         Back to trading
       </Link>
+    </div>
+  );
+}
+
+/** Any route that throws, and the whole app when a chunk from an older build can't load (main.tsx). */
+export function RouteError({ error }: ErrorComponentProps) {
+  const stale = isStaleChunkError(error);
+  useTitle(stale ? "New version" : "Error");
+  return (
+    <div role="alert" className="flex flex-col items-center gap-5 py-28 text-center">
+      <h1 className="display text-5xl sm:text-6xl">{stale ? "New version." : "Wiped out."}</h1>
+      <p className="text-ink-2">{stale ? "skate9 was updated. Reload to get it." : "Something went wrong. Reload to try again."}</p>
+      <button type="button" onClick={() => window.location.reload()} className={buttonClass("primary", "md")}>
+        Reload
+      </button>
     </div>
   );
 }

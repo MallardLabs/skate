@@ -8,10 +8,10 @@ import { openConnect } from "../lib/connect";
 import { cn } from "../lib/cn";
 import { shortAddr } from "../lib/format";
 import { useIntroDone } from "../lib/intro";
-import { useViewNetwork } from "../lib/network";
+import { setViewNetwork, useViewNetwork, type ViewNetwork } from "../lib/network";
 import { useNetwork } from "../lib/skate";
 import { setTheme, useTheme, type ThemePref } from "../lib/theme";
-import { chains, defaultChainId } from "../lib/wagmi";
+import { explorerHomeUrl, viewForChain, walletChainPlan } from "../lib/wagmi";
 import { AlertsButton } from "./AlertsButton";
 import { NetworkSwitch } from "./NetworkSwitch";
 import { Logo } from "./brand";
@@ -26,8 +26,6 @@ const NAV = [
   { label: "Portfolio", to: "/portfolio", match: (p: string) => p.startsWith("/portfolio") },
   { label: "Activity", to: "/activity", match: (p: string) => p.startsWith("/activity") },
 ] as const;
-
-const explorerUrl = (chainId: number) => chains.find((c) => c.id === chainId)?.blockExplorers?.default.url ?? null;
 
 function NavPill({ id, className, ref, introAt }: { id: string; className?: string; ref?: Ref<HTMLElement>; introAt: number }) {
   const path = useRouterState({ select: (s) => s.location.pathname });
@@ -162,7 +160,9 @@ function WalletButton() {
   const [open, setOpen] = useState(false);
   const { disconnect } = useDisconnect();
   const { switchChain } = useSwitchChain();
-  const { chainId } = useNetwork();
+  const { chainId, status } = useNetwork();
+  // The mainnet view is read-only: a wallet on any chain is fine there, and its explorer is mainnet's.
+  const plan = walletChainPlan(useViewNetwork(), status.kind, chainId);
   const [copied, setCopied] = useState(false);
   const close = () => setOpen(false);
   return (
@@ -178,12 +178,12 @@ function WalletButton() {
               <MoreMenu />
             </>
           );
-        if (chain.unsupported)
+        if (plan.switchTo !== null)
           return (
             <>
               <button
                 type="button"
-                onClick={() => switchChain({ chainId: defaultChainId as never })}
+                onClick={() => switchChain({ chainId: plan.switchTo as never })}
                 className="flex h-11 items-center rounded-full border border-down/30 bg-down/8 px-4 text-sm font-semibold whitespace-nowrap text-down transition-colors hover:bg-down/14"
               >
                 Switch network
@@ -191,7 +191,7 @@ function WalletButton() {
               <MoreMenu />
             </>
           );
-        const explorer = explorerUrl(chainId);
+        const explorer = explorerHomeUrl(plan.explorerChainId);
         return (
           <div className="relative">
             <button
@@ -253,18 +253,34 @@ function WalletButton() {
 
 function MoreMenu() {
   const [open, setOpen] = useState(false);
-  const { chainId } = useNetwork();
+  const { chainId, status } = useNetwork();
+  const plan = walletChainPlan(useViewNetwork(), status.kind, chainId);
   const close = () => setOpen(false);
   return (
     <div className="relative">
       <IconButton icon={Ellipsis} label="More" aria-haspopup="menu" aria-expanded={open} active={open} onClick={() => setOpen(!open)} className="size-11" />
       <Popover open={open} onClose={close} className="w-[248px]">
-        <AppMenuItems close={close} explorer={explorerUrl(chainId)} />
+        <AppMenuItems close={close} explorer={explorerHomeUrl(plan.explorerChainId)} />
         <div className="my-1 h-px bg-line" />
         <LegalLinks close={close} />
       </Popover>
     </div>
   );
+}
+
+/**
+ * When the wallet moves to another chain the app trades on (switched in the wallet itself), the app follows it. Only a
+ * change does: a page loading with the wallet elsewhere keeps the network picked here, and offers "Switch network".
+ */
+function useFollowWalletChain(walletChainId: number | undefined, view: ViewNetwork) {
+  const last = useRef(walletChainId);
+  useEffect(() => {
+    const prev = last.current;
+    last.current = walletChainId;
+    if (prev === undefined || walletChainId === undefined || prev === walletChainId || view === "mainnet") return;
+    const next = viewForChain(walletChainId);
+    if (next && next !== view) setViewNetwork(next);
+  }, [walletChainId, view]);
 }
 
 function useScrolled(threshold = 8) {
@@ -279,8 +295,9 @@ function useScrolled(threshold = 8) {
 }
 
 export function Header() {
-  const { isConnected, status } = useNetwork();
-  const mainnet = useViewNetwork() === "mainnet";
+  const { isConnected, status, walletChainId } = useNetwork();
+  const view = useViewNetwork();
+  useFollowWalletChain(walletChainId, view);
   const scrolled = useScrolled();
   // First load: logo, nav and actions drop in, 50 ms apart.
   const intro = useIntroMount();
@@ -305,7 +322,8 @@ export function Header() {
         <div ref={actions} className="flex items-center justify-self-end gap-1.5 sm:gap-2">
           {/* On the wrong network the header is just "Switch network" and •••, so it fits a phone. */}
           <NetworkSwitch />
-          {isConnected && !mainnet && status.kind !== "unsupported" && <AlertsButton />}
+          {/* Liquidation alerts watch the wallet on both testnets; the mainnet view holds no positions. */}
+          {isConnected && view !== "mainnet" && status.kind !== "unsupported" && <AlertsButton />}
           <WalletButton />
         </div>
       </div>

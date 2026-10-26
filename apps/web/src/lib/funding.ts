@@ -1,9 +1,10 @@
 import type { FundingResponse, Venue, VenueFunding } from "@skate/sdk";
 import { useQuery } from "@tanstack/react-query";
 import { FUNDING_API_URL, FUNDING_FIXTURE } from "./env";
+import { safeHref } from "./safeHref";
 import { FUNDING_ASSET, useNetwork } from "./skate";
 
-async function fetchFunding(assets: string[], signal: AbortSignal): Promise<FundingResponse> {
+export async function fetchFunding(assets: string[], signal: AbortSignal): Promise<FundingResponse> {
   if (FUNDING_FIXTURE) return fundingFixture();
   const get = (list: string[]) =>
     fetch(`${FUNDING_API_URL}/v1/funding?assets=${list.join(",")}`, {
@@ -20,7 +21,18 @@ async function fetchFunding(assets: string[], signal: AbortSignal): Promise<Fund
   if (!res.ok) throw new Error(`Funding feed returned HTTP ${res.status}`);
   const body = (await res.json()) as FundingResponse;
   if (!body || typeof body !== "object" || !body.assets) throw new Error("Funding feed returned an unexpected shape");
-  return fillBlockedVenues(body);
+  return safeLinks(await fillBlockedVenues(body));
+}
+
+/** Venue links render as hrefs: anything but http(s) becomes "" (no link). */
+function safeLinks(body: FundingResponse): FundingResponse {
+  const assets = Object.fromEntries(
+    Object.entries(body.assets).map(([asset, rows]) => [
+      asset,
+      rows.map((r) => ({ ...r, marketUrl: (typeof r.marketUrl === "string" && safeHref(r.marketUrl)) || "" })),
+    ]),
+  );
+  return { ...body, assets };
 }
 
 /**
@@ -105,6 +117,11 @@ const RATES: Record<string, Row[]> = {
     ["binance", "ETHUSDT", "https://www.binance.com/en/futures/ETHUSDT", 0.0712, 0.0688, 0.066, 8],
     ["bitget", "ETHUSDT", "https://www.bitget.com/futures/usdt/ETHUSDT", 0.0767, 0.0741, 0.071, 8],
   ],
+  SP500: [
+    ["hyperliquid", "xyz:SP500", "https://app.hyperliquid.xyz/trade/xyz:SP500", 0.0412, 0.0436, 0.045, 1],
+    ["lighter", "US500", "https://app.lighter.xyz/trade/US500", 0.0438, 0.0447, 0.046, 1],
+    ["bitget", "SP500USDT", "https://www.bitget.com/futures/usdt/SP500USDT", 0.0548, 0.0533, 0.052, 8],
+  ],
   ...Object.fromEntries(
     (
       [
@@ -114,6 +131,8 @@ const RATES: Record<string, Row[]> = {
         ["META", 0.0745, 0.0722, 0.07],
         ["COIN", 0.1438, 0.1391, 0.135],
         ["HOOD", 0.1533, 0.1472, 0.142],
+        ["MSFT", 0.0587, 0.0571, 0.056],
+        ["SPCX", 0.1726, 0.1655, 0.159],
       ] as const
     ).map(([a, now, d7, d30]): [string, Row[]] => [
       a,

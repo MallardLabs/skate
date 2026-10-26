@@ -95,6 +95,7 @@ contract SkateVaultAccountTest is SkateTestBase {
             maxOracleDeviationBps: 10,
             deadline: block.timestamp + DEADLINE,
             maxFeeBps: 100,
+            maxLtv: 1e18,
             swap: Swap({
                 target: address(router),
                 spender: address(0),

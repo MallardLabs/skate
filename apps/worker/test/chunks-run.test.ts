@@ -1,0 +1,286 @@
+import { oracleAmountOut } from '@skate/sdk';
+import { privateKeyToAccount } from 'viem/accounts';
+import { zeroAddress, type Address, type Hex } from 'viem';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearMemoryCache } from '../src/cache';
+import { BACKOFF_S, runChunks, type Backoff } from '../src/chunks/run';
+import { forgetKeeperRpcFailures } from '../src/keeper/chain';
+import { asKv, fakeKv } from './fake-kv';
+import {
+  acct,
+  addAccount,
+  addOrder,
+  fakeFetch,
+  fakeState,
+  KEEPER,
+  KEEPER_PK,
+  marketOf,
+  PRIMARY,
+  sends,
+  setPosition,
+  testDeployment,
+  THIRD,
+  type FakeState,
+} from './keeper-fake-chain';
+
+const lc = (a: string) => a.toLowerCase();
+let errors: string[] = [];
+
+beforeEach(() => {
+  forgetKeeperRpcFailures();
+  clearMemoryCache();
+  errors = [];
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation((...a) => void errors.push(a.map(String).join(' ')));
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const A = acct(0xa1);
+const B = acct(0xb2);
+
+/** A v`version` account with 100 NVDA at 40% LTV and a due NVDA order (the current factory unless `which` says). */
+function withOrder(o: { version?: number; which?: 'current' | 'previous' } = {}): FakeState {
+  const s = fakeState(testDeployment({ current: o.version }));
+  addAccount(s, A, o.which ?? 'current');
+  setPosition(s, 'NVDA', A, 100n * 10n ** 18n, 4_000n);
+  addOrder(s, A, 'NVDA');
+  return s;
+}
+
+async function run(s: FakeState, env: Record<string, unknown> = {}, opts: { deadline?: number } = {}) {
+  vi.stubGlobal('fetch', fakeFetch(s, { [PRIMARY]: {} }));
+  const kv = (env.KEEPER as ReturnType<typeof fakeKv> | undefined) ?? fakeKv();
+  const actions = await runChunks({ KEEPER_PK, TESTNET_RPC_URL: PRIMARY, ...env, KEEPER: asKv(kv) } as never, { deployment: s.d, ...opts });
+  return { actions, kv };
+}
+
+const fills = (s: FakeState) => sends(s).filter((t) => t.fn === 'fillChunk');
+const backoffOf = (kv: ReturnType<typeof fakeKv>): Backoff => JSON.parse(kv.store.get('chunks:backoff:v2')?.value ?? '{}');
+
+describe('what the chunk keeper sends to (A:H634, B:L-32)', () => {
+  it("sends nothing to an address the factory doesn't know as its account", async () => {
+    const s = withOrder();
+    const STRANGER = acct(0x5ca7);
+    s.accountVersion.set(lc(STRANGER), 8);
+    s.factories.get(lc(s.d.accounts!.factory))!.withOrders.push(STRANGER);
+    s.orders.set(lc(STRANGER), [{ id: marketOf(s, 'NVDA').id, order: { ...s.orders.get(lc(A))![0]!.order, deadline: Number(s.now) - 10 } }]);
+    await run(s);
+    expect(sends(s).some((t) => t.to === lc(STRANGER))).toBe(false);
+    expect(errors.some((e) => e.includes('not one of its accounts'))).toBe(true);
+  });
+
+  it('ends an order on a delisted market with a leg that can buy nothing', async () => {
+    const s = withOrder();
+    s.checkOpenError.NVDA = 'MarketNotListed';
+    await run(s);
+    const [fill] = fills(s);
+    expect(fill!.args[2]).toEqual({ target: zeroAddress, spender: zeroAddress, prefund: false, data: '0x' });
+  });
+});
+
+describe("the fill's price (B:L-33)", () => {
+  it('refuses a quote far under the oracle, even inside the order limit', async () => {
+    const s = withOrder();
+    s.orders.get(lc(A))![0]!.order.maxOracleDeviationBps = 200;
+    s.quote = (m, amountIn) => (((amountIn * 10n ** 36n) / s.prices[m.symbol]!) * 9_850n) / 10_000n;
+    const { actions } = await run(s);
+    expect(fills(s)).toEqual([]);
+    expect(actions).toEqual([expect.objectContaining({ action: 'waiting', reason: 'quote far under the oracle' })]);
+  });
+
+  it('never takes less than the oracle less the pool fee, the recovery gate and the slippage', async () => {
+    const s = withOrder();
+    s.quote = (m, amountIn) => (((amountIn * 10n ** 36n) / s.prices[m.symbol]!) * 9_960n) / 10_000n;
+    await run(s);
+    const [fill] = fills(s);
+    const swapIn = 1_998n * 10n ** 6n;
+    const fair = oracleAmountOut(swapIn, s.prices.NVDA!, 'buyCollateral');
+    // NVDA's pool takes 5 bps; recovery 15 and slippage 30 more.
+    expect(fill!.args[1]).toBeGreaterThanOrEqual((fair * 9_950n) / 10_000n);
+  });
+});
+
+describe('fills stop short of the trim line (B:L-5)', () => {
+  it('waits rather than fill past where trims start, though under the order ceiling', async () => {
+    const s = fakeState(testDeployment());
+    addAccount(s, A);
+    // 72.5% now; the chunk takes it past the 74% trim line, under the order's 76.5% and the 77% LLTV.
+    setPosition(s, 'NVDA', A, 100n * 10n ** 18n, 7_250n);
+    addOrder(s, A, 'NVDA', { maxLtv: 765n * 10n ** 15n, loanLeft: 0n, borrowLeft: 6_000n * 10n ** 6n });
+    const { actions } = await run(s);
+    expect(fills(s)).toEqual([]);
+    expect(actions).toEqual([expect.objectContaining({ action: 'waiting', reason: 'over the LTV ceiling' })]);
+  });
+});
+
+describe('an unreadable market (A:H626)', () => {
+  it("waits without a failure's backoff", async () => {
+    const s = withOrder();
+    s.revertPrice.add('NVDA');
+    const { actions, kv } = await run(s);
+    expect(actions).toEqual([expect.objectContaining({ action: 'waiting', reason: 'market unreadable' })]);
+    const entry = Object.values(backoffOf(kv))[0];
+    expect(entry === undefined || entry.until - Number(s.now) < BACKOFF_S).toBe(true);
+  });
+});
+
+describe('orders on older accounts (A:H630)', () => {
+  it("ends a past-deadline order in a previous version's account", async () => {
+    const s = withOrder({ which: 'previous' });
+    s.orders.get(lc(A))![0]!.order.deadline = Number(s.now) - 10;
+    await run(s);
+    expect(sends(s).map((t) => `${t.fn} ${t.to}`)).toEqual([`expireOrder ${lc(A)}`]);
+  });
+
+  it('fills none there', async () => {
+    const s = withOrder({ which: 'previous' });
+    await run(s);
+    expect(sends(s)).toEqual([]);
+  });
+});
+
+describe('reading the order set (A:H631)', () => {
+  it('reads it a page at a time, under the budget', async () => {
+    const s = fakeState(testDeployment());
+    for (let i = 0; i < 1_000; i++) {
+      const a = acct(0x30000 + i);
+      addAccount(s, a);
+      s.factories.get(lc(s.d.accounts!.factory))!.withOrders.push(a);
+    }
+    await run(s, {}, { deadline: Date.now() });
+    expect(s.calls.filter((c) => c.fn === 'accountsWithOrdersPage').length).toBeLessThanOrEqual(1);
+  });
+});
+
+describe('sharing fills fairly (B:L-9, A:H627, A:H632)', () => {
+  it('fills one chunk per account a run', async () => {
+    const s = withOrder();
+    setPosition(s, 'MSTR', A, 100n * 10n ** 18n, 4_000n);
+    addOrder(s, A, 'MSTR');
+    const { actions } = await run(s);
+    expect(fills(s)).toHaveLength(1);
+    expect(actions).toContainEqual(expect.objectContaining({ action: 'waiting', reason: 'one fill per account a run' }));
+  });
+
+  it('fills the order that has waited longest first', async () => {
+    const s = withOrder();
+    addAccount(s, B);
+    setPosition(s, 'NVDA', B, 100n * 10n ** 18n, 4_000n);
+    addOrder(s, B, 'NVDA', { lastFill: Number(s.now) - 600 });
+    await run(s);
+    expect(fills(s).map((t) => t.to)).toEqual([lc(B), lc(A)]);
+  });
+});
+
+describe("the keeper's ETH (B:L-34, A:NV-06)", () => {
+  it('stops fills and expiries below the floor, so feeds and trims keep their gas', async () => {
+    const s = withOrder();
+    s.eth.set(lc(KEEPER), 4n * 10n ** 14n);
+    await run(s);
+    expect(sends(s)).toEqual([]);
+    expect(errors.some((e) => e.includes('ETH'))).toBe(true);
+  });
+});
+
+describe('account v9 (v9-support)', () => {
+  it("ends an order once a trim took collateral the order's last fill left", async () => {
+    const s = withOrder({ version: 9 });
+    s.orders.get(lc(A))![0]!.order.collateralAfter = 120n * 10n ** 18n;
+    await run(s);
+    const [fill] = fills(s);
+    expect((fill!.args[2] as { target: Address }).target).toBe(zeroAddress);
+  });
+
+  it('fills as usual while the collateral is all there', async () => {
+    const s = withOrder({ version: 9 });
+    s.orders.get(lc(A))![0]!.order.collateralAfter = 100n * 10n ** 18n;
+    await run(s);
+    const [fill] = fills(s);
+    expect((fill!.args[2] as { target: Address }).target).not.toBe(zeroAddress);
+  });
+
+  it("doesn't fill a stock market while the factory says its session is closed", async () => {
+    const s = withOrder({ version: 9 });
+    s.factories.get(lc(s.d.accounts!.factory))!.sessionClosed = true;
+    addAccount(s, B);
+    setPosition(s, 'cbBTC', B, 10n ** 8n, 4_000n);
+    addOrder(s, B, 'cbBTC');
+    const { actions } = await run(s);
+    expect(fills(s).map((t) => t.to)).toEqual([lc(B)]);
+    expect(actions.find((x) => x.symbol === 'NVDA')).toMatchObject({ action: 'waiting', reason: 'market closed' });
+  });
+});
+
+describe('a fill key of its own (B:I-9)', () => {
+  const FILL_PK = `0x${'22'.repeat(32)}` as Hex;
+  const FILLER = privateKeyToAccount(FILL_PK).address;
+
+  it('fills with KEEPER_FILL_PK when the factory names it its keeper', async () => {
+    const s = withOrder();
+    s.factories.get(lc(s.d.accounts!.factory))!.keeper = FILLER;
+    s.eth.set(lc(FILLER), 10n ** 16n);
+    await run(s, { KEEPER_FILL_PK: FILL_PK });
+    expect(s.sent.filter((t) => t.fn === 'fillChunk').map((t) => lc(t.from))).toEqual([lc(FILLER)]);
+  });
+
+  it("fills nothing with a key the factory doesn't name", async () => {
+    const s = withOrder();
+    s.eth.set(lc(FILLER), 10n ** 16n);
+    await run(s, { KEEPER_FILL_PK: FILL_PK });
+    expect(fills(s)).toEqual([]);
+    expect(errors.some((e) => e.includes("isn't the factory's keeper"))).toBe(true);
+  });
+});
+
+describe('a nonce the chain refuses (B:L-29)', () => {
+  it('waits for the next run instead of backing off as a failure', async () => {
+    const s = withOrder();
+    s.refuseNonce = 2;
+    const { actions, kv } = await run(s);
+    expect(actions).toEqual([expect.objectContaining({ action: 'waiting', reason: 'nonce refused' })]);
+    expect(backoffOf(kv)).toEqual({});
+  });
+});
+
+describe('while the sequencer is down (B:L-28)', () => {
+  it('still ends past-deadline orders, and fills none', async () => {
+    const s = withOrder();
+    addAccount(s, B);
+    setPosition(s, 'NVDA', B, 100n * 10n ** 18n, 4_000n);
+    // Every RPC's head is 15 minutes behind the clock.
+    const behind = BigInt(Math.floor(Date.now() / 1000) - 900);
+    addOrder(s, B, 'NVDA', { deadline: Number(behind) - 10 });
+    s.orders.get(lc(A))![0]!.order.lastFill = Number(behind) - 120;
+    s.orders.get(lc(A))![0]!.order.deadline = Number(behind) + 3_600;
+    vi.stubGlobal('fetch', fakeFetch(s, { [PRIMARY]: { blockTimestamp: behind }, [THIRD]: { blockTimestamp: behind } }));
+    await runChunks({ KEEPER_PK, TESTNET_RPC_URL: `${PRIMARY},${THIRD}`, KEEPER: asKv(fakeKv()) } as never, { deployment: s.d });
+    expect(sends(s).map((t) => `${t.fn} ${t.to}`)).toEqual([`expireOrder ${lc(B)}`]);
+  });
+});
+
+/** The fake chain, except that no transaction ever gets a receipt (a slow chain). */
+function withoutReceipts(s: FakeState) {
+  const inner = fakeFetch(s, { [PRIMARY]: {} });
+  return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const body = JSON.parse(String(init?.body));
+    if (!Array.isArray(body) && (body.method === 'eth_getTransactionReceipt' || body.method === 'eth_getTransactionByHash')) {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: null }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return inner(input, init);
+  };
+}
+
+describe("the minute's deadline (A:H624)", () => {
+  it("waits for a fill's receipt no longer than the deadline, and a second at least", { timeout: 60_000 }, async () => {
+    const s = withOrder();
+    vi.stubGlobal('fetch', withoutReceipts(s));
+    const deadline = Date.now() + 2_000;
+    await runChunks({ KEEPER_PK, TESTNET_RPC_URL: PRIMARY, KEEPER: asKv(fakeKv()) } as never, { deployment: s.d, deadline });
+    expect(fills(s)).toHaveLength(1);
+    expect(Date.now() - deadline).toBeLessThan(1_500);
+  });
+});

@@ -132,6 +132,7 @@ abstract contract SkateAccountV5Base is SkateAccountBase {
             maxOracleDeviationBps: DEV_BPS,
             deadline: vm.getBlockTimestamp() + DEADLINE,
             maxFeeBps: 100,
+            maxLtv: 1e18,
             swap: _buyOn(i)
         });
         rest = ChunkParams({
@@ -171,7 +172,7 @@ abstract contract SkateAccountV5Base is SkateAccountBase {
 
     /// @dev A keeper fill with a 1-wei minimum: only the order's own oracle floor stands behind it.
     function _fill() internal returns (uint256) {
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         return account().fillChunk(_id(), 1, urSwap(address(d.usdg)));
     }
 
@@ -272,6 +273,7 @@ abstract contract SkateAccountV5Base is SkateAccountBase {
 
     function _nextVersion() internal returns (SkateAccountFactory next, address b) {
         next = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager);
+        next.setGuard(mp(), testGuard(mp(), 1e6), market(NVDA).poolKey);
         next.setMarket(mp(), true, FEE_BPS);
         b = next.createAccount(user);
     }
@@ -297,6 +299,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
             maxOracleDeviationBps: DEV_BPS,
             deadline: vm.getBlockTimestamp() + DEADLINE,
             maxFeeBps: 100,
+            maxLtv: 1e18,
             swap: urSwap(address(d.usdg))
         });
         ChunkParams memory rest = ChunkParams({
@@ -310,7 +313,14 @@ contract SkateAccountV5Test is SkateAccountV5Base {
             maxLtv: 0.76e18
 
         });
+        // v9 also refuses an order whose worst fill would land past the trim line, so place it with trims off and
+        // switch them on after: the route below then finds the position in the band mid-fill.
+        address a = factory.createAccount(user);
+        vm.prank(user);
+        SkateAccount(a).setTrims(mp(), false);
         _place(first, rest);
+        vm.prank(user);
+        SkateAccount(a).setTrims(mp(), true);
         assertEq(account().trimmer(_id()), pl, "trims on");
         d.marketMaker.alignAll();
         vm.warp(vm.getBlockTimestamp() + 61);
@@ -328,7 +338,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         });
         // The trim itself succeeds inside the route (otherwise PreLiquidation's own error would surface); the
         // account sees its position moved and reverts the fill.
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectRevert(SkateAccount.PositionMoved.selector);
         account().fillChunk(_id(), 1, s);
 
@@ -382,7 +392,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         uint256 amountIn = afterFee(loanIn + borrow);
         (, uint256 floor) = factory.swapBounds(mp(), amountIn, false, 100, 1);
         uint256 before = pos(NVDA, acct).collateral;
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         uint256 bought = account().fillChunk(_id(), 1, _spySwap(spy, amountIn));
         // The order's 1% floor on what's swapped, whatever minimum the keeper passed.
         assertEq(spy.seen() - before, floor);
@@ -411,7 +421,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         assertEq(usdg().balanceOf(user), before - debt + 30_000e6);
 
         vm.warp(vm.getBlockTimestamp() + 61);
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectRevert(SkateAccount.NoOrder.selector);
         account().fillChunk(_id(), 1, urSwap(address(d.usdg)));
     }
@@ -442,7 +452,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
 
         // Nothing is left for the keeper.
         vm.warp(vm.getBlockTimestamp() + 61);
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectRevert(SkateAccount.NoOrder.selector);
         account().fillChunk(_id(), 1, urSwap(address(d.usdg)));
     }
@@ -480,7 +490,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         market(NVDA).feed.setAnswer(165e8, vm.getBlockTimestamp());
         d.marketMaker.alignAll();
         vm.warp(vm.getBlockTimestamp() + 61);
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectRevert(SkateAccount.LtvTooHigh.selector);
         account().fillChunk(_id(), 1, urSwap(address(d.usdg)));
 
@@ -536,10 +546,9 @@ contract SkateAccountV5Test is SkateAccountV5Base {
 
     function test_MATH3_chunksRoundingToZeroRefused() public {
         // A 1-wei market minimum, so the rounding rule itself is what's tested (v8 needs a minimum above zero).
-        uint32[4] memory noAges;
         factory.setGuard(
             mp(),
-            SkateAccountFactory.Guard({maxAge: noAges, maxPremiumBps: 0, minChunk: 1, poolId: bytes32(0)}),
+            testGuard(mp(), 1),
             market(NVDA).poolKey
         );
         ChunkParams memory r = _rest();
@@ -594,7 +603,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
     }
 
     function test_GEN3_chunkBelowMarketMinimumRefused() public {
-        SkateAccountFactory.Guard memory g;
+        SkateAccountFactory.Guard memory g = testGuard(mp(), 0);
         g.minChunk = 100e6;
         factory.setGuard(mp(), g, market(NVDA).poolKey);
         assertEq(factory.minChunk(_id()), 100e6);
@@ -823,6 +832,7 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         vm.prank(user);
         vm.expectRevert(SkateAccount.MarketNotListed.selector);
         SkateAccount(b).migrate(mp(), acct, _empty(), _empty(), 100);
+        next.setGuard(mp(), testGuard(mp(), 1e6), market(NVDA).poolKey);
         next.setMarket(mp(), true, FEE_BPS);
 
         vm.prank(user);

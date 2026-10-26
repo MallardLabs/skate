@@ -55,6 +55,39 @@ export function useNow(everyMs = 30_000): number {
   return now;
 }
 
+/**
+ * The keeper's view of the sequencer (its /v1/keeper/status `sequencer`): `down` while the chain's newest block lags
+ * wall time, and `fill` false from then until it has been back an hour, so prices and pools can catch up first.
+ */
+export interface SequencerState {
+  fill: boolean;
+  down: boolean;
+}
+
+/** The sequencer state from a keeper status body, or null when the keeper doesn't report one. */
+export function readSequencer(body: unknown): SequencerState | null {
+  const s = (body as { sequencer?: { fill?: unknown; down?: unknown } } | null)?.sequencer;
+  if (!s || typeof s.fill !== "boolean" || typeof s.down !== "boolean") return null;
+  return { fill: s.fill, down: s.down };
+}
+
+/**
+ * Why chunk fills wait right now, or null: a session market (v9 guards it with exchange hours) while the session is
+ * closed, which the factory refuses fills in, or the sequencer behind or just back, which the keeper waits out.
+ */
+export function fillPause(p: { session: boolean; sessionClosed: boolean | null; sequencer: SequencerState | null }): string | null {
+  if (p.session && p.sessionClosed) return "Fills resume when the market opens.";
+  if (p.sequencer?.down) return "Fills resume when the chain catches up.";
+  if (p.sequencer && !p.sequencer.fill) return "Fills resume within the hour.";
+  return null;
+}
+
+/** A word for opens while the sequencer is behind or just back: no on-chain feed tells the account, so the app does. */
+export function chainLag(s: SequencerState | null): string | null {
+  if (!s || s.fill) return null;
+  return s.down ? "Chain is behind. Prices may lag." : "Chain just caught up. Prices may lag.";
+}
+
 /** Countdown text to the next stock session, or null while it's open. */
 export function useMarketOpensIn(kind: MarketKind): string | null {
   const now = useNow();

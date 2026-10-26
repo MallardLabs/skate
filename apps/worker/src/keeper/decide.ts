@@ -9,7 +9,8 @@ export interface RoundData {
 
 export type Decision =
   | { update: true; answer: bigint; publishedAt: bigint; clamped: boolean; reason: 'answer changed' | 'refresh' }
-  | { update: false; reason: string };
+  /** `moveBps`: refused as too big a move (a real one needs a manual setAnswer). */
+  | { update: false; reason: string; moveBps?: bigint };
 
 export interface DecideInput {
   mainnet: RoundData;
@@ -20,10 +21,21 @@ export interface DecideInput {
   marketOpen: boolean;
   /** While open, re-stamp an unchanged answer once the testnet round is at least this old. */
   refreshSeconds: bigint;
+  /** The testnet answer when this ANCHOR_WINDOW_S window began (the keeper keeps it in KV); absent = no window bound. */
+  anchor?: bigint;
+  /** The newest mainnet round's updatedAt the testnet feed took (the keeper keeps it in KV): an older one is not copied. */
+  lastMainnetAt?: bigint;
 }
 
-/** An answer this far (bps) from the testnet round is not copied: a bad or lying mainnet RPC can't move the feed. */
+/**
+ * An answer this far (bps) from the testnet round is not copied in one step. This bounds one bad read, not a source
+ * that keeps lying: that would walk the feed this far every run, which MAX_WINDOW_MOVE_BPS bounds.
+ */
 export const MAX_JUMP_BPS = 2_000n;
+/** The feed may move at most this far (bps) from where it stood when the window began... */
+export const MAX_WINDOW_MOVE_BPS = 2_000n;
+/** ...within each window this long. */
+export const ANCHOR_WINDOW_S = 6 * 3_600;
 /** The mainnet feeds' 24h heartbeat plus 2h grace: an older mainnet round is not copied or re-stamped as fresh. */
 export const MAINNET_MAX_AGE_S = 26n * 3_600n;
 
@@ -53,10 +65,12 @@ export function clampPublishedAt(mainnetUpdatedAt: bigint, testnetBlockTimestamp
  *   round is older than `refreshSeconds`. The feed stays fresh all session.
  * - Closed: never refresh. Only push a changed answer, stamped with mainnet's own publish time (clamped), so the
  *   feed goes genuinely stale ~30 min after the close.
- * - Either way: skip a mainnet round older than MAINNET_MAX_AGE_S, and an answer more than MAX_JUMP_BPS from the
- *   testnet round. A real move that big needs a manual setAnswer.
+ * - Either way: skip a mainnet round older than MAINNET_MAX_AGE_S, an answer more than MAX_JUMP_BPS from the testnet
+ *   round or more than MAX_WINDOW_MOVE_BPS from the window's anchor, a mainnet round older than one the feed already
+ *   took (providers that lag can agree on a round behind it), and a publish time older than the testnet round's (the
+ *   feed never goes back in time). A real move that big needs a manual setAnswer.
  */
-export function decideUpdate({ mainnet, testnet, testnetBlockTimestamp, marketOpen, refreshSeconds }: DecideInput): Decision {
+export function decideUpdate({ mainnet, testnet, testnetBlockTimestamp, marketOpen, refreshSeconds, anchor, lastMainnetAt }: DecideInput): Decision {
   if (mainnet.decimals !== testnet.decimals) {
     return { update: false, reason: `decimals mismatch (mainnet ${mainnet.decimals}, testnet ${testnet.decimals})` };
   }
@@ -66,32 +80,42 @@ export function decideUpdate({ mainnet, testnet, testnetBlockTimestamp, marketOp
   if (mainnetAge > MAINNET_MAX_AGE_S) {
     return { update: false, reason: `mainnet round is stale (${Number(mainnetAge / 60n)} min old)` };
   }
+  if (lastMainnetAt !== undefined && mainnet.updatedAt < lastMainnetAt) return { update: false, reason: 'older than the mainnet round copied' };
   // A testnet feed with no round yet takes any answer.
   if (testnet.answer > 0n && testnet.updatedAt > 0n) {
     const diff = mainnet.answer > testnet.answer ? mainnet.answer - testnet.answer : testnet.answer - mainnet.answer;
     if (diff * 10_000n > testnet.answer * MAX_JUMP_BPS) {
       const jump = jumpBps(testnet.answer, mainnet.answer);
-      return { update: false, reason: `answer jumps ${Number(jump) / 100}% from the testnet round (max ${Number(MAX_JUMP_BPS) / 100}%)` };
+      return { update: false, reason: `answer jumps ${Number(jump) / 100}% from the testnet round (max ${Number(MAX_JUMP_BPS) / 100}%)`, moveBps: jump };
+    }
+  }
+  if (anchor !== undefined && anchor > 0n) {
+    const move = jumpBps(anchor, mainnet.answer);
+    if (move > MAX_WINDOW_MOVE_BPS) {
+      return { update: false, reason: `answer moves ${Number(move) / 100}% in this window (max ${Number(MAX_WINDOW_MOVE_BPS) / 100}% per ${ANCHOR_WINDOW_S / 3_600} h)`, moveBps: move };
     }
   }
 
   const answerChanged = mainnet.answer !== testnet.answer;
-
+  let decision: Decision;
   if (marketOpen) {
     const age = testnetBlockTimestamp - testnet.updatedAt;
     if (!answerChanged && age < refreshSeconds) return { update: false, reason: 'fresh' };
-    return {
+    decision = {
       update: true,
       answer: mainnet.answer,
       publishedAt: testnetBlockTimestamp,
       clamped: false,
       reason: answerChanged ? 'answer changed' : 'refresh',
     };
+  } else {
+    if (!answerChanged) return { update: false, reason: 'market closed, answer unchanged' };
+    const { publishedAt, clamped } = clampPublishedAt(mainnet.updatedAt, testnetBlockTimestamp);
+    decision = { update: true, answer: mainnet.answer, publishedAt, clamped, reason: 'answer changed' };
   }
-
-  if (!answerChanged) return { update: false, reason: 'market closed, answer unchanged' };
-  const { publishedAt, clamped } = clampPublishedAt(mainnet.updatedAt, testnetBlockTimestamp);
-  return { update: true, answer: mainnet.answer, publishedAt, clamped, reason: 'answer changed' };
+  // SkateMockFeed takes any past publish time: an older one would turn the feed back.
+  if (decision.publishedAt < testnet.updatedAt) return { update: false, reason: 'older than the testnet round' };
+  return decision;
 }
 
 const SECONDS_PER_YEAR = 365 * 24 * 60 * 60;

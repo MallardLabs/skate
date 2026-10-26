@@ -102,7 +102,7 @@ Earn (syrupUSDG/USDG) is a correlated pair. It should be charged at most 1–5 b
 
 ### Can users avoid it?
 
-Yes. Morpho, Bundler3, GeneralAdapter1 and UniversalRouter are permissionless, and Morpho runs Bundler3 (`0x6478…44a6`) and GeneralAdapter1 (`0xc5E1…65D6`) on Robinhood Chain itself ([Morpho addresses](https://docs.morpho.org/get-started/resources/addresses/)). Anyone can build the same bundle without the fee, including from skate9's open-source SDK. Contango says the same about itself: "Using Contango directly via its smart contracts is free" ([Contango fees](https://docs.contango.xyz/basics/key-features/fees.md)). The fee pays for convenience and the comparison. Enforcing it means owning the position, through the per-user account contract in [fees-interest.md](fees-interest.md). If that contract gets built, this fee can move into it.
+Yes. Morpho, Bundler3, GeneralAdapter1 and UniversalRouter are permissionless, and Morpho runs Bundler3 (`0x6478…44a6`) and GeneralAdapter1 (`0xc5E1…65D6`) on Robinhood Chain itself ([Morpho addresses](https://docs.morpho.org/get-started/resources/addresses/)). Anyone can build the same bundle without the fee. Contango says the same about itself: "Using Contango directly via its smart contracts is free" ([Contango fees](https://docs.contango.xyz/basics/key-features/fees.md)). The fee pays for convenience and the comparison. Enforcing it means owning the position, through the per-user account contract in [fees-interest.md](fees-interest.md). If that contract gets built, this fee can move into it.
 
 ### UX and price guards
 
@@ -182,7 +182,7 @@ Morpho's [PreLiquidation](https://github.com/morpho-org/pre-liquidation) contrac
 - A factory deploys one contract per parameter set (CREATE2).
 - The borrower opts in by authorizing that contract on Morpho. skate9 already bundles `setAuthorizationWithSig` into the first open, so it adds no extra step.
 - Between `preLltv` and LLTV, anyone may call `preLiquidate`. The share that can be closed rises linearly from `preLCF1` to `preLCF2`, and the bonus from `preLIF1` to `preLIF2`. The contract requires 1 ≤ `preLIF1` ≤ `preLIF2` ≤ 1 ÷ LLTV.
-- A callback runs after the collateral is withdrawn and before the debt is repaid. The keeper sells the seized collateral and repays from it, so it needs no capital.
+- A callback runs after the collateral is withdrawn and before the debt is repaid, so a trimmer could sell the seized collateral and repay from it with no capital. skate9's testnet keeper doesn't: it pays in USDG from a float and keeps the collateral (`apps/worker/src/trims/run.ts`). Whether to build a self-funding trimmer is still open.
 - Audited by Spearbit and ABDK, formally verified with Certora.
 - The README lists the factory on Ethereum and Base only. Morpho's address page lists none for Robinhood Chain. skate9 would deploy the same audited factory code there and on testnet.
 

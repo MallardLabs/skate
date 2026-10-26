@@ -1,0 +1,11 @@
+# Static-asset headers (Workers static assets read this file from dist/).
+# Framing is refused now. The full policy is report-only until it has run clean: its script-src hash is the inline
+# theme script in index.html (test/build.test.ts fails when they drift). No Cross-Origin-Opener-Policy: Coinbase
+# Wallet's popup talks back through window.opener. HSTS isn't needed on workers.dev (.dev is HSTS-preloaded).
+/*
+  X-Frame-Options: DENY
+  Content-Security-Policy: frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), hid=(), bluetooth=(), browsing-topics=()
+  Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' 'sha256-lf12t70mT05rFrUpupLDLOULPr0us9rBKhBpTN8ndZA='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://rpc.testnet.chain.robinhood.com https://rpc.mainnet.chain.robinhood.com https://skate-worker.mallard.workers.dev https://fapi.binance.com https://api.bitget.com https://rpc.walletconnect.org https://rpc.walletconnect.com https://pulse.walletconnect.org https://api.web3modal.org wss://relay.walletconnect.org wss://relay.walletconnect.com https://keys.coinbase.com https://rpc.wallet.coinbase.com https://chain-proxy.wallet.coinbase.com https://www.walletlink.org wss://www.walletlink.org; frame-src https://verify.walletconnect.org https://verify.walletconnect.com https://secure.walletconnect.org https://keys.coinbase.com; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'

@@ -1,7 +1,16 @@
 import { encodeAbiParameters, encodeFunctionData, keccak256, maxUint256, type Address, type Hex } from "viem";
 import { bundler3Abi, generalAdapter1Abi, morphoAbi } from "./abis";
+import type { TxRequest } from "./account";
 import type { MarketParams, SkateDeployment, SkateMarket } from "./deployments";
 import { assertSkatePool, encodeRouterSwap } from "./swap";
+
+/**
+ * Legacy: positions held by the wallet itself, from before skate9 accounts, traded through Bundler3 and Morpho's
+ * GeneralAdapter1. Nothing on chain checks the price here: a bundle's only bounds are the minimum out and oracle floor
+ * the client computed from the oracle price and quote its RPC returned, and Morpho's own LLTV check. A skate9 account
+ * checks both against the oracle on chain, so steer wallet positions into the account (accountMigrateTx) rather than
+ * adding to them; these bundles stay for closing, reducing and repaying what's left.
+ */
 
 /** Bundler3's Call struct. */
 export interface Call {
@@ -76,10 +85,15 @@ export interface SignedAuthorization {
   signature: { v: number; r: Hex; s: Hex };
 }
 
+/**
+ * Skippable: anyone can submit the signature to Morpho first and use up its nonce, and the adapter is then authorized
+ * anyway. A bad signature still fails the bundle, on Morpho's "unauthorized" at the adapter's first call.
+ */
 function authorizationCall(d: SkateDeployment, auth: SignedAuthorization): Call {
   return call(
     d.morpho,
     encodeFunctionData({ abi: morphoAbi, functionName: "setAuthorizationWithSig", args: [auth.authorization, auth.signature] }),
+    true,
   );
 }
 
@@ -118,7 +132,8 @@ export interface OpenArgs {
  *   pull equity -> supplyCollateral(equity + minOut) { borrow USDG -> swap to collateral } -> re-supply surplus -> sweep.
  * Morpho credits the collateral before the callback, so the borrow inside it is already backed. The swap pays the
  * UniversalRouter and sells its balance in the market's v4 pool (see swap.ts); a fill below the minimum, below the
- * oracle floor, or after the deadline reverts the whole bundle.
+ * oracle floor, or after the deadline reverts the whole bundle. Legacy wallet positions only (see the top of this file):
+ * new positions open in the wallet's skate9 account.
  */
 export function buildOpenBundle(ctx: BundleContext, a: OpenArgs): Call[] {
   const { deployment: d, market: m, user } = ctx;
@@ -158,7 +173,10 @@ export function buildOpenBundle(ctx: BundleContext, a: OpenArgs): Call[] {
 }
 
 export interface DeleverageArgs {
-  /** Borrow shares to burn. Pass the position's full share balance to clear the debt. */
+  /**
+   * Borrow shares to burn. Pass the position's full share balance to clear the debt; a full close (all collateral sold,
+   * or `withdrawRest`) burns whatever balance the bundle finds instead.
+   */
   repayShares: bigint;
   /** Collateral withdrawn and sold for USDG. maxUint256 sells all of it. */
   collateralToSell: bigint;
@@ -181,12 +199,15 @@ export interface DeleverageArgs {
 /**
  * Reduce or close a position in one transaction:
  *   repay(shares) { withdraw collateral -> swap to USDG } -> [withdraw rest] -> sweep USDG.
- * Morpho books the repayment before the callback, so the withdrawal inside it passes the health check.
+ * Morpho books the repayment before the callback, so the withdrawal inside it passes the health check. A full close
+ * burns the live share balance (maxUint256): anyone may repay a share on the wallet's behalf, and burning the planned
+ * balance would then underflow.
  */
 export function buildDeleverageBundle(ctx: BundleContext, a: DeleverageArgs): Call[] {
   const { deployment: d, market: m, user } = ctx;
   const adapter = d.generalAdapter1;
   const router = d.uniswap.universalRouter;
+  const closes = a.withdrawRest || a.collateralToSell === maxUint256;
 
   const inner: Call[] = [
     call(adapter, ga1("morphoWithdrawCollateral", [mp(m.params), a.collateralToSell, router])),
@@ -198,7 +219,7 @@ export function buildDeleverageBundle(ctx: BundleContext, a: DeleverageArgs): Ca
   bundle.push(
     callWithCallback(
       adapter,
-      ga1("morphoRepay", [mp(m.params), 0n, a.repayShares, maxUint256, user, encodeCalls(inner)]),
+      ga1("morphoRepay", [mp(m.params), 0n, closes ? maxUint256 : a.repayShares, maxUint256, user, encodeCalls(inner)]),
       inner,
     ),
   );
@@ -243,6 +264,15 @@ export function buildRepayBundle(ctx: BundleContext, a: RepayArgs): Call[] {
   bundle.push(call(adapter, ga1("erc20Transfer", [m.loan.address, user, maxUint256])));
   return bundle;
 }
+
+/**
+ * Revoke GeneralAdapter1's Morpho authorization, sent from the wallet itself. The adapter only ever acts for the wallet
+ * that runs a bundle, so this is tidiness once the wallet holds no Morpho position of its own, not a fix.
+ */
+export const revokeAdapterTx = (d: Pick<SkateDeployment, "morpho" | "generalAdapter1">): TxRequest => ({
+  to: d.morpho,
+  data: encodeFunctionData({ abi: morphoAbi, functionName: "setAuthorization", args: [d.generalAdapter1, false] }),
+});
 
 /** Calldata for Bundler3.multicall(bundle). */
 export const encodeMulticall = (bundle: Call[]): Hex =>

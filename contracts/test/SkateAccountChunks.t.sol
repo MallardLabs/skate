@@ -41,6 +41,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
             maxOracleDeviationBps: DEV_BPS,
             deadline: block.timestamp + DEADLINE,
             maxFeeBps: 100,
+            maxLtv: 1e18,
             swap: urSwap(address(d.usdg))
         });
         rest = ChunkParams({
@@ -59,7 +60,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
         uint256 loanIn = o.chunksLeft == 1 ? o.loanLeft : o.loanLeft / o.chunksLeft;
         uint256 borrow = o.chunksLeft == 1 ? o.borrowLeft : o.borrowLeft / o.chunksLeft;
         uint256 minOut = quote(NVDA, address(d.usdg), loanIn + borrow) * 995 / 1000;
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         return account().fillChunk(market(NVDA).id, minOut, urSwap(address(d.usdg)));
     }
 
@@ -98,7 +99,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
         vm.expectRevert(SkateAccount.NotKeeper.selector);
         account().fillChunk(market(NVDA).id, 0, urSwap(address(d.usdg)));
 
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectRevert(SkateAccount.TooSoon.selector);
         account().fillChunk(market(NVDA).id, 0, urSwap(address(d.usdg)));
     }
@@ -111,7 +112,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
         // The pool is pushed ~3% up. The keeper's loose minimum doesn't save the fill; the order's 1% tolerance does.
         poolSwap(attacker, NVDA, address(d.usdg), 900_000e6);
         // A minimum low enough to pass on its own, but still high enough to back the chunk's borrow.
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectPartialRevert(SkateAccount.TooLittleReceived.selector);
         account().fillChunk(market(NVDA).id, 150e18, urSwap(address(d.usdg)));
     }
@@ -137,7 +138,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
         vm.expectRevert(SkateAccount.NotExpired.selector);
         account().expireOrder(market(NVDA).id);
         vm.warp(block.timestamp + 2 hours);
-        vm.prank(keeper);
+        vm.prank(keeper, keeper);
         vm.expectRevert(SkateAccount.Expired.selector);
         account().fillChunk(market(NVDA).id, 0, urSwap(address(d.usdg)));
         account().expireOrder(market(NVDA).id); // anyone

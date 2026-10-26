@@ -4,7 +4,7 @@
  */
 import { decodeFunctionData, getAddress } from "viem";
 import { describe, expect, it } from "vitest";
-import { accountAbi } from "../src/abis";
+import { accountAbiV8 } from "../src/abis";
 import type { AccountHolder } from "../src/account";
 import { accountOpenChunkedTx, MAX_CHUNKS, nextChunk, planChunks } from "../src/chunks";
 import { poolKeyFor, type SkateDeployment, type SkateMarket } from "../src/deployments";
@@ -37,8 +37,9 @@ const deployment: SkateDeployment = {
   uniswap: { poolManager: ZERO, v4Quoter: ZERO, universalRouter: ROUTER },
   marketMaker: null,
   usdg: USDG,
-  accounts: { factory: ZERO, implementation: ZERO },
+  accounts: { factory: ZERO, implementation: ZERO, version: 8 },
   previousAccounts: null,
+  olderAccounts: [],
   vaultRouter: null,
   markets: [market],
 };
@@ -110,9 +111,65 @@ describe("planChunks", () => {
     const account: AccountHolder = { kind: "account", address: ACCOUNT, deployed: true };
     const tx = accountOpenChunkedTx({ deployment, market, account }, plan);
     expect(tx.to).toBe(ACCOUNT);
-    expect(decodeFunctionData({ abi: accountAbi, data: tx.data }).functionName).toBe("openChunked");
+    expect(decodeFunctionData({ abi: accountAbiV8, data: tx.data }).functionName).toBe("openChunked");
 
     expect(nextChunk({ loanLeft: 9n, borrowLeft: 18n, chunksLeft: 3 })).toEqual({ loanIn: 3n, borrow: 6n });
     expect(nextChunk({ loanLeft: 7n, borrowLeft: 5n, chunksLeft: 1 })).toEqual({ loanIn: 7n, borrow: 5n });
+  });
+});
+
+describe("planChunks inputs (A:H657)", () => {
+  const plan = (o: object) =>
+    planChunks({ snap, position, addLoan: 30_000n * 10n ** 6n, targetLeverage: 3, quoter: poolQuoter(1_000_000), ...o });
+
+  it("refuses the bps and deadline values planIncrease refuses", async () => {
+    for (const bad of [
+      { slippageBps: -50 },
+      { slippageBps: 12_000 },
+      { slippageBps: 2.5 },
+      { maxOracleDeviationBps: -100 },
+      { maxEquityLossBps: 2 ** 31 },
+      { tradeFeeBps: 101 },
+      { deadlineSeconds: -600 },
+      { deadlineSeconds: 0 },
+      { deadlineSeconds: 1.5 },
+    ]) {
+      await expect(plan(bad), JSON.stringify(bad)).rejects.toThrow(/^Invalid/);
+    }
+  });
+
+  it("still plans with good ones", async () => {
+    expect(await plan({ slippageBps: 50, maxOracleDeviationBps: 120, deadlineSeconds: 300, tradeFeeBps: 10 })).not.toBeNull();
+  });
+});
+
+describe("first chunk against the market's minimum (B:I-2)", () => {
+  // An order sized so the cap is exactly n chunks of minChunk: the first chunk took the floor of each share of the
+  // order, which could leave it 1 raw unit under the minimum (checkOrder refuses that with BadOrder).
+  const P = usdToOraclePrice(market, 180);
+  const at = (minChunk: bigint) =>
+    ({ ...snap, oraclePrice: P, guard: { maxAge: [0, 0, 0, 0], maxPremiumBps: 300, minChunk, poolId: `0x${"0".repeat(64)}` } }) as MarketSnapshot;
+  const impactQuoter: Quoter = {
+    quote: async (_p, _t, amountIn) => (((amountIn * 9995n * 10_000n) / (10_000n * (10_000n + amountIn / 10_000_000n))) * 10n ** 36n) / P,
+    quoteIn: async () => 0n,
+  };
+
+  it("never lands under the minimum, and leaves the later chunks at least the minimum on average", async () => {
+    let tried = 0;
+    for (let addU = 1_000_000_001n; addU < 1_000_000_001n + 800n; addU += 2n) {
+      const base = await planChunks({ snap: at(1n), position, addLoan: addU, targetLeverage: 2, quoter: impactQuoter, tradeFeeBps: 10 });
+      if (!base) continue;
+      const totalGross = base.totalIn + base.skateFee;
+      for (let n = 2n; n <= 6n; n++) {
+        if (totalGross % n !== 0n) continue;
+        const minChunk = totalGross / n;
+        const p = await planChunks({ snap: at(minChunk), position, addLoan: addU, targetLeverage: 2, quoter: impactQuoter, tradeFeeBps: 10 }).catch(() => null);
+        if (!p) continue;
+        tried++;
+        expect(p.first.equityLoan + p.first.borrowAssets, `addU ${addU}, ${p.chunks} chunks`).toBeGreaterThanOrEqual(minChunk);
+        expect((p.rest.depositLoan + p.rest.borrowAssets) / BigInt(p.rest.chunks)).toBeGreaterThanOrEqual(minChunk);
+      }
+    }
+    expect(tried).toBeGreaterThan(10);
   });
 });

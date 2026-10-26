@@ -106,7 +106,8 @@ contract SkateAccountMovesTest is SkateAccountBase {
     function test_migrate_needsTheWalletsPermission() public {
         (address w,) = _legacyWallet();
         vm.prank(w);
-        vm.expectRevert(bytes("unauthorized"));
+        // v9 stops before touching Morpho, with an error the app can act on (sign again).
+        vm.expectRevert(SkateAccount.NotAuthorized.selector);
         factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, _empty(), _empty(), 100)));
     }
 
@@ -119,6 +120,7 @@ contract SkateAccountMovesTest is SkateAccountBase {
 
         SkateAccountFactory next =
             new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager);
+        next.setGuard(mp(), testGuard(mp(), 1e6), market(NVDA).poolKey);
         next.setMarket(mp(), true, FEE_BPS);
         next.setPredecessor(address(factory), true);
         address b = next.accountOf(user);
@@ -180,7 +182,12 @@ contract SkateAccountMovesTest is SkateAccountBase {
     }
 
     function test_trims_refuseAHarmfulTrimmer() public {
-        _listTrims(1.05e18); // a 5% fee: over the account's 3% cap
+        // A 5% fee, past the trim bounds: the factory won't list it, and no account authorizes it.
+        PreLiquidationParams memory t = trimParams(mp());
+        t.preLIF2 = 1.05e18;
+        address pl = IPreLiquidationFactory(plFactory).createPreLiquidation(market(NVDA).id, t);
+        vm.expectRevert(SkateAccountFactory.NotPreLiquidation.selector);
+        factory.setPreLiquidation(mp(), pl);
         openFirst(10e18, 30_000);
         assertEq(account().trimmer(market(NVDA).id), address(0));
     }

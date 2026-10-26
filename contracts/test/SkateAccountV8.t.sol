@@ -19,12 +19,16 @@ contract SkateAccountV8Test is SkateAccountV5Base {
     /* HELPERS */
 
     function _fee(uint256 amount, uint256 bps) internal pure returns (uint256) {
-        return amount * bps / 10_000;
+        return (amount * bps + 9_999) / 10_000;
     }
 
-    /// @dev A factory with a day's fee delay and NVDA listed at FEE_BPS.
+    /// @dev A factory with a day's fee delay and NVDA listed at FEE_BPS: configured unlisted, then listed once the
+    /// first fee is in force a day later (v9: a market's first fee waits FEE_DELAY too).
     function _delayed() internal returns (SkateAccountFactory f) {
         f = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 1 days, d.uniswap.poolManager);
+        f.setGuard(mp(), testGuard(mp(), 1e6), market(NVDA).poolKey);
+        f.setMarket(mp(), false, FEE_BPS);
+        vm.warp(vm.getBlockTimestamp() + 1 days);
         f.setMarket(mp(), true, FEE_BPS);
     }
 
@@ -46,8 +50,15 @@ contract SkateAccountV8Test is SkateAccountV5Base {
 
     /* FEE INCREASES WAIT; DECREASES DON'T */
 
-    function test_fee_firstListingAppliesAtOnce() public {
-        assertEq(_delayed().feeBps(_id()), FEE_BPS);
+    function test_fee_firstListingWaitsTooV9() public {
+        SkateAccountFactory f =
+            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 1 days, d.uniswap.poolManager);
+        f.setGuard(mp(), testGuard(mp(), 1e6), market(NVDA).poolKey);
+        uint256 t = vm.getBlockTimestamp();
+        f.setMarket(mp(), true, FEE_BPS);
+        assertEq(f.feeBps(_id()), 0, "a market's first fee waits FEE_DELAY like any increase");
+        vm.warp(t + 1 days);
+        assertEq(f.feeBps(_id()), FEE_BPS);
     }
 
     function test_fee_increaseWaitsForTheDelay() public {
@@ -57,14 +68,14 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         emit SkateAccountFactory.FeeScheduled(_id(), 50, t + 1 days);
         f.setMarket(mp(), true, 50);
         assertEq(f.feeBps(_id()), FEE_BPS, "the old fee stays in force");
-        (,, uint256 fee) = f.checkBuy(mp(), 10_000e6, 100, 0, 100);
+        (, uint256 fee) = f.checkBuy(mp(), 10_000e6, 100, 0, 100, 0);
         assertEq(fee, _fee(10_000e6, FEE_BPS), "and is what a buy pays");
 
         vm.warp(t + 1 days - 1);
         assertEq(f.feeBps(_id()), FEE_BPS);
         vm.warp(t + 1 days);
         assertEq(f.feeBps(_id()), 50);
-        (,, fee) = f.checkBuy(mp(), 10_000e6, 100, 0, 100);
+        (, fee) = f.checkBuy(mp(), 10_000e6, 100, 0, 100, 0);
         assertEq(fee, _fee(10_000e6, 50));
     }
 
@@ -170,6 +181,7 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         Position memory before = pos(NVDA, acct);
         SkateAccountFactory next =
             new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager);
+        next.setGuard(mp(), testGuard(mp(), 1e6), market(NVDA).poolKey);
         next.setMarket(mp(), true, FEE_BPS);
         next.setPredecessor(address(factory), true);
         factory.setSuccessor(address(next));
@@ -220,6 +232,7 @@ contract SkateAccountV8Test is SkateAccountV5Base {
             maxOracleDeviationBps: DEV_BPS,
             deadline: vm.getBlockTimestamp() + DEADLINE,
             maxFeeBps: 100,
+            maxLtv: 1e18,
             swap: urSwap(address(d.usdg))
         });
         ChunkParams memory rest = ChunkParams({
@@ -260,10 +273,9 @@ contract SkateAccountV8Test is SkateAccountV5Base {
     }
 
     function test_DOS1_orderNeedsAMarketMinimum() public {
-        uint32[4] memory noAges;
         factory.setGuard(
             mp(),
-            SkateAccountFactory.Guard({maxAge: noAges, maxPremiumBps: 0, minChunk: 0, poolId: bytes32(0)}),
+            testGuard(mp(), 0),
             market(NVDA).poolKey
         );
         (SkateAccount.OpenParams memory first, ChunkParams memory rest) = _chunkSetup();
@@ -502,9 +514,8 @@ contract SkateAccountV8Test is SkateAccountV5Base {
     function test_guardian_cantAddOrRaiseAnything() public {
         factory.setGuardian(guardian);
         address pl = _trimmer(trimParams(mp()).preLltv);
-        uint32[4] memory noAges;
         SkateAccountFactory.Guard memory g =
-            SkateAccountFactory.Guard({maxAge: noAges, maxPremiumBps: 0, minChunk: 1e6, poolId: bytes32(0)});
+            testGuard(mp(), 1e6);
         address x = makeAddr("x");
 
         vm.startPrank(guardian);

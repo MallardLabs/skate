@@ -69,7 +69,7 @@ export function PositionPanel(p: {
           </span>
         </Stat>
         <Stat label="Health" value={Number.isFinite(health) ? health.toFixed(2) : "—"} tone={health < 1.05 ? "down" : undefined} />
-        <Stat label="Debt" value={`${fmtToken(plan.preview.debt, 6, debtUsd < 10 ? 2 : 0)} USDG`} />
+        <Stat label="Debt" value={`${fmtToken(plan.preview.debt, 6, debtUsd < 10 ? 2 : 0)} ${snap.market.loan.symbol}`} />
         <Stat label="Borrow APY" value={fmtPct(snap.borrowApy)} />
         <Stat
           label={

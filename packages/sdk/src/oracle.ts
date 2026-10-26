@@ -1,6 +1,6 @@
-import { getAbiItem, type Address, type PublicClient } from "viem";
+import { getAbiItem, parseAbi, type Address, type PublicClient } from "viem";
 import { chainlinkOracleAbi, feedAbi, oracleAbi } from "./abis";
-import { LOG_RANGE } from "./activity";
+import { chainProfile } from "./chains";
 
 /**
  * Historical Morpho oracle prices without archive state (Robinhood Chain's public RPC keeps only ~10 minutes of it).
@@ -11,6 +11,7 @@ import { LOG_RANGE } from "./activity";
  * The scale and feeds are immutables, readable at the latest block, and every feed update emits AnswerUpdated. So the
  * price at the end of block B is the formula over each feed's last AnswerUpdated at or before B. An oracle with an
  * ERC-4626 vault also needs the vault's rate at B, which no log carries; those blocks fall back to an archive read.
+ * On mainnet the feeds are Chainlink proxies, which log nothing: the aggregators behind them emit AnswerUpdated.
  */
 
 export interface ChainlinkOracleConfig {
@@ -74,13 +75,42 @@ export function answerAt(updates: readonly FeedUpdate[], block: bigint): bigint 
   return last?.answer;
 }
 
-/** First look-back window: about an hour of Robinhood Chain blocks, so a feed updating every few minutes shows up. */
-const FEED_WINDOW = 32_768n;
+/** Chainlink's aggregator proxy: the aggregator it reads now, and the one behind each phase since it was deployed. */
+const proxyAbi = parseAbi([
+  "function aggregator() view returns (address)",
+  "function phaseId() view returns (uint16)",
+  "function phaseAggregators(uint16 phaseId) view returns (address)",
+]);
+
+/** More phases than any real proxy has: a bound on the reads, in case something else answers phaseId. */
+const MAX_PHASES = 32;
+
+/**
+ * Where a feed's AnswerUpdated logs come from. A Chainlink proxy emits none itself, so it's its aggregators: the
+ * current one and every earlier phase's, so blocks before a phase change are found too. Anything that isn't a proxy
+ * (SkateMockFeed on testnet) is its own source.
+ */
+export async function feedLogSources(client: PublicClient, feed: Address): Promise<Address[]> {
+  const read = (functionName: "aggregator" | "phaseId" | "phaseAggregators", args?: readonly [number]) =>
+    client.readContract({ address: feed, abi: proxyAbi, functionName, args } as never).catch(() => undefined) as Promise<unknown>;
+  const isAddress = (a: unknown): a is Address => typeof a === "string" && /^0x[0-9a-fA-F]{40}$/.test(a) && !isZero(a as Address);
+  const current = await read("aggregator");
+  if (!isAddress(current)) return [feed];
+  const phase = Number(await read("phaseId"));
+  const phases = Number.isInteger(phase) && phase > 0
+    ? await Promise.all(Array.from({ length: Math.min(phase, MAX_PHASES) }, (_, i) => read("phaseAggregators", [i + 1])))
+    : [];
+  const out = new Map<string, Address>();
+  for (const a of [current, ...phases]) if (isAddress(a)) out.set(a.toLowerCase(), a);
+  return [...out.values()];
+}
+
 
 /**
  * A feed's answer at the end of each block, from its AnswerUpdated logs. Scans back from the newest block in windows
  * that grow 8× while a block's answer is still further back (a stock feed is silent over the weekend), so blocks close
- * together share one query. Stops at `fromBlock`; a block with no update since then is left out.
+ * together share one query. Stops at `fromBlock`; a block with no update since then is left out. A Chainlink proxy is
+ * read through its aggregators (see feedLogSources).
  */
 export async function readFeedAnswers(
   client: PublicClient,
@@ -89,13 +119,17 @@ export async function readFeedAnswers(
   fromBlock: bigint,
 ): Promise<Map<bigint, bigint>> {
   const event = getAbiItem({ abi: feedAbi, name: "AnswerUpdated" });
+  const sources = await feedLogSources(client, feed);
   const out = new Map<bigint, bigint>();
   let pending = [...new Set(blocks)].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0)); // newest first
+  // First look-back window: about an hour of blocks, so a feed updating every few minutes shows up.
+  const { blocksPerHour: window, logRange } = chainProfile(client.chain?.id);
   let to = pending[0];
-  let span = FEED_WINDOW;
+  let span = window;
   while (to !== undefined && to >= fromBlock) {
     const from = to - span + 1n > fromBlock ? to - span + 1n : fromBlock;
-    const logs = await client.getLogs({ address: feed, event, fromBlock: from, toBlock: to });
+    // One source per query: the public RPC allows a list of addresses over 100,000 blocks at most.
+    const logs = (await Promise.all(sources.map((address) => client.getLogs({ address, event, fromBlock: from, toBlock: to })))).flat();
     const updates = logs.map((l) => ({ blockNumber: l.blockNumber, logIndex: l.logIndex, answer: l.args.current! }));
     // Everything after `from` up to each block has now been seen (earlier windows covered the rest), so the latest
     // update here is the answer. A block in the window with none here has its answer further back.
@@ -107,10 +141,10 @@ export async function readFeedAnswers(
     pending = pending.filter((b) => !out.has(b));
     if (pending.some((b) => b >= from)) {
       to = from - 1n;
-      span = span * 8n < LOG_RANGE ? span * 8n : LOG_RANGE;
+      span = span * 8n < logRange ? span * 8n : logRange;
     } else {
       to = pending[0];
-      span = FEED_WINDOW;
+      span = window;
     }
   }
   return out;

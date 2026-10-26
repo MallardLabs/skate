@@ -1,6 +1,8 @@
-import type { Address, Hex, PublicClient } from "viem";
+import { parseAbi, type AbiEvent, type Address, type Hex, type PublicClient } from "viem";
 import { accountAbi, accountFactoryAbi, morphoAbi } from "./abis";
-import type { SkateDeployment, SkateMarket } from "./deployments";
+import { predictAccount } from "./account";
+import type { AccountsDeployment, SkateDeployment, SkateMarket } from "./deployments";
+import { chainProfile, robinhoodTestnet } from "./chains";
 
 /**
  * A user's history, rebuilt from Morpho Blue events. One Skate bundle emits several Morpho events (supply collateral,
@@ -30,6 +32,18 @@ export interface ChunkPart {
   collateral: bigint;
 }
 
+/**
+ * A later chunk folded into its order's entry, at its own block (the entry sits at the block that placed the order).
+ * Its deltas and fees are already in the entry's totals; what's left of those is the placing transaction's own.
+ */
+export interface ChunkFill {
+  blockNumber: bigint;
+  collateralDelta: bigint;
+  debtDelta: bigint;
+  fee: bigint;
+  feeCollateral: bigint;
+}
+
 export interface PositionState {
   collateral: bigint;
   borrowShares: bigint;
@@ -51,10 +65,19 @@ export interface ActivityItem {
   fee?: bigint;
   /** skate9's fee paid in the asset in this transaction (collateral withdrawn), in raw collateral units. */
   feeCollateral?: bigint;
-  /** Whose position changed: the wallet, or its skate9 account. */
+  /** Whose position changed: the wallet, or one of its skate9 accounts. */
   holder?: Address;
+  /** A move: whose position it came from (the wallet, or its account on an older skate9 version). */
+  from?: Address;
   /** A chunk order: every chunk's transaction folded into this one entry. */
-  chunks?: { total: number; parts: ChunkPart[]; /** False while the order is still filling. */ ended: boolean };
+  chunks?: {
+    total: number;
+    parts: ChunkPart[];
+    /** False while the order is still filling. */
+    ended: boolean;
+    /** The later fills folded in, each at its own block, so a cost basis can price each at its own price. */
+    fills: ChunkFill[];
+  };
   before?: PositionState;
   after?: PositionState;
   liquidation?: { liquidator: Address; repaid: bigint; seized: bigint; badDebt: bigint };
@@ -64,7 +87,7 @@ export interface ActivityItem {
 /** The decoded fields of a Morpho event that buildActivity needs. */
 export type MorphoEvent =
   | { event: "SupplyCollateral"; id: Hex; assets: bigint }
-  /** `trim`: by the market's PreLiquidation contract (a gentle trim). */
+  /** `trim`: by a PreLiquidation contract (a gentle trim). */
   | { event: "WithdrawCollateral"; id: Hex; assets: bigint; trim?: boolean }
   /** `fee`: borrowed to skate9's fee recipient by a skate9 account, not to the user. */
   | { event: "Borrow"; id: Hex; assets: bigint; shares: bigint; fee?: boolean }
@@ -187,8 +210,8 @@ export function buildActivity(logs: MorphoLog[], markets: SkateMarket[]): Activi
 }
 
 /**
- * A move into a skate9 account shows on Morpho as the wallet's position closing and the account's opening in the
- * same transaction: fold the pair into one "move" entry.
+ * A move into a skate9 account shows on Morpho as the source's position closing and the account's opening in the
+ * same transaction (the source is the wallet, or its account on an older version): fold the pair into one "move" entry.
  */
 function foldMoves(items: ActivityItem[]): ActivityItem[] {
   const drop = new Set<ActivityItem>();
@@ -206,37 +229,228 @@ function foldMoves(items: ActivityItem[]): ActivityItem[] {
     if (!into) continue;
     into.kind = "move";
     into.before = out.before;
+    if (out.holder) into.from = out.holder;
     drop.add(out);
   }
   return items.filter((i) => !drop.has(i));
 }
 
-/** eth_getLogs block-range cap on Robinhood Chain's public RPC. */
-export const LOG_RANGE = 10_000_000n;
+/**
+ * Pure: the actions behind the position `holder` holds in `market` now, oldest first, from newest-first activity (as
+ * readActivity returns it): everything since the position was last empty, following each move back to the position it
+ * came from. Another holder's actions in the market are left out, so a third party's deposit on the wallet doesn't
+ * end an account position's history, and a holder's position moved out of it ends there (a move takes it all).
+ * Without `holder`, every holder's actions in the market count.
+ */
+export function positionLeg(activity: readonly ActivityItem[], market: Pick<SkateMarket, "id">, holder?: Address): ActivityItem[] {
+  const id = market.id.toLowerCase();
+  const live = new Set(holder ? [holder.toLowerCase()] : []);
+  const leg: ActivityItem[] = [];
+  // That holder's position was empty before this: nothing older of theirs belongs to this one.
+  const ended = (h: string) => live.delete(h) && live.size === 0;
+  for (const i of activity) {
+    if (i.market?.id.toLowerCase() !== id) continue;
+    const h = holder && i.holder ? i.holder.toLowerCase() : undefined;
+    if (h !== undefined && !live.has(h)) {
+      // A move out of a holder followed here (its close folded into the move): its older actions went with it.
+      if (i.kind === "move" && i.from && ended(i.from.toLowerCase())) break;
+      continue;
+    }
+    if (i.after && empty(i.after)) {
+      if (h === undefined || ended(h)) break;
+      continue;
+    }
+    leg.push(i);
+    if (h === undefined) continue;
+    if (i.kind === "move" && i.from) live.add(i.from.toLowerCase());
+    // A move's `before` is its source's; anything else from empty started this holder's position.
+    else if (i.before && empty(i.before) && ended(h)) break;
+  }
+  return leg.reverse();
+}
+
+/** eth_getLogs block-range cap on Robinhood Chain's public RPC (other chains: chainProfile's logRange). */
+export const LOG_RANGE = chainProfile(robinhoodTestnet.id).logRange;
 
 /**
- * Fetch and build a user's activity, newest first: the wallet's own positions and, with `account`, its skate9
- * account's. Scans from the deployment block in LOG_RANGE chunks. Authorization entries are kept only for Skate's
- * adapter. Borrows an account sends to skate9's fee recipient count as fees.
+ * Blocks under the head that every read asks for again, though an earlier read covered them: a lagging RPC node or a
+ * short reorg can still change them. About five minutes of Robinhood Chain blocks (other chains: chainProfile's
+ * logReorgMargin).
+ */
+export const LOG_REORG_MARGIN = chainProfile(robinhoodTestnet.id).logReorgMargin;
+
+/** Morpho's PreLiquidationFactory: which contracts it deployed (skate9's trims run through those). */
+const preLiquidationFactoryAbi = parseAbi(["function isPreLiquidation(address) view returns (bool)"]);
+
+/** An event's ABI entry, by name. */
+const eventIn = (abi: readonly { type: string; name?: string }[], name: string) =>
+  abi.find((x): x is AbiEvent => x.type === "event" && x.name === name)!;
+
+/** A log as getLogs returns it, decoded. */
+type RawLog = { eventName: string; args: Record<string, unknown>; transactionHash: Hex; blockNumber: bigint; logIndex: number };
+
+/** One log query's logs from block `from` to `done` (the head it last read, less the chain's reorg margin). */
+interface LogScan {
+  from: bigint;
+  done: bigint;
+  logs: RawLog[];
+}
+
+/**
+ * What doesn't change between reads on a client's chain: block timestamps, which callers are PreLiquidations, accounts
+ * found deployed (an account stays), retired account factories' fee recipients, and each log query's logs up to a
+ * block past reorgs.
+ */
+interface ChainCache {
+  times: Map<bigint, number>;
+  preLiquidationFactory: Map<string, Address>;
+  isPreLiquidation: Map<string, boolean>;
+  deployed: Set<string>;
+  feeRecipient: Map<string, string>;
+  logs: Map<string, LogScan>;
+}
+const caches = new WeakMap<object, ChainCache>();
+const cacheFor = (client: PublicClient): ChainCache => {
+  let c = caches.get(client);
+  if (!c) {
+    c = {
+      times: new Map(),
+      preLiquidationFactory: new Map(),
+      isPreLiquidation: new Map(),
+      deployed: new Set(),
+      feeRecipient: new Map(),
+      logs: new Map(),
+    };
+    caches.set(client, c);
+  }
+  return c;
+};
+
+/**
+ * getLogs for one event at `address` (with `args`) from `from` to `to`, the chain's log range at a time. A later read
+ * from the same block asks only for what's past the last one's head, less the chain's reorg margin; a head below that (a
+ * chain started over) reads it all again.
+ */
+async function scanLogs(
+  client: PublicClient,
+  q: { address: Address; event: AbiEvent; args?: Record<string, unknown> },
+  from: bigint,
+  to: bigint,
+): Promise<RawLog[]> {
+  const scans = cacheFor(client).logs;
+  const key = [q.address, q.event.name, ...Object.entries(q.args ?? {}).flat()].join(":").toLowerCase();
+  const prior = scans.get(key);
+  const kept = prior && prior.from === from && prior.done <= to ? prior : undefined;
+  const { logRange, logReorgMargin } = chainProfile(client.chain?.id);
+  const fresh: Promise<RawLog[]>[] = [];
+  for (let start = kept ? kept.done + 1n : from; start <= to; start += logRange) {
+    const end = start + logRange - 1n;
+    fresh.push(client.getLogs({ ...q, fromBlock: start, toBlock: end < to ? end : to } as never) as unknown as Promise<RawLog[]>);
+  }
+  const logs = [...(kept?.logs ?? []), ...(await Promise.all(fresh)).flat()];
+  const done = to - logReorgMargin;
+  if (done >= from && (!kept || done > kept.done)) scans.set(key, { from, done, logs: logs.filter((l) => l.blockNumber <= done) });
+  return logs;
+}
+
+/** Account versions before the current one whose accounts may still hold positions: the previous one, then older ones. */
+const earlierVersions = (d: SkateDeployment): AccountsDeployment[] =>
+  [d.previousAccounts, ...d.olderAccounts].filter((v): v is AccountsDeployment => !!v);
+
+/** The wallet's accounts on earlier skate9 versions that were ever deployed, with their factories. */
+async function readEarlierAccounts(
+  client: PublicClient,
+  d: SkateDeployment,
+  user: Address,
+): Promise<{ address: Address; factory: Address }[]> {
+  const deployed = cacheFor(client).deployed;
+  const versions = earlierVersions(d);
+  const found = await Promise.all(
+    versions.map(async (v) => {
+      const address = predictAccount(v, user);
+      if (!deployed.has(address.toLowerCase())) {
+        const code = await client.getCode({ address });
+        if (!code || code === "0x") return null;
+        deployed.add(address.toLowerCase());
+      }
+      return { address, factory: v.factory };
+    }),
+  );
+  return found.filter((a) => a !== null);
+}
+
+/** skate9's fee recipient on each of `factories` (cached: only accounts before v7 borrowed fees to it, all retired). */
+async function readFeeRecipients(client: PublicClient, factories: Address[]): Promise<Set<string>> {
+  const cache = cacheFor(client).feeRecipient;
+  const recipients = await Promise.all(
+    [...new Set(factories)].map(async (factory) => {
+      let r = cache.get(factory.toLowerCase());
+      if (r === undefined) {
+        r = (await client.readContract({ address: factory, abi: accountFactoryAbi, functionName: "feeRecipient" })).toLowerCase();
+        cache.set(factory.toLowerCase(), r);
+      }
+      return r;
+    }),
+  );
+  return new Set(recipients);
+}
+
+/** Which of `callers` are PreLiquidation contracts, by the PreLiquidationFactory `accountFactory` names (cached). */
+async function readPreLiquidations(client: PublicClient, accountFactory: Address, callers: Address[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (callers.length === 0) return out;
+  const cache = cacheFor(client);
+  let factory = cache.preLiquidationFactory.get(accountFactory.toLowerCase());
+  if (!factory) {
+    factory = await client.readContract({ address: accountFactory, abi: accountFactoryAbi, functionName: "PRE_LIQUIDATION_FACTORY" });
+    cache.preLiquidationFactory.set(accountFactory.toLowerCase(), factory);
+  }
+  if (BigInt(factory) === 0n) return out;
+  const plf = factory;
+  await Promise.all(
+    callers.map(async (caller) => {
+      const key = `${plf.toLowerCase()}:${caller.toLowerCase()}`;
+      let made = cache.isPreLiquidation.get(key);
+      if (made === undefined) {
+        made = await client.readContract({ address: plf, abi: preLiquidationFactoryAbi, functionName: "isPreLiquidation", args: [caller] });
+        cache.isPreLiquidation.set(key, made);
+      }
+      if (made) out.add(caller.toLowerCase());
+    }),
+  );
+  return out;
+}
+
+/**
+ * Fetch and build a user's activity, newest first: the wallet's own positions, its skate9 account's (`account`), and,
+ * when asked, its accounts on earlier skate9 versions (`earlierAccounts`: true looks them up, or name them), so a
+ * position moved in keeps its history. Several holders can hold the same market: take one position's actions with
+ * positionLeg. Scans from the deployment block in LOG_RANGE chunks. Authorization entries are kept only for Skate's
+ * adapter. Borrows an account sends to skate9's fee recipient count as fees, and an account's repayments and
+ * withdrawals by any PreLiquidation contract (the market's trimmer now or before) as trims. Block timestamps are
+ * cached per client.
  */
 export async function readActivity(
   client: PublicClient,
   d: SkateDeployment,
   user: Address,
-  opts: { fromBlock?: bigint; toBlock?: bigint; account?: Address } = {},
+  opts: { fromBlock?: bigint; toBlock?: bigint; account?: Address; earlierAccounts?: boolean | Address[] } = {},
 ): Promise<ActivityItem[]> {
-  const toBlock = opts.toBlock ?? (await client.getBlockNumber());
+  const [toBlock, found] = await Promise.all([
+    opts.toBlock ?? client.getBlockNumber(),
+    opts.earlierAccounts === true ? readEarlierAccounts(client, d, user) : null,
+  ]);
+  const named = Array.isArray(opts.earlierAccounts) ? opts.earlierAccounts : [];
+  const earlier = found ? found.map((a) => a.address) : named;
   const fromBlock = opts.fromBlock ?? BigInt(d.deployedAtBlock);
-  const ranges: [bigint, bigint][] = [];
-  for (let start = fromBlock; start <= toBlock; start += LOG_RANGE) {
-    const end = start + LOG_RANGE - 1n;
-    ranges.push([start, end < toBlock ? end : toBlock]);
-  }
 
-  const ev = (name: string) => morphoAbi.find((x) => x.type === "event" && x.name === name)!;
-  const holders = opts.account ? [user, opts.account] : [user];
+  const lower = (a: Address) => a.toLowerCase();
+  const accounts = [...new Map([...(opts.account ? [opts.account] : []), ...earlier].map((a) => [lower(a), a])).values()];
+  const isAccount = new Set(accounts.map(lower));
+  const ev = (name: string) => eventIn(morphoAbi, name);
+  // One holder per query: the public RPC allows a LOG_RANGE span only with one value per indexed arg.
   const queries = [
-    ...holders.flatMap((h) => [
+    ...[user, ...accounts].flatMap((h) => [
       { event: ev("SupplyCollateral"), args: { onBehalf: h } },
       { event: ev("WithdrawCollateral"), args: { onBehalf: h } },
       { event: ev("Borrow"), args: { onBehalf: h } },
@@ -245,56 +459,42 @@ export async function readActivity(
     ]),
     { event: ev("SetAuthorization"), args: { authorizer: user, authorized: d.generalAdapter1 } },
   ];
-  const feeRecipient =
-    opts.account && d.accounts
-      ? (await client.readContract({ address: d.accounts.factory, abi: accountFactoryAbi, functionName: "feeRecipient" })).toLowerCase()
-      : null;
-  // Each market's PreLiquidation contract: its repayments and withdrawals are gentle trims.
-  const accounts = d.accounts;
-  const trimmers = new Set(
-    opts.account && accounts
-      ? (
-          await Promise.all(
-            d.markets.map((m) =>
-              client.readContract({ address: accounts.factory, abi: accountFactoryAbi, functionName: "preLiquidationOf", args: [m.id] }),
-            ),
-          )
-        ).map((a) => a.toLowerCase())
-      : [],
-  );
-  const byTrimmer = (caller: Address | undefined) => !!caller && trimmers.has(caller.toLowerCase());
+  // skate9's fee recipient on the versions of the accounts read: an account's borrows to it are fees (before v7).
+  const factories = [
+    ...(opts.account && d.accounts ? [d.accounts.factory] : []),
+    ...(found ?? (named.length ? earlierVersions(d) : [])).map((a) => a.factory),
+  ];
+  const [raw, feeRecipients] = await Promise.all([
+    Promise.all(queries.map((q) => scanLogs(client, { address: d.morpho, ...q }, fromBlock, toBlock))).then(
+      (r) => r.flat() as unknown as (RawLog & { args: Args })[],
+    ),
+    accounts.length ? readFeeRecipients(client, factories) : new Set<string>(),
+  ]);
 
-  const raw = (
-    await Promise.all(
-      ranges.flatMap(([from, to]) =>
-        queries.map((q) =>
-          client.getLogs({ address: d.morpho, event: q.event, args: q.args, fromBlock: from, toBlock: to } as never),
-        ),
-      ),
-    )
-  ).flat() as unknown as { eventName: string; args: Record<string, unknown>; transactionHash: Hex; blockNumber: bigint; logIndex: number }[];
+  // Someone else repaying or withdrawing for an account: a trim, if it's a PreLiquidation contract.
+  const callers = new Map<string, Address>();
+  for (const { eventName, args: a } of raw) {
+    if (eventName !== "Repay" && eventName !== "WithdrawCollateral") continue;
+    if (isAccount.has(lower(a.onBehalf)) && !isAccount.has(lower(a.caller))) callers.set(lower(a.caller), a.caller);
+  }
+  const accountFactory = d.accounts?.factory ?? d.previousAccounts?.factory;
+  const trimmers = accountFactory ? await readPreLiquidations(client, accountFactory, [...callers.values()]) : new Set<string>();
+  const byTrimmer = (a: Args) => isAccount.has(lower(a.onBehalf)) && trimmers.has(lower(a.caller));
 
   const logs: MorphoLog[] = raw.map((l) => {
-    const a = l.args as never as Record<string, bigint> & {
-      id: Hex;
-      caller: Address;
-      onBehalf: Address;
-      borrower: Address;
-      receiver: Address;
-      newIsAuthorized: boolean;
-    };
+    const a = l.args;
     const base = { txHash: l.transactionHash, blockNumber: l.blockNumber, logIndex: l.logIndex, holder: a.onBehalf ?? a.borrower };
     switch (l.eventName) {
       case "SupplyCollateral":
         return { ...base, event: "SupplyCollateral", id: a.id, assets: a.assets! };
       case "WithdrawCollateral":
-        return { ...base, event: "WithdrawCollateral", id: a.id, assets: a.assets!, ...(byTrimmer(a.caller) && { trim: true }) };
+        return { ...base, event: "WithdrawCollateral", id: a.id, assets: a.assets!, ...(byTrimmer(a) && { trim: true }) };
       case "Borrow": {
-        const fee = !!feeRecipient && !!opts.account && a.onBehalf.toLowerCase() === opts.account.toLowerCase() && a.receiver.toLowerCase() === feeRecipient;
+        const fee = isAccount.has(lower(a.onBehalf)) && feeRecipients.has(lower(a.receiver));
         return { ...base, event: "Borrow", id: a.id, assets: a.assets!, shares: a.shares!, ...(fee && { fee }) };
       }
       case "Repay":
-        return { ...base, event: "Repay", id: a.id, assets: a.assets!, shares: a.shares!, ...(byTrimmer(a.caller) && { trim: true }) };
+        return { ...base, event: "Repay", id: a.id, assets: a.assets!, shares: a.shares!, ...(byTrimmer(a) && { trim: true }) };
       case "Liquidate":
         return {
           ...base,
@@ -313,17 +513,33 @@ export async function readActivity(
   });
 
   let items = buildActivity(logs, d.markets);
-  if (opts.account) {
-    items = applyFees(items, await readFeeEvents(client, opts.account, ranges));
-    items = foldChunks(items, await readChunkEvents(client, opts.account, ranges));
+  if (accounts.length) {
+    const [fees, chunks] = await Promise.all([
+      Promise.all(accounts.map((a) => readFeeEvents(client, a, fromBlock, toBlock))),
+      Promise.all(accounts.map((a) => readChunkEvents(client, a, fromBlock, toBlock))),
+    ]);
+    items = applyFees(items, fees.flat());
+    items = foldChunks(items, chunks.flat().sort(byPosition));
   }
-  const blocks = [...new Set(items.map((i) => i.blockNumber))];
-  const times = new Map(
-    await Promise.all(blocks.map(async (n) => [n, Number((await client.getBlock({ blockNumber: n })).timestamp)] as const)),
-  );
+  const times = cacheFor(client).times;
+  const missing = [...new Set(items.map((i) => i.blockNumber))].filter((n) => !times.has(n));
+  await Promise.all(missing.map(async (n) => times.set(n, Number((await client.getBlock({ blockNumber: n })).timestamp))));
   for (const i of items) i.timestamp = times.get(i.blockNumber);
   return items.reverse();
 }
+
+/** A Morpho event's decoded args, as readActivity reads them. */
+type Args = Record<string, bigint> & {
+  id: Hex;
+  caller: Address;
+  onBehalf: Address;
+  borrower: Address;
+  receiver: Address;
+  newIsAuthorized: boolean;
+};
+
+const byPosition = (a: { blockNumber: bigint; logIndex: number }, b: { blockNumber: bigint; logIndex: number }) =>
+  a.blockNumber === b.blockNumber ? a.logIndex - b.logIndex : a.blockNumber < b.blockNumber ? -1 : 1;
 
 /** skate9's fee as a v7+ account reports it (SkateAccount.FeeCharged). */
 export interface FeeEvent {
@@ -333,11 +549,12 @@ export interface FeeEvent {
   txHash: Hex;
 }
 
-async function readFeeEvents(client: PublicClient, account: Address, ranges: [bigint, bigint][]): Promise<FeeEvent[]> {
-  const ev = accountAbi.find((x) => x.type === "event" && x.name === "FeeCharged")!;
-  const raw = (
-    await Promise.all(ranges.map(([from, to]) => client.getLogs({ address: account, event: ev, fromBlock: from, toBlock: to } as never)))
-  ).flat() as unknown as { args: { id: Hex; token: Address; amount: bigint }; transactionHash: Hex }[];
+async function readFeeEvents(client: PublicClient, account: Address, from: bigint, to: bigint): Promise<FeeEvent[]> {
+  const ev = eventIn(accountAbi, "FeeCharged");
+  const raw = (await scanLogs(client, { address: account, event: ev }, from, to)) as unknown as {
+    args: { id: Hex; token: Address; amount: bigint };
+    transactionHash: Hex;
+  }[];
   return raw.map((l) => ({ id: l.args.id, token: l.args.token, amount: l.args.amount, txHash: l.transactionHash }));
 }
 
@@ -360,9 +577,12 @@ export function applyFees(items: ActivityItem[], events: FeeEvent[]): ActivityIt
   return items;
 }
 
-interface ChunkEvent {
+/** A chunk order's event, as an account reports it (OrderPlaced, ChunkFilled, OrderEnded). */
+export interface ChunkEvent {
   kind: "placed" | "filled" | "ended";
   id: Hex;
+  /** The account that emitted it. */
+  account?: Address;
   txHash: Hex;
   blockNumber: bigint;
   logIndex: number;
@@ -372,44 +592,32 @@ interface ChunkEvent {
   collateral?: bigint;
 }
 
-async function readChunkEvents(client: PublicClient, account: Address, ranges: [bigint, bigint][]): Promise<ChunkEvent[]> {
-  const ev = (name: string) => accountAbi.find((x) => x.type === "event" && x.name === name)!;
+async function readChunkEvents(client: PublicClient, account: Address, from: bigint, to: bigint): Promise<ChunkEvent[]> {
+  const ev = (name: string) => eventIn(accountAbi, name);
   const raw = (
-    await Promise.all(
-      ranges.flatMap(([from, to]) =>
-        ["OrderPlaced", "ChunkFilled", "OrderEnded"].map((name) =>
-          client.getLogs({ address: account, event: ev(name), fromBlock: from, toBlock: to } as never),
-        ),
-      ),
-    )
-  ).flat() as unknown as { eventName: string; args: Record<string, bigint> & { id: Hex }; transactionHash: Hex; blockNumber: bigint; logIndex: number }[];
+    await Promise.all(["OrderPlaced", "ChunkFilled", "OrderEnded"].map((name) => scanLogs(client, { address: account, event: ev(name) }, from, to)))
+  ).flat() as unknown as (RawLog & { args: Record<string, bigint> & { id: Hex } })[];
   return raw
-    .map((l): ChunkEvent =>
-      l.eventName === "OrderPlaced"
-        ? { kind: "placed", id: l.args.id, txHash: l.transactionHash, blockNumber: l.blockNumber, logIndex: l.logIndex, chunks: Number(l.args.chunks) }
+    .map((l): ChunkEvent => {
+      const base = { id: l.args.id, account, txHash: l.transactionHash, blockNumber: l.blockNumber, logIndex: l.logIndex };
+      return l.eventName === "OrderPlaced"
+        ? { ...base, kind: "placed", chunks: Number(l.args.chunks) }
         : l.eventName === "OrderEnded"
-          ? { kind: "ended", id: l.args.id, txHash: l.transactionHash, blockNumber: l.blockNumber, logIndex: l.logIndex }
-          : {
-            kind: "filled",
-            id: l.args.id,
-            txHash: l.transactionHash,
-            blockNumber: l.blockNumber,
-            logIndex: l.logIndex,
-            chunk: Number(l.args.chunk),
-            amountIn: l.args.amountIn,
-            collateral: l.args.collateralBought,
-          },
-    )
-    .sort((a, b) => (a.blockNumber === b.blockNumber ? a.logIndex - b.logIndex : a.blockNumber < b.blockNumber ? -1 : 1));
+          ? { ...base, kind: "ended" }
+          : { ...base, kind: "filled", chunk: Number(l.args.chunk), amountIn: l.args.amountIn, collateral: l.args.collateralBought };
+    })
+    .sort(byPosition);
 }
 
 /**
- * Pure: fold each chunk order's transactions into the entry of the transaction that placed it (oldest-first items in,
- * oldest-first out). The entry keeps the first kind (open or increase), sums the deltas and lists the chunks.
+ * Pure: fold each chunk order's transactions into the entry of the transaction that placed it (oldest-first items and
+ * events in, oldest-first out). The entry keeps the first kind (open or increase) and block, sums the deltas, lists the
+ * chunks, and keeps each later fill's own block and deltas (`chunks.fills`).
  */
 export function foldChunks(items: ActivityItem[], events: ChunkEvent[]): ActivityItem[] {
   const out = [...items];
   const drop = new Set<ActivityItem>();
+  const sameAccount = (a: Address | undefined, b: Address | undefined) => !a || !b || a.toLowerCase() === b.toLowerCase();
   for (const [k, placed] of events.entries()) {
     if (placed.kind !== "placed") continue;
     const id = placed.id.toLowerCase();
@@ -417,7 +625,7 @@ export function foldChunks(items: ActivityItem[], events: ChunkEvent[]): Activit
     const fills: ChunkEvent[] = [];
     let ended = false;
     for (const e of events.slice(k)) {
-      if (e.id.toLowerCase() !== id) continue;
+      if (e.id.toLowerCase() !== id || !sameAccount(e.account, placed.account)) continue;
       if (e.kind === "placed" && e !== placed) break;
       if (e.kind === "filled") fills.push(e);
       if (e.kind === "ended") {
@@ -425,22 +633,30 @@ export function foldChunks(items: ActivityItem[], events: ChunkEvent[]): Activit
         break;
       }
     }
-    const sameMarket = (i: ActivityItem) => i.market?.id.toLowerCase() === id;
-    const head = out.find((i) => i.txHash === placed.txHash && sameMarket(i));
+    const ofOrder = (i: ActivityItem) => i.market?.id.toLowerCase() === id && sameAccount(i.holder, placed.account);
+    const head = out.find((i) => i.txHash === placed.txHash && ofOrder(i));
     if (!head) continue;
     const parts: ChunkPart[] = fills.map((f) => ({ chunk: f.chunk!, txHash: f.txHash, amountIn: f.amountIn!, collateral: f.collateral! }));
+    const folded: ChunkFill[] = [];
     for (const f of fills) {
       if (f.txHash === placed.txHash) continue;
-      const item = out.find((i) => i.txHash === f.txHash && sameMarket(i));
-      if (!item) continue;
+      const item = out.find((i) => i.txHash === f.txHash && ofOrder(i));
+      if (!item || drop.has(item)) continue;
       head.collateralDelta += item.collateralDelta;
       head.debtDelta += item.debtDelta;
       if (item.fee) head.fee = (head.fee ?? 0n) + item.fee;
       if (item.feeCollateral) head.feeCollateral = (head.feeCollateral ?? 0n) + item.feeCollateral;
       head.after = item.after;
+      folded.push({
+        blockNumber: item.blockNumber,
+        collateralDelta: item.collateralDelta,
+        debtDelta: item.debtDelta,
+        fee: item.fee ?? 0n,
+        feeCollateral: item.feeCollateral ?? 0n,
+      });
       drop.add(item);
     }
-    head.chunks = { total: placed.chunks!, parts, ended };
+    head.chunks = { total: placed.chunks!, parts, ended, fills: folded };
   }
   return out.filter((i) => !drop.has(i));
 }

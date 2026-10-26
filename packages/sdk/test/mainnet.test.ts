@@ -15,6 +15,7 @@ import { rateToApy, SECONDS_PER_YEAR, toAssetsUp, WAD } from "../src/math";
 
 const NOW = 1_800_000_000n;
 const USER = "0x00000000000000000000000000000000000000aA" as Address;
+const OWNER = "0x6e80164ea60673D64d5d6228beb684a1274Bb017" as Address;
 const [nvda, vintage] = view.markets as [(typeof view.markets)[0], (typeof view.markets)[0]];
 const caps = view.markets.map((m) => vaultCapIds(view.vault.adapter, m.params));
 const RATE = (WAD * 8n) / 100n / SECONDS_PER_YEAR; // ~8% APR borrow
@@ -37,6 +38,8 @@ function fakeClient(f: Fake) {
   const vaultReads: Record<string, unknown> = {
     name: "Test USDG Vault",
     symbol: "testUSDG",
+    owner: OWNER,
+    curator: OWNER,
     decimals: 18,
     totalAssets: 0n,
     totalSupply: 0n,
@@ -174,6 +177,20 @@ describe("readMainnetVault", () => {
     calls.length = 0;
     await readMainnetVault(client, view, markets);
     expect(calls.some((c) => c.endsWith(".market") || c.endsWith(".borrowRateView"))).toBe(false);
+  });
+
+  // Who runs the vault comes from chain: the view names a curator only once its address is confirmed.
+  it("reads the vault's name, owner and curator from chain", async () => {
+    const { client } = fakeClient(fake);
+    const v = await readMainnetVault(client, view);
+    expect(v.name).toBe("Test USDG Vault");
+    expect(v.symbol).toBe("testUSDG");
+    expect(v.owner).toBe(OWNER);
+    expect(v.curator).toBe(OWNER);
+    expect(v.curatorName).toBeNull();
+
+    const named = { ...view, curators: [{ address: OWNER.toLowerCase() as Address, name: "Some Curator" }] };
+    expect((await readMainnetVault(client, named)).curatorName).toBe("Some Curator");
   });
 
   it("earns nothing when everything is idle", async () => {
