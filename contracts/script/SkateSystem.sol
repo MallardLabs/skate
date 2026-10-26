@@ -745,9 +745,18 @@ abstract contract SkateSystem {
             d.previousAccountVersion = versionAt(json, ".previousAccountVersion", 7);
         }
         if (VM.keyExistsJson(json, ".olderAccountFactories")) {
-            d.olderAccounts = abi.decode(
-                VM.parseJsonTypeArray(json, ".olderAccountFactories", OLDER_ACCOUNTS_TYPE), (OlderAccounts[])
-            );
+            // One by one: a version may be 7.1, which no uint parses (versionAt reads it as 7, the same ABI).
+            uint256 n;
+            while (VM.keyExistsJson(json, string.concat(".olderAccountFactories[", VM.toString(n), "]"))) ++n;
+            d.olderAccounts = new OlderAccounts[](n);
+            for (uint256 i; i < n; ++i) {
+                string memory k = string.concat(".olderAccountFactories[", VM.toString(i), "]");
+                d.olderAccounts[i] = OlderAccounts(
+                    VM.parseJsonAddress(json, string.concat(k, ".factory")),
+                    VM.parseJsonAddress(json, string.concat(k, ".implementation")),
+                    versionAt(json, string.concat(k, ".version"), 7)
+                );
+            }
         }
         if (VM.keyExistsJson(json, ".vaultRouter")) {
             d.vaultRouter = SkateVaultRouter(VM.parseJsonAddress(json, ".vaultRouter"));

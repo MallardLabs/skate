@@ -194,14 +194,19 @@ export async function runMirrorQuotes(
   };
   try {
     const price = await client.readContract({ address: m.params.oracle, abi: oracleAbi, functionName: 'price' });
-    const fills = await marketFills(m, price, opts.fetchFn ?? fetch);
+    // An aggregator that refuses (Velora answers Workers with 403 now and then) is no worse than no route.
+    let refused: string | undefined;
+    const fills = await marketFills(m, price, opts.fetchFn ?? fetch).catch((err) => {
+      refused = shortError(err);
+      return null;
+    });
     let q = fills && fitQuote(fills, 10n ** BigInt(m.loan.decimals), current[k]);
     const gap = q ? (q.mid > price ? q.mid - price : price - q.mid) : 0n;
     let note: string | undefined;
     if (!q || gap * 10_000n > price * MAX_MID_GAP_BPS) {
-      // No usable mainnet quote (no route, or a mid far from the oracle): the market stays tradable at the oracle price
-      // with the spreads and slopes it had, rather than going stale.
-      note = q ? 'mainnet mid over 25% from the oracle: oracle price' : 'no mainnet route: oracle price';
+      // No usable mainnet quote (no route, a refusal, or a mid far from the oracle): the market stays tradable at the
+      // oracle price with the spreads and slopes it had, rather than going stale.
+      note = q ? 'mainnet mid over 25% from the oracle: oracle price' : `${refused ?? 'no mainnet route'}: oracle price`;
       const c = current[k]!;
       q = { mid: price, buySpread: c.buySpread, sellSpread: c.sellSpread, buySlope: c.buySlope, sellSlope: c.sellSlope };
     }
