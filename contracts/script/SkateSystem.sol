@@ -79,15 +79,24 @@ abstract contract SkateSystem {
     /// @dev Robinhood Chain mainnet. The mocks (public faucets, keeper-fed feeds, the minting market maker) must never
     /// reach it.
     uint256 internal constant MAINNET_CHAIN_ID = 4663;
-    /// @dev The chains that count as testnets: Robinhood Chain testnet and a local node. Every other chain gets
-    /// mainnet's protections, so a new production chain can't inherit testnet settings by accident.
+    /// @dev The chains that count as testnets: Robinhood Chain testnet, Base Sepolia (the Base mainnet mirror,
+    /// BaseMirror.sol) and a local node. Every other chain gets mainnet's protections, so a new production chain can't
+    /// inherit testnet settings by accident.
     uint256 internal constant TESTNET_CHAIN_ID = 46630;
+    uint256 internal constant BASE_SEPOLIA_CHAIN_ID = 84532;
     uint256 internal constant LOCAL_CHAIN_ID = 31337;
+
+    /// @dev Uniswap's official v4 PoolManager and V4Quoter on Base Sepolia. The SDK encodes UniversalRouter 2.1.1's v4
+    /// calls (per-hop price floors), so the mirror runs that build on top of the official PoolManager rather than
+    /// relying on whichever router version the chain has.
+    address internal constant BASE_SEPOLIA_POOL_MANAGER = 0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408;
+    address internal constant BASE_SEPOLIA_V4_QUOTER = 0x4A6513c898fe1B2d0E78d3b0e0A4a151589B1cBa;
     /// @dev The account version this source deploys, recorded in the deployment file for the SDK.
     uint256 internal constant ACCOUNT_VERSION = 9;
 
     function isTestnet() internal view returns (bool) {
-        return block.chainid == TESTNET_CHAIN_ID || block.chainid == LOCAL_CHAIN_ID;
+        return block.chainid == TESTNET_CHAIN_ID || block.chainid == BASE_SEPOLIA_CHAIN_ID
+            || block.chainid == LOCAL_CHAIN_ID;
     }
 
     /// @dev How long a successor factory waits before accounts can hand positions to it: an hour on testnets, a week
@@ -461,13 +470,19 @@ abstract contract SkateSystem {
     }
 
     /// @notice Robinhood Chain's official Uniswap contracts when they exist on this chain (testnet, mainnet or a fork
-    /// of either), otherwise fresh deployments of the same code.
+    /// of either); on Base Sepolia the official PoolManager and V4Quoter with UniversalRouter 2.1.1 deployed on top;
+    /// otherwise fresh deployments of the same code.
     function uniswapForChain(address owner, address wNative) internal returns (Uniswap memory u) {
         if (RH_UNIVERSAL_ROUTER.code.length > 0 && RH_POOL_MANAGER.code.length > 0 && RH_V4_QUOTER.code.length > 0) {
             return Uniswap(IPoolManager(RH_POOL_MANAGER), RH_V4_QUOTER, RH_UNIVERSAL_ROUTER);
         }
-        u.poolManager = IPoolManager(VM.deployCode("PoolManager.sol:PoolManager", abi.encode(owner)));
-        u.v4Quoter = VM.deployCode("V4Quoter.sol:V4Quoter", abi.encode(address(u.poolManager)));
+        if (block.chainid == BASE_SEPOLIA_CHAIN_ID && BASE_SEPOLIA_POOL_MANAGER.code.length > 0) {
+            u.poolManager = IPoolManager(BASE_SEPOLIA_POOL_MANAGER);
+            u.v4Quoter = BASE_SEPOLIA_V4_QUOTER;
+        } else {
+            u.poolManager = IPoolManager(VM.deployCode("PoolManager.sol:PoolManager", abi.encode(owner)));
+            u.v4Quoter = VM.deployCode("V4Quoter.sol:V4Quoter", abi.encode(address(u.poolManager)));
+        }
         RouterParameters memory params = RouterParameters({
             permit2: PERMIT2,
             weth9: wNative,
