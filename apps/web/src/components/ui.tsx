@@ -554,6 +554,7 @@ const TOKEN_ICONS: Record<string, string> = {
   MSTR: "/tokens/MSTR.png",
   cbBTC: "/tokens/cbBTC.webp",
   USDG: "/tokens/USDG.png",
+  USDC: "/tokens/USDC.png",
   TSLA: "/tokens/TSLA.png",
   AAPL: "/tokens/AAPL.png",
   AMZN: "/tokens/AMZN.png",
@@ -565,8 +566,16 @@ const TOKEN_ICONS: Record<string, string> = {
   syrupUSDG: "/tokens/syrupUSDG.png",
 };
 
+/**
+ * A Base stock token ("NVDAc", Coinbase's) shows its share's icon. Others with no icon get a monogram: the dollar for the
+ * loan tokens, an X for SpaceX, S&P for the S&P 500 fund, else the first letter.
+ */
+const iconFor = (symbol: string): string | undefined =>
+  TOKEN_ICONS[symbol] ?? (/^[A-Z]+c$/.test(symbol) ? TOKEN_ICONS[symbol.slice(0, -1)] : undefined);
+const MONOGRAMS: Record<string, string> = { USDG: "$", USDC: "$", SPCXc: "X", deSPXA: "S&P" };
+
 /** The icon URL for a token, or null when it only has a monogram. */
-export const tokenIconUrl = (symbol: string): string | null => TOKEN_ICONS[symbol] ?? null;
+export const tokenIconUrl = (symbol: string): string | null => iconFor(symbol) ?? null;
 
 /** Icons with a corner badge (Spark's mark on spUSDG), drawn whole: a round crop would cut the badge off. */
 const BADGED_ICONS = new Set(["spUSDG"]);
@@ -574,7 +583,7 @@ export const tokenIconBadged = (symbol: string) => BADGED_ICONS.has(symbol);
 
 /** Token icon, or a monogram puck for assets without one. */
 export function AssetMark({ symbol, size = 36, className }: { symbol: string; size?: number; className?: string }) {
-  const icon = TOKEN_ICONS[symbol];
+  const icon = iconFor(symbol);
   const style = { width: size, height: size };
   if (icon)
     return (
@@ -589,11 +598,11 @@ export function AssetMark({ symbol, size = 36, className }: { symbol: string; si
         className={cn(tokenIconBadged(symbol) ? "shrink-0 object-contain" : "shrink-0 rounded-full bg-white object-cover", className)}
       />
     );
-  const text = symbol === "USDG" ? "$" : symbol.replace(/^(cb|w|W)/, "").slice(0, 1).toUpperCase();
+  const text = MONOGRAMS[symbol] ?? symbol.replace(/^(cb|w|W)/, "").slice(0, 1).toUpperCase();
   return (
     <span
       aria-hidden
-      style={{ ...style, fontSize: Math.round(size * 0.4) }}
+      style={{ ...style, fontSize: Math.round(size * (text.length > 1 ? 0.3 : 0.4)) }}
       className={cn("inline-flex shrink-0 items-center justify-center rounded-full bg-chip font-bold text-ink", className)}
     >
       {text}

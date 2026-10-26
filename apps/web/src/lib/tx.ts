@@ -1,4 +1,4 @@
-import { authorizationTypedData, morphoAbi, tokenAbi, type SignedAuthorization, type SkateDeployment, type TxRequest } from "@skate/sdk";
+import { authorizationTypedData, morphoAbi, skateFaucetAbi, tokenAbi, type SignedAuthorization, type SkateDeployment, type TxRequest } from "@skate/sdk";
 import { useCallback, useRef, useState } from "react";
 import { BaseError, ExecutionRevertedError, maxUint256, parseSignature, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { useConfig, type Config } from "wagmi";
@@ -356,12 +356,15 @@ export function useFaucetTx(onSuccess?: () => void) {
   const config = useConfig();
   const [state, setState] = useState<SimpleTxState>({ status: "todo" });
   const send = useCallback(
-    async (token: Address, chainIdNum: number) => {
+    /** `faucet`: the deployment's SkateFaucet, which mints `token` (Base's B20 stocks); null: the token's own faucet(). */
+    async (token: Address, chainIdNum: number, faucet: Address | null = null) => {
       const chainId = chainIdNum as (typeof config)["chains"][number]["id"];
       setState({ status: "wallet" });
       try {
         if (getAccount(config).chainId !== chainIdNum) await switchChain(config, { chainId });
-        const hash = await writeContract(config, { address: token, abi: tokenAbi, functionName: "faucet", chainId });
+        const hash = faucet
+          ? await writeContract(config, { address: faucet, abi: skateFaucetAbi, functionName: "faucet", args: [token], chainId })
+          : await writeContract(config, { address: token, abi: tokenAbi, functionName: "faucet", chainId });
         setState({ status: "pending", hash });
         const r = await waitForTransactionReceipt(config, { hash, chainId });
         if (r.status !== "success") throw new Error("Faucet transaction reverted.");

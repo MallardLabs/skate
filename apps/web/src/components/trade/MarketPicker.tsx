@@ -3,20 +3,23 @@ import { ArrowDownWideNarrow, ArrowLeft, Search } from "lucide-react";
 import { m } from "motion/react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { cn } from "../../lib/cn";
-import { fmtLev, fmtPrice } from "../../lib/format";
+import { fmtLev, fmtPrice, fmtUsd } from "../../lib/format";
 import { FUNDING_ASSET, marketMeta, type MarketKind } from "../../lib/skate";
 import { AssetMark, Segmented } from "../ui";
 import { fmtPct0, marketSavings } from "./lib";
 
-type Kind = "all" | "stock" | "crypto";
+type Kind = "all" | "stock" | "crypto" | "index";
 type Sort = "savings" | "max";
 
 interface Row {
   symbol: string;
   name: string;
   kind: MarketKind;
+  index: boolean;
   price: number | null;
   max: number;
+  /** USD the market can still lend (null until its snapshot loads). */
+  borrow: number | null;
   save: number | null;
 }
 
@@ -56,8 +59,10 @@ export function MarketPicker({
           symbol: mk.symbol,
           name: meta.name,
           kind: meta.kind,
+          index: !!meta.index,
           price: snap?.priceUsd ?? null,
           max: leverageLimits(mk.params.lltv).recommendedMax,
+          borrow: snap ? Number(snap.liquidity) / 10 ** mk.loan.decimals : null,
           save: s?.save ?? null,
         };
       }),
@@ -67,7 +72,7 @@ export function MarketPicker({
   const shown = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return rows
-      .filter((r) => kind === "all" || r.kind === kind)
+      .filter((r) => kind === "all" || (kind === "index" ? r.index : r.kind === kind && !r.index))
       .filter((r) => !needle || r.symbol.toLowerCase().includes(needle) || r.name.toLowerCase().includes(needle))
       .sort((a, b) => (sort === "max" ? b.max - a.max : (b.save ?? -Infinity) - (a.save ?? -Infinity)));
   }, [rows, q, kind, sort]);
@@ -178,9 +183,11 @@ export function MarketPicker({
           onChange={setKind}
           className="bg-transparent p-0"
           options={[
-            { value: "all", label: "All" },
-            { value: "stock", label: "Stocks" },
-            { value: "crypto", label: "Crypto" },
+            { value: "all" as const, label: "All" },
+            { value: "stock" as const, label: "Stocks" },
+            // Only the kinds this network lists.
+            ...(rows.some((r) => r.kind === "crypto") ? [{ value: "crypto" as const, label: "Crypto" }] : []),
+            ...(rows.some((r) => r.index) ? [{ value: "index" as const, label: "Index" }] : []),
           ]}
         />
         <button
@@ -197,7 +204,8 @@ export function MarketPicker({
       <div aria-hidden className="flex gap-3 px-3 pt-1 text-xs font-medium text-ink-3">
         <span className="flex-1">Market</span>
         <span className="w-12 text-right">Max</span>
-        <span className="w-16 text-right">Saves</span>
+        <span className="w-14 text-right">Borrow</span>
+        <span className="w-14 text-right">Saves</span>
       </div>
 
       <div className="relative">
@@ -239,7 +247,10 @@ export function MarketPicker({
                   </span>
                 </span>
                 <span className="num w-12 text-right text-sm font-semibold">{fmtLev(Math.floor(r.max * 10) / 10, 1)}</span>
-                <span className={cn("num w-16 text-right text-sm font-semibold", r.save !== null && r.save > 0 ? "text-up" : "text-ink-3")}>
+                <span className="num w-14 text-right text-sm font-semibold text-ink-2">
+                  {r.borrow === null ? "—" : fmtUsd(r.borrow, { compact: true })}
+                </span>
+                <span className={cn("num w-14 text-right text-sm font-semibold", r.save !== null && r.save > 0 ? "text-up" : "text-ink-3")}>
                   {r.save !== null && r.save > 0 ? fmtPct0(r.save) : "—"}
                 </span>
               </m.li>

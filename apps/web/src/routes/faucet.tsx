@@ -1,4 +1,4 @@
-import { tokenAbi } from "@skate/sdk";
+import { baseSepolia, skateFaucetAbi, tokenAbi } from "@skate/sdk";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Fuel } from "lucide-react";
@@ -11,7 +11,7 @@ import { cn } from "../lib/cn";
 import { openConnect } from "../lib/connect";
 import { fmtToken } from "../lib/format";
 import { useViewNetwork } from "../lib/network";
-import { marketMeta, sortMarkets, useBalances, useNetwork, useRefreshSkate, useSkateClient } from "../lib/skate";
+import { loanName, marketMeta, sortMarkets, useBalances, useNetwork, useRefreshSkate, useSkateClient } from "../lib/skate";
 import { useFaucetTx } from "../lib/tx";
 import { useTitle } from "../lib/useTitle";
 import { chainName, explorerTxUrl } from "../lib/wagmi";
@@ -23,6 +23,14 @@ const GAS_FAUCETS = [
   { name: "Chainlink faucet", url: "https://faucets.chain.link/robinhood-testnet" },
   { name: "Alchemy faucet", url: "https://www.alchemy.com/faucets" },
   { name: "QuickNode faucet", url: "https://faucet.quicknode.com" },
+];
+
+/** Base Sepolia ETH. */
+const BASE_GAS_FAUCETS = [
+  { name: "Coinbase faucet", url: "https://portal.cdp.coinbase.com/products/faucet" },
+  { name: "Chainlink faucet", url: "https://faucets.chain.link/base-sepolia" },
+  { name: "Alchemy faucet", url: "https://www.alchemy.com/faucets/base-sepolia" },
+  { name: "QuickNode faucet", url: "https://faucet.quicknode.com/base/sepolia" },
 ];
 
 interface Token {
@@ -42,11 +50,14 @@ function Faucet() {
   const { status, isConnected, deployment, chainId } = useNetwork();
   const balances = useBalances();
   const client = useSkateClient(chainId);
+  const loanSymbol = deployment?.loanSymbol ?? "USDG";
+  // Base's mirror mints through its SkateFaucet (its B20 stocks have no faucet of their own).
+  const faucet = deployment?.faucet ?? null;
   const tokens = useMemo<Token[]>(
     () =>
       deployment
         ? [
-            { address: deployment.usdg, symbol: "USDG", name: "Global Dollar", decimals: 6 },
+            { address: deployment.usdg, symbol: loanSymbol, name: loanName(loanSymbol), decimals: 6 },
             ...sortMarkets(deployment.markets).map((mk) => ({
               address: mk.collateral.address,
               symbol: mk.symbol,
@@ -55,16 +66,20 @@ function Faucet() {
             })),
           ]
         : [],
-    [deployment],
+    [deployment, loanSymbol],
   );
-  // What one faucet() call mints, per token (fixed in each mock token's constructor).
+  // What one faucet call mints, per token (fixed in each mock token's constructor, or listed on the SkateFaucet).
   const drips = useQuery({
     queryKey: ["skate", chainId, "faucet-amounts"],
     enabled: !!client && tokens.length > 0,
     staleTime: Infinity,
     queryFn: async () => {
       const amounts = await Promise.all(
-        tokens.map((t) => client!.readContract({ address: t.address, abi: tokenAbi, functionName: "faucetAmount" })),
+        tokens.map((t) =>
+          faucet
+            ? client!.readContract({ address: faucet, abi: skateFaucetAbi, functionName: "amountOf", args: [t.address] })
+            : client!.readContract({ address: t.address, abi: tokenAbi, functionName: "faucetAmount" }),
+        ),
       );
       return Object.fromEntries(tokens.map((t, i) => [t.address.toLowerCase(), amounts[i]!])) as Record<string, bigint>;
     },
@@ -99,12 +114,13 @@ function Faucet() {
                 connected={isConnected}
                 balance={isConnected ? balances.data?.tokens[t.address.toLowerCase()] : undefined}
                 drip={drips.data?.[t.address.toLowerCase()]}
+                faucet={faucet}
               />
             ))}
           </ul>
         )}
 
-        <GasRow eth={eth} anvil={chainId === 31337} />
+        <GasRow eth={eth} anvil={chainId === 31337} faucets={chainId === baseSepolia.id ? BASE_GAS_FAUCETS : GAS_FAUCETS} />
       </section>
     </div>
   );
@@ -116,12 +132,14 @@ function TokenRow({
   connected,
   balance,
   drip,
+  faucet,
 }: {
   token: Token;
   chainId: number;
   connected: boolean;
   balance?: bigint;
   drip?: bigint;
+  faucet: Address | null;
 }) {
   const refresh = useRefreshSkate();
   const tx = useFaucetTx(refresh);
@@ -177,7 +195,7 @@ function TokenRow({
             type="button"
             disabled={busy}
             aria-label={busy ? `Minting ${token.symbol}` : `Get ${amount ? `${amount} ` : ""}${token.symbol}`}
-            onClick={() => (connected ? void tx.send(token.address, chainId) : openConnect())}
+            onClick={() => (connected ? void tx.send(token.address, chainId, faucet) : openConnect())}
             className={cn(
               pill,
               "bg-ink text-void transition-[background-color,transform] duration-150 hover:bg-ink/90 active:scale-[0.97]",
@@ -199,7 +217,7 @@ function TokenRow({
   );
 }
 
-function GasRow({ eth, anvil }: { eth: number | null; anvil: boolean }) {
+function GasRow({ eth, anvil, faucets }: { eth: number | null; anvil: boolean; faucets: { name: string; url: string }[] }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const balance = eth !== null && <span className="num ml-2 text-ink-3">{eth < 0.0001 && eth > 0 ? "<0.0001" : eth.toFixed(4)} ETH</span>;
@@ -240,7 +258,7 @@ function GasRow({ eth, anvil }: { eth: number | null; anvil: boolean }) {
             className="overflow-hidden"
           >
             <ul className="px-1.5 pb-1.5">
-              {GAS_FAUCETS.map((f) => (
+              {faucets.map((f) => (
                 <li key={f.url}>
                   <a
                     href={f.url}

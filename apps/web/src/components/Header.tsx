@@ -8,10 +8,10 @@ import { openConnect } from "../lib/connect";
 import { cn } from "../lib/cn";
 import { shortAddr } from "../lib/format";
 import { useIntroDone } from "../lib/intro";
-import { useViewNetwork } from "../lib/network";
+import { setViewNetwork, useViewNetwork, type ViewNetwork } from "../lib/network";
 import { useNetwork } from "../lib/skate";
 import { setTheme, useTheme, type ThemePref } from "../lib/theme";
-import { explorerHomeUrl, walletChainPlan } from "../lib/wagmi";
+import { explorerHomeUrl, viewForChain, walletChainPlan } from "../lib/wagmi";
 import { AlertsButton } from "./AlertsButton";
 import { NetworkSwitch } from "./NetworkSwitch";
 import { Logo } from "./brand";
@@ -268,6 +268,21 @@ function MoreMenu() {
   );
 }
 
+/**
+ * When the wallet moves to another chain the app trades on (switched in the wallet itself), the app follows it. Only a
+ * change does: a page loading with the wallet elsewhere keeps the network picked here, and offers "Switch network".
+ */
+function useFollowWalletChain(walletChainId: number | undefined, view: ViewNetwork) {
+  const last = useRef(walletChainId);
+  useEffect(() => {
+    const prev = last.current;
+    last.current = walletChainId;
+    if (prev === undefined || walletChainId === undefined || prev === walletChainId || view === "mainnet") return;
+    const next = viewForChain(walletChainId);
+    if (next && next !== view) setViewNetwork(next);
+  }, [walletChainId, view]);
+}
+
 function useScrolled(threshold = 8) {
   const [scrolled, setScrolled] = useState(false);
   useEffect(() => {
@@ -280,8 +295,9 @@ function useScrolled(threshold = 8) {
 }
 
 export function Header() {
-  const { isConnected, status } = useNetwork();
-  const mainnet = useViewNetwork() === "mainnet";
+  const { isConnected, status, walletChainId } = useNetwork();
+  const view = useViewNetwork();
+  useFollowWalletChain(walletChainId, view);
   const scrolled = useScrolled();
   // First load: logo, nav and actions drop in, 50 ms apart.
   const intro = useIntroMount();
@@ -306,7 +322,8 @@ export function Header() {
         <div ref={actions} className="flex items-center justify-self-end gap-1.5 sm:gap-2">
           {/* On the wrong network the header is just "Switch network" and •••, so it fits a phone. */}
           <NetworkSwitch />
-          {isConnected && !mainnet && status.kind !== "unsupported" && <AlertsButton />}
+          {/* Liquidation alerts watch Robinhood Chain testnet only, for now. */}
+          {isConnected && view === "testnet" && status.kind !== "unsupported" && <AlertsButton />}
           <WalletButton />
         </div>
       </div>

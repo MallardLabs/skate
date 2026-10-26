@@ -2,17 +2,21 @@ import { useSyncExternalStore } from "react";
 import { fallback, http, type Chain, type HttpTransportConfig } from "viem";
 
 /**
- * Which network the app shows. Testnet is the full app; mainnet is a read-only view of a curation vault and
- * its markets (skate9 has no contracts there yet). Remembered per browser.
+ * Which network the app shows. Robinhood Chain testnet and Base Sepolia (a mirror of Base mainnet's stock markets) are
+ * the full app; mainnet is a read-only view of a curation vault and its markets on Robinhood Chain (skate9 has no
+ * contracts there yet). Remembered per browser.
  */
-export type ViewNetwork = "testnet" | "mainnet";
+export type ViewNetwork = "testnet" | "base" | "mainnet";
+
+export const VIEW_NETWORKS: readonly ViewNetwork[] = ["testnet", "base", "mainnet"];
 
 const KEY = "skate9:network";
 const subs = new Set<() => void>();
 
 function read(): ViewNetwork {
   try {
-    return localStorage.getItem(KEY) === "mainnet" ? "mainnet" : "testnet";
+    const v = localStorage.getItem(KEY);
+    return VIEW_NETWORKS.includes(v as ViewNetwork) ? (v as ViewNetwork) : "testnet";
   } catch {
     return "testnet";
   }

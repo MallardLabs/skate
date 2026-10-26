@@ -45,7 +45,7 @@ export function frozenPriceText(snap: MarketSnapshot, mode: "open" | "manage", o
   if (!blocked && !(snap.priceStale && kind === "stock")) return null;
   const resumes = mode === "open" ? "Opening resumes" : "Adding leverage resumes";
   if (check === "paused") {
-    return { lead: `${sym} price paused`, body: `Its issuer paused it for a corporate action. ${resumes} when it's back. Closing with USDG always works.` };
+    return { lead: `${sym} price paused`, body: `Its issuer paused it for a corporate action. ${resumes} when it's back. Closing with ${snap.market.loan.symbol} always works.` };
   }
   const lead =
     kind === "stock"
@@ -58,7 +58,7 @@ export function frozenPriceText(snap: MarketSnapshot, mode: "open" | "manage", o
   const body =
     !blocked && kind === "stock"
       ? `Prices are from the last close. ${sym} can jump when the market opens.`
-      : `${resumes} when the price updates. Closing with USDG always works.`;
+      : `${resumes} when the price updates. Closing with ${snap.market.loan.symbol} always works.`;
   return { lead, body };
 }
 

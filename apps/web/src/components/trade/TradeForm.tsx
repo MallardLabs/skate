@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, ArrowRightLeft, ChevronDown, ChevronRight, ChevronsUpDown, CircleAlert, Layers, Loader2, Settings as Gear, Timer, TriangleAlert, Zap } from "lucide-react";
+import { ArrowRight, ArrowRightLeft, ChevronDown, ChevronRight, ChevronsUpDown, CircleAlert, Layers, Loader2, Settings as Gear, Timer, Zap } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useRef, useState, type ReactNode, type Ref, type SVGProps } from "react";
 import { cn } from "../../lib/cn";
@@ -39,7 +39,6 @@ export function TradeForm({
 }) {
   const sym = t.market.symbol;
   const existingLev = t.existingMetrics && Number.isFinite(t.existingMetrics.leverage) ? t.existingMetrics.leverage : undefined;
-  const liquidityUsd = t.snap ? Number(t.snap.liquidity) / 1e6 : 0;
 
   // First load: market, deposit, readout, ruler and button rise in turn behind the card.
   const intro = useIntroStage();
@@ -126,13 +125,6 @@ export function TradeForm({
         <Notice tone="danger" icon={CircleAlert} lead={t.problem.lead} body={t.problem.body} defaultOpen />
       ) : (
         t.plan && t.snap && <Summary t={t} cmp={cmp} onCompare={onCompare} />
-      )}
-      {t.liquidityShort && !t.problem && (
-        <Notice
-          tone="danger"
-          icon={TriangleAlert}
-          lead={`Only ${fmtUsd(liquidityUsd, { cents: liquidityUsd < 100 })} left to borrow`}
-        />
       )}
 
       {t.chunk && t.plan && !t.problem && <RouteRow t={t} />}
@@ -226,6 +218,11 @@ function Summary({ t, cmp, onCompare }: { t: Trade; cmp: CostCompare | null; onC
         {met.liquidationPrice !== null ? fmtPrice(met.liquidationPrice) : "None"}
       </Row>
       {snap.trims && !t.trimsOff && met.liquidationPrice !== null && <TrimsRow snap={snap} liq={met.liquidationPrice} lltv={t.lltv} />}
+      {/* What the market can still lend: on Base's mirror of mainnet, often less than a trade needs. A plain fact, not a
+          warning: the button says the rest. */}
+      <Row k="Borrowable" sub={t.liquidityShort ? `you need ${fmtUsd(Number(p.args.borrowAssets) / 1e6, { cents: false })}` : undefined}>
+        {fmtUsd(Number(snap.liquidity) / 1e6, { compact: true, cents: Number(snap.liquidity) < 100e6 })}
+      </Row>
       <Row k="Borrow APY" className="lg:hidden">
         {fmtPct(snap.borrowApy)}
       </Row>

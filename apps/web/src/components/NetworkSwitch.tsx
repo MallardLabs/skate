@@ -1,16 +1,22 @@
-import { robinhoodMainnet, robinhoodTestnet } from "@skate/sdk";
-import { Check, ChevronDown, Eye, FlaskConical, Server } from "lucide-react";
+import { Check, ChevronDown, Eye, FlaskConical, Layers, Server } from "lucide-react";
 import { useId, useState, type FormEvent } from "react";
+import { useAccount, useSwitchChain } from "wagmi";
 import { cn } from "../lib/cn";
 import { customRpc, isRpcUrl, setCustomRpc, setViewNetwork, useViewNetwork, type ViewNetwork } from "../lib/network";
+import { chainName, viewChainId } from "../lib/wagmi";
 import { buttonClass, MenuItem, Popover } from "./ui";
 
-const LABEL: Record<ViewNetwork, string> = { testnet: "Testnet", mainnet: "Mainnet" };
-const CHAIN: Record<ViewNetwork, number> = { testnet: robinhoodTestnet.id, mainnet: robinhoodMainnet.id };
+const LABEL: Record<ViewNetwork, string> = { testnet: "Testnet", base: "Base Sepolia", mainnet: "Mainnet" };
 
-/** Picks what the app shows: the full app on testnet, or a read-only view of mainnet. Also sets this browser's RPC. */
+/**
+ * Picks the network the app shows: Robinhood Chain testnet or Base Sepolia (a mirror of Base mainnet's stock markets),
+ * each the full app, or a read-only view of Robinhood Chain mainnet. A connected wallet is asked to follow. Also sets
+ * this browser's RPC for the network in view.
+ */
 export function NetworkSwitch() {
   const net = useViewNetwork();
+  const { isConnected, chainId: walletChainId } = useAccount();
+  const { switchChain } = useSwitchChain();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const close = () => {
@@ -20,8 +26,16 @@ export function NetworkSwitch() {
   const pick = (n: ViewNetwork) => {
     close();
     setViewNetwork(n);
+    // The mainnet view sends nothing, so the wallet stays where it is. Declining leaves "Switch network" in the header.
+    const target = viewChainId(n);
+    if (n !== "mainnet" && isConnected && walletChainId !== target) switchChain({ chainId: target as never });
   };
-  const custom = customRpc(CHAIN[net]);
+  const item = (n: ViewNetwork, icon: typeof Eye, label: string, sub?: string) => (
+    <MenuItem icon={icon} onClick={() => pick(n)} trail={net === n && <Check width={15} height={15} aria-hidden />}>
+      {label} {sub && <span className="text-ink-3">{sub}</span>}
+    </MenuItem>
+  );
+  const custom = customRpc(viewChainId(net));
   return (
     <div className="relative">
       <button
@@ -36,15 +50,15 @@ export function NetworkSwitch() {
         <ChevronDown width={15} height={15} aria-hidden className={cn("hidden transition-transform duration-200 sm:block", open && "rotate-180")} />
       </button>
       <Popover open={open} onClose={close} className="w-[268px] max-sm:fixed max-sm:inset-x-3 max-sm:top-[72px] max-sm:w-auto">
-        <MenuItem icon={FlaskConical} onClick={() => pick("testnet")} trail={net === "testnet" && <Check width={15} height={15} aria-hidden />}>
-          Testnet
-        </MenuItem>
-        <MenuItem icon={Eye} onClick={() => pick("mainnet")} trail={net === "mainnet" && <Check width={15} height={15} aria-hidden />}>
-          Mainnet <span className="text-ink-3">view only</span>
-        </MenuItem>
+        <p className="px-3 pt-2 pb-1 text-xs font-medium text-ink-3">Robinhood Chain</p>
+        {item("testnet", FlaskConical, "Testnet")}
+        {item("mainnet", Eye, "Mainnet", "view only")}
+        <div className="my-1 h-px bg-line" />
+        <p className="px-3 pt-2 pb-1 text-xs font-medium text-ink-3">Base</p>
+        {item("base", Layers, "Sepolia", "mirrors mainnet")}
         <div className="my-1 h-px bg-line" />
         {editing ? (
-          <RpcForm chainId={CHAIN[net]} current={custom} />
+          <RpcForm chainId={viewChainId(net)} current={custom} />
         ) : (
           <MenuItem icon={Server} onClick={() => setEditing(true)} trail={<span className="text-xs text-ink-3">{custom ? "Custom" : "Default"}</span>}>
             RPC
@@ -72,7 +86,7 @@ function RpcForm({ chainId, current }: { chainId: number; current: string | null
   return (
     <form onSubmit={submit} className="px-3 pt-2 pb-2.5">
       <label htmlFor={id} className="text-xs font-medium text-ink-3">
-        {chainId === robinhoodMainnet.id ? "Mainnet" : "Testnet"} RPC
+        {chainName(chainId)} RPC
       </label>
       <input
         id={id}

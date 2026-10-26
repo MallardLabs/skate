@@ -8,7 +8,7 @@ import {
   trustWallet,
   walletConnectWallet,
 } from "@rainbow-me/rainbowkit/wallets";
-import { localAnvil, robinhoodMainnet, robinhoodTestnet } from "@skate/sdk";
+import { baseSepolia, localAnvil, robinhoodMainnet, robinhoodTestnet } from "@skate/sdk";
 import { createWalletClient, type Chain } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { createConfig, createConnector, type CreateConnectorFn } from "wagmi";
@@ -18,7 +18,7 @@ import { rpcTransport, type ViewNetwork } from "./network";
 import type { NetworkStatus } from "./skate";
 
 /** The app's chains. Anvil first when enabled: the mock connector talks to chains[0]'s RPC. */
-export const chains = (ENABLE_ANVIL ? [localAnvil, robinhoodTestnet] : [robinhoodTestnet]) as [Chain, ...Chain[]];
+export const chains = (ENABLE_ANVIL ? [localAnvil, robinhoodTestnet, baseSepolia] : [robinhoodTestnet, baseSepolia]) as [Chain, ...Chain[]];
 
 /**
  * Chains wagmi knows but the app never reads or sends on: mainnet, which the mainnet view reads through its own client
@@ -28,8 +28,19 @@ export const chains = (ENABLE_ANVIL ? [localAnvil, robinhoodTestnet] : [robinhoo
 const readOnlyChains: Chain[] = [robinhoodMainnet];
 const allChains = [...chains, ...readOnlyChains] as [Chain, ...Chain[]];
 
-/** Chain used for reads while no wallet is connected (or the wallet is on an unsupported chain). */
+/** Robinhood Chain testnet's place in the app (anvil's when enabled): the default view's chain. */
 export const defaultChainId = chains[0].id;
+
+/** The chain each view of the app reads and sends on (mainnet's view reads Robinhood mainnet through lib/mainnet.ts). */
+export function viewChainId(view: ViewNetwork): number {
+  return view === "base" ? baseSepolia.id : view === "mainnet" ? robinhoodMainnet.id : defaultChainId;
+}
+
+/** The view a chain the app trades on belongs to, or null for one it doesn't. */
+export function viewForChain(chainId: number): ViewNetwork | null {
+  if (chainId === baseSepolia.id) return "base";
+  return chains.some((c) => c.id === chainId) ? "testnet" : null;
+}
 
 /** The build's RPC for a chain (VITE_ROBINHOOD_RPC_URL, testnet only). */
 const buildRpc = (c: Chain) => (c.id === robinhoodTestnet.id && ROBINHOOD_RPC_URL) || undefined;
@@ -225,7 +236,7 @@ export const chainName = (chainId: number) => allChains.find((c) => c.id === cha
 
 /**
  * What the header does about the wallet's chain in each view. The mainnet view is read-only, so any chain is fine
- * there and its explorer is mainnet's; the testnet app asks a wallet on a chain it doesn't run on to switch.
+ * there and its explorer is mainnet's; the app on a testnet asks a wallet on any other chain to switch to that one.
  */
 export function walletChainPlan(
   view: ViewNetwork,
@@ -233,5 +244,5 @@ export function walletChainPlan(
   readChainId: number,
 ): { switchTo: number | null; explorerChainId: number } {
   if (view === "mainnet") return { switchTo: null, explorerChainId: robinhoodMainnet.id };
-  return { switchTo: status === "unsupported" ? defaultChainId : null, explorerChainId: readChainId };
+  return { switchTo: status === "unsupported" ? readChainId : null, explorerChainId: readChainId };
 }

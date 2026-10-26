@@ -556,7 +556,8 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
   const tradeFeeBps = exitFeeBps(view.tradeFeeBps ?? 0, schedule.data, snap.timestamp);
   const fees = feeOptions(view, tradeFeeBps);
   const sym = market.symbol;
-  // Swap sells collateral to repay; My USDG repays from the wallet and never touches the pool.
+  const loanSym = market.loan.symbol;
+  // Swap sells collateral to repay; My USDG (or USDC) repays from the wallet and never touches the pool.
   const [method, setMethod] = useState<CloseWith>("swap");
   const [receive, setReceive] = useState<"collateral" | "loan">("collateral");
   // A sale the default limit refuses can opt into the widest one (B:L-12).
@@ -609,7 +610,7 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
     }
     // Everything is sold: what comes back is the expected fill less the debt and skate9's fee.
     const out = collateralValue(position.collateral, snap.oraclePrice) - p.preview.swapCost - position.debt - (p.preview.skateFee ?? 0n);
-    return `≈ ${fmtUsdg(out > 0n ? out : 0n)}`;
+    return `≈ ${fmtUsdg(out > 0n ? out : 0n, loanSym)}`;
   })();
 
   /** Take collateral out with no sale: one round of the exit for when the pool sits too far under the oracle. */
@@ -642,7 +643,7 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
     const d = ctx.deployment;
     const w = ctx.wallet;
     const amt = part.args.pull;
-    setTitle(`Repay ${fmtUsdg(amt)}`);
+    setTitle(`Repay ${fmtUsdg(amt, loanSym)}`);
     setResult("Repaid.");
     void runner.run({
       deployment: d,
@@ -650,9 +651,9 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
       user: ctx.address,
       client: ctx.client,
       approve:
-        w.loanAllowance < amt ? { token: market.loan.address, symbol: "USDG", amount: amt, unlimited: false, spender: spenderFor(d, ctx.holder) } : undefined,
+        w.loanAllowance < amt ? { token: market.loan.address, symbol: loanSym, amount: amt, unlimited: false, spender: spenderFor(d, ctx.holder) } : undefined,
       authorizeNonce: authorizeNonceFor(ctx.holder, w, false),
-      submitLabel: `Repay ${fmtUsdg(amt)}`,
+      submitLabel: `Repay ${fmtUsdg(amt, loanSym)}`,
       errorContext: { symbol: sym, exit: true },
       build: async (authorization) => {
         const f = await freshState(ctx);
@@ -686,7 +687,7 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
         client: ctx.client,
         approve:
           method === "wallet" && pull > 0n && w.loanAllowance < pull
-            ? { token: market.loan.address, symbol: "USDG", amount: pull, unlimited: false, spender: spenderFor(d, ctx.holder) }
+            ? { token: market.loan.address, symbol: loanSym, amount: pull, unlimited: false, spender: spenderFor(d, ctx.holder) }
             : undefined,
         authorizeNonce: authorizeNonceFor(ctx.holder, w, authorize),
         submitLabel: `Close ${sym} position`,
@@ -709,7 +710,7 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
       ? !ctx.wallet || !ctx.mine
         ? "Loading wallet…"
         : short
-          ? "Not enough USDG"
+          ? `Not enough ${loanSym}`
           : null
       : !ready
         ? plan.isError
@@ -736,7 +737,7 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
                 size="sm"
                 options={[
                   { value: "swap", label: "Swap" },
-                  { value: "wallet", label: "My USDG" },
+                  { value: "wallet", label: `My ${loanSym}` },
                 ]}
               />
             </div>
@@ -761,7 +762,7 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
                         size="sm"
                         options={[
                           { value: "collateral", label: sym },
-                          { value: "loan", label: "USDG" },
+                          { value: "loan", label: loanSym },
                         ]}
                       />
                     </div>
@@ -770,7 +771,7 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
                       aria-busy={(p && !ready) || undefined}
                     >
                       <SummaryRow k="You receive" v={receiveText} big />
-                      <SummaryRow k="Debt repaid" v={fmtUsdg(position.debt)} />
+                      <SummaryRow k="Debt repaid" v={fmtUsdg(position.debt, loanSym)} />
                       <SummaryRow k="Swap cost" v={p ? fmtUsd(usd(p.preview.swapCost > 0n ? p.preview.swapCost : 0n), { cents: true }) : "—"} />
                       {tradeFeeBps > 0 && <SummaryRow k="skate9 fee" v={p && ready ? fmtUsd(usd(p.preview.skateFee ?? 0n), { cents: true }) : "—"} />}
                     </dl>
@@ -779,7 +780,7 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
                     {withdrawal && (
                       <div className="flex flex-col gap-2 rounded-2xl bg-raised px-3.5 py-3">
                         <p className="text-[13px] font-semibold">Too far under the oracle to sell here</p>
-                        <p className="text-xs leading-snug text-ink-3">Take some {sym} out with no sale. Sell it anywhere, then repay with My USDG.</p>
+                        <p className="text-xs leading-snug text-ink-3">Take some {sym} out with no sale. Sell it anywhere, then repay with My {loanSym}.</p>
                         <Button size="sm" className="self-start" onClick={withdraw} disabled={!ctx.wallet || !ctx.mine}>
                           Withdraw {fmtAmount(withdrawal.returned, market.collateral.decimals)} {sym}
                         </Button>
@@ -789,35 +790,35 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
                 ) : (
                   <>
                     <dl className="flex flex-col gap-3 rounded-2xl border border-line px-4 py-3.5">
-                      <SummaryRow k="You pay" v={fmtUsdg(pull)} big />
+                      <SummaryRow k="You pay" v={fmtUsdg(pull, loanSym)} big />
                       <SummaryRow k="You receive" v={`${fmtAmount(repay?.returned ?? 0n, market.collateral.decimals)} ${sym}`} />
                       {tradeFeeBps > 0 && repay && (
                         <SummaryRow k="skate9 fee" v={`${fmtAmount(position.collateral - repay.returned, market.collateral.decimals)} ${sym}`} />
                       )}
                       <SummaryRow
                         k="In wallet"
-                        v={<span className={short ? "text-down" : undefined}>{usdgBalance === undefined ? "—" : fmtUsdg(usdgBalance)}</span>}
+                        v={<span className={short ? "text-down" : undefined}>{usdgBalance === undefined ? "—" : fmtUsdg(usdgBalance, loanSym)}</span>}
                       />
                     </dl>
                     {short ? (
                       <>
                         <p className="flex items-center justify-between gap-3 text-[13px] leading-snug font-medium">
                           <span role="alert" className="text-down">
-                            Not enough USDG to repay
+                            Not enough {loanSym} to repay
                           </span>
                           <Link to="/faucet" className="inline-flex shrink-0 items-center gap-1 font-semibold text-ink hover:underline">
-                            Get USDG
+                            Get {loanSym}
                             <ArrowRight width={14} height={14} aria-hidden className="text-ink-2" />
                           </Link>
                         </p>
                         {part && (
                           <Button variant="secondary" size="sm" className="self-start" onClick={repayPart} disabled={!ctx.mine}>
-                            Repay {fmtUsdg(part.args.pull)} now
+                            Repay {fmtUsdg(part.args.pull, loanSym)} now
                           </Button>
                         )}
                       </>
                     ) : (
-                      <p className="text-xs leading-snug text-ink-3">No swap. Leftover USDG comes back.</p>
+                      <p className="text-xs leading-snug text-ink-3">No swap. Leftover {loanSym} comes back.</p>
                     )}
                   </>
                 )}

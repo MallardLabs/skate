@@ -26,10 +26,11 @@ import { useCallback, useMemo, useState } from "react";
 import { parseUnits, type Address } from "viem";
 import { friendlyError } from "../../lib/errors";
 import { EARN_REF_LEV } from "../../lib/earn";
-import { fmtLev } from "../../lib/format";
+import { fmtLev, fmtUsd } from "../../lib/format";
 import { addFeeBps, assertMatchesPreview, authorizeNonceFor, openTx, planShownIncrease, spenderFor, type ShownAdd } from "../../lib/positionTx";
 import {
   belongsTo,
+  fillsChunks,
   hasPosition,
   isCurrentHolder,
   isYieldMarket,
@@ -290,8 +291,8 @@ export function useTrade(market: SkateMarket) {
   });
   // The account takes one order per market: while one is filling, this trade can only go out at once.
   const orderLive = useHasLiveOrder(holder?.kind === "account" ? market.id : undefined);
-  // Chunks need a skate9 account (the keeper fills the rest through it).
-  const chunkable = holder?.kind === "account" && !orderLive;
+  // Chunks need a skate9 account (the keeper fills the rest through it), on a chain the keeper fills on.
+  const chunkable = holder?.kind === "account" && !orderLive && fillsChunks(chainId);
   // Another holder of this market (the wallet, an older account): a separate position, moved or closed in Portfolio.
   const elsewhere = views.data?.others[0] ?? null;
   const chunkQuery = useQuery({
@@ -356,7 +357,8 @@ export function useTrade(market: SkateMarket) {
   else if (overBalance) disabledReason = `Not enough ${token.symbol}`;
   else if (route === "now" && plan.isError && !plan.isFetching) disabledReason = "Can't open right now";
   else if (!planCurrent) disabledReason = "Calculating…";
-  else if (liquidityShort) disabledReason = "Not enough liquidity";
+  // The summary's Borrowable row says what's missing; the button says what's there (Base's mirror markets lend little).
+  else if (liquidityShort) disabledReason = `Only ${fmtUsd(Number(snap.liquidity) / 1e6, { cents: Number(snap.liquidity) < 100e6 })} to borrow`;
   else if (wallet.isPending || (!!address && !views.data)) disabledReason = "Loading…";
 
   // When chunks can take a trade that's too big for one, that's an offer, not a problem.

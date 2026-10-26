@@ -1,5 +1,6 @@
 import {
   accountAbi,
+  baseSepolia,
   accountFactoryAbi,
   DEFAULT_DEADLINE_SECONDS,
   deployments,
@@ -33,7 +34,8 @@ import { useAccount, usePublicClient } from "wagmi";
 import { ENABLE_LAB, FUNDING_API_URL, FUNDING_FIXTURE } from "./env";
 import { chainLag, fillPause, lastUsEquityClose, readSequencer } from "./hours";
 import { withLab } from "./lab";
-import { chains, defaultChainId } from "./wagmi";
+import { useViewNetwork } from "./network";
+import { viewChainId } from "./wagmi";
 
 /** The SDK deployments, plus the dev-only LAB market when ENABLE_LAB. */
 const appDeployments = ENABLE_LAB ? withLab(deployments) : deployments;
@@ -50,6 +52,12 @@ export const FUNDING_ASSET: Record<string, string> = {
   META: "META",
   COIN: "COIN",
   HOOD: "HOOD",
+  // Base: Coinbase's stock tokens track the same shares (no SpaceX or Microsoft perp feed yet).
+  NVDAc: "NVDA",
+  AAPLc: "AAPL",
+  AMZNc: "AMZN",
+  METAc: "META",
+  TSLAc: "TSLA",
 };
 
 /** Longs trade "stock" and "crypto" markets; Earn loops "yield" markets (a yield-bearing dollar against USDG). */
@@ -58,9 +66,10 @@ export type MarketKind = "crypto" | "stock" | "yield";
 /**
  * Descriptions for the known markets. `name` is the short brand name used in copy ("leverage on NVIDIA");
  * `fullName` the token's own name; `issuer` who issues a yield-bearing token ("from Spark"). A `retired` market takes no
- * new positions in the app (whether or not the account factory still lists it); open ones show and close as usual.
+ * new positions in the app (whether or not the account factory still lists it); open ones show and close as usual. An
+ * `index` is a stock market on a fund (the market picker's Index filter); it trades in the same session.
  */
-export const MARKET_META: Record<string, { name: string; fullName?: string; kind: MarketKind; issuer?: string; retired?: boolean }> = {
+export const MARKET_META: Record<string, { name: string; fullName?: string; kind: MarketKind; issuer?: string; retired?: boolean; index?: boolean }> = {
   NVDA: { name: "NVIDIA", kind: "stock" },
   TSLA: { name: "Tesla", kind: "stock" },
   AAPL: { name: "Apple", kind: "stock" },
@@ -71,6 +80,15 @@ export const MARKET_META: Record<string, { name: string; fullName?: string; kind
   MSTR: { name: "Strategy", kind: "stock" },
   cbBTC: { name: "Bitcoin", fullName: "Coinbase Wrapped BTC", kind: "crypto" },
   WETH: { name: "Ether", fullName: "Wrapped Ether", kind: "crypto" },
+  // Base Sepolia: Base mainnet's Coinbase stock tokens and Centrifuge's S&P 500 fund (contracts/script/BaseMirror.sol).
+  NVDAc: { name: "NVIDIA", fullName: "NVIDIA Corporation", kind: "stock" },
+  SPCXc: { name: "SpaceX", fullName: "Space Exploration Technologies", kind: "stock" },
+  AAPLc: { name: "Apple", kind: "stock" },
+  METAc: { name: "Meta", fullName: "Meta Platforms", kind: "stock" },
+  AMZNc: { name: "Amazon", kind: "stock" },
+  TSLAc: { name: "Tesla", kind: "stock" },
+  MSFTc: { name: "Microsoft", kind: "stock" },
+  deSPXA: { name: "S&P 500", fullName: "S&P 500 DeFi (Centrifuge)", kind: "stock", issuer: "Centrifuge", index: true },
   spUSDG: { name: "Spark Savings USDG", kind: "yield", issuer: "Spark" },
   syrupUSDG: { name: "Syrup USDG", kind: "yield", issuer: "Maple", retired: true },
   ...(ENABLE_LAB && { LAB: { name: "Liquidation Lab", kind: "crypto" as const } }),
@@ -88,8 +106,25 @@ export const MARKET_ORDER = [
   "META",
   "COIN",
   "HOOD",
+  "NVDAc",
+  "SPCXc",
+  "TSLAc",
+  "AAPLc",
+  "METAc",
+  "AMZNc",
+  "MSFTc",
+  "deSPXA",
   ...(ENABLE_LAB ? ["LAB"] : []),
 ];
+
+/**
+ * Whether the worker's keeper fills chunk orders on a chain: Robinhood Chain testnet (and a local node) only, for now.
+ * Elsewhere (the Base Sepolia mirror) a trade goes out at once, so no order waits for fills that never come.
+ */
+export const fillsChunks = (chainId: number) => chainId !== baseSepolia.id;
+
+/** The loan tokens' names: USDG on Robinhood Chain, USDC on Base. */
+export const loanName = (symbol: string) => (symbol === "USDC" ? "USD Coin" : symbol === "USDG" ? "Global Dollar" : symbol);
 
 export const marketMeta = (symbol: string) => MARKET_META[symbol] ?? { name: symbol, kind: "crypto" as const };
 
@@ -136,17 +171,18 @@ export type NetworkStatus =
   | { kind: "unsupported"; chainId: number };
 
 /**
- * The chain the app reads from: the wallet's chain when it's one we support, otherwise the default.
- * `walletMismatch` is true when a connected wallet is on a different chain than where we'd send transactions.
+ * The chain the app reads from and sends on: the network picked in the header (Robinhood Chain testnet or Base
+ * Sepolia; the mainnet view reads through lib/mainnet.ts and keeps the testnet's here). A connected wallet on any other
+ * chain is "unsupported" until it switches: the header offers that, and every transaction switches it first.
  */
 export function useNetwork() {
   const { chainId: walletChainId, isConnected, address } = useAccount();
-  const supported = walletChainId !== undefined && chains.some((c) => c.id === walletChainId);
-  const chainId = isConnected && supported ? walletChainId! : defaultChainId;
+  const view = useViewNetwork();
+  const chainId = viewChainId(view === "mainnet" ? "testnet" : view);
   const deployment = appDeployments[chainId];
   const status: NetworkStatus =
-    isConnected && !supported
-      ? { kind: "unsupported", chainId: walletChainId! }
+    isConnected && walletChainId !== undefined && walletChainId !== chainId
+      ? { kind: "unsupported", chainId: walletChainId }
       : deployment
         ? { kind: "ok", chainId, deployment }
         : { kind: "not-deployed", chainId };

@@ -4,7 +4,7 @@ import { useId, useLayoutEffect, useRef, useState } from "react";
 import { formatUnits } from "viem";
 import { cn } from "../../lib/cn";
 import { cleanDecimal, fmtToken, fmtUsd } from "../../lib/format";
-import { marketMeta } from "../../lib/skate";
+import { loanName, marketMeta } from "../../lib/skate";
 import { AssetMark, Popover } from "../ui";
 import type { DepositAsset, Trade } from "./useTrade";
 
@@ -15,7 +15,7 @@ const group = (s: string) => {
   return f === undefined ? int : `${int}.${f}`;
 };
 
-/** Balances: cents for USDG, up to 4 decimals for the asset. */
+/** Balances: cents for the loan token (USDG, USDC), up to 4 decimals for the asset. */
 const fmtBalance = (raw: bigint, decimals: number, usd: boolean) =>
   usd
     ? Number(formatUnits(raw, decimals)).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -27,7 +27,7 @@ export function DepositTile({ t }: { t: Trade }) {
   const input = useRef<HTMLInputElement>(null);
   const caret = useRef<number | null>(null);
   const display = group(t.amount);
-  const isUsd = token.symbol === "USDG";
+  const isUsd = token.symbol === t.market.loan.symbol;
 
   // Keep the caret on the same digit when grouping commas come and go.
   useLayoutEffect(() => {
@@ -114,11 +114,11 @@ export function DepositTile({ t }: { t: Trade }) {
   );
 }
 
-/** USDG ↔ the market's asset. */
+/** The loan token (USDG, USDC) ↔ the market's asset. */
 function TokenSelect({ t }: { t: Trade }) {
   const [open, setOpen] = useState(false);
   const options: { value: DepositAsset; symbol: string; name: string; balance?: bigint; decimals: number }[] = [
-    { value: "loan", symbol: "USDG", name: "Global Dollar", balance: t.wallet?.loanBalance, decimals: 6 },
+    { value: "loan", symbol: t.market.loan.symbol, name: loanName(t.market.loan.symbol), balance: t.wallet?.loanBalance, decimals: 6 },
     {
       value: "collateral",
       symbol: t.market.collateral.symbol,
@@ -159,7 +159,7 @@ function TokenSelect({ t }: { t: Trade }) {
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm font-semibold">{o.symbol}</span>
                     <span className="num block truncate text-xs font-medium text-ink-3">
-                      {o.balance !== undefined ? fmtBalance(o.balance, o.decimals, o.symbol === "USDG") : o.name}
+                      {o.balance !== undefined ? fmtBalance(o.balance, o.decimals, o.value === "loan") : o.name}
                     </span>
                   </span>
                   {active && <Check width={16} height={16} aria-hidden className="text-ink" />}
