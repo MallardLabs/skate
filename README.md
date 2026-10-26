@@ -55,9 +55,9 @@ Every exit works without the app: [docs/exit-without-skate9.md](docs/exit-withou
 ```
 contracts/        Foundry: deploy script, mocks, end-to-end tests against the real Morpho stack
 packages/sdk/     @skate/sdk: deployments, Morpho math, leverage planning, Bundler3 encoding, perp cost comparison
-apps/worker/      Cloudflare Worker: GET /v1/funding (5 venues), GET /v1/yields, cron keepers (mainnet Chainlink → testnet feeds; testnet borrow rates → mainnet-like targets), Telegram liquidation alerts
+apps/worker/      Cloudflare Worker: GET /v1/funding (5 venues), GET /v1/yields, cron keepers (mainnet Chainlink → testnet feeds; testnet borrow rates → mainnet-like targets; the Base mirror), Telegram liquidation alerts
 apps/web/         Vite + React + TanStack Router/Query + wagmi
-docs/             perp-funding-apis.md, robinhood-chain.md, rates.md (mainnet rates the testnet aims for), exit-without-skate9.md, fees.md, legal/
+docs/             perp-funding-apis.md, robinhood-chain.md, rates.md (mainnet rates the testnet aims for), base-mirror.md (Base Sepolia's copy of Base mainnet's stock markets), exit-without-skate9.md, fees.md, legal/
 ```
 
 ## Run it locally
@@ -84,6 +84,7 @@ VITE_ENABLE_ANVIL=1 pnpm dev           # web on :5173
 | Web app | https://skate.mallard.workers.dev (Cloudflare Workers static assets, Mallard Labs) |
 | Funding API + keeper | https://skate-worker.mallard.workers.dev (`/v1/funding`, `/v1/keeper/status`, cron every minute) |
 | Contracts | Robinhood Chain Testnet (46630), addresses in `contracts/deployments/46630.json`. Not yet verified on the explorer: verify with the build profile in [contracts/README.md](contracts/README.md) |
+| Base mirror | Base Sepolia (84532), addresses in `contracts/deployments/84532.json`: Base mainnet's Coinbase stock and deSPXA markets, kept in step every minute ([docs/base-mirror.md](docs/base-mirror.md)) |
 
 Redeploy: `pnpm --filter @skate/worker exec wrangler deploy` and `pnpm --filter @skate/web run deploy`.
 
