@@ -1,15 +1,15 @@
-import { createWalletClient, encodeFunctionData, type Address, type Hex, type PrivateKeyAccount } from 'viem';
+import { encodeFunctionData, type Address, type Hex, type PrivateKeyAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { robinhoodTestnet } from 'viem/chains';
 import { cacheGet, cachePut } from '../cache';
 import type { Env } from '../env';
 import type { FeedKey, KeeperAction, KeeperAlign, KeeperRunSummary } from '../types';
 import { keeperStore } from '../state';
-import { readFeeds, shortError, signingClient, signingTransport } from './chain';
+import { readFeeds, shortError, signingClient } from './chain';
 import { FEED_ABI, FEED_KEYS, feedMarketOpen, MARKET_MAKER_ABI, marketMaker, refreshSeconds, syrupApy, testnetFeeds } from './config';
 import { accruedRound, ANCHOR_WINDOW_S, decideUpdate, jumpBps, MAX_WINDOW_MOVE_BPS, type RoundData } from './decide';
 import { alertOperator, type OpsAlert } from './ops';
-import { keeperSender, receiptWait, type Sender } from './send';
+import { keeperSender, receiptWait, signAndSend, type Sender } from './send';
 
 const LAST_RUN_KEY = 'keeper:lastRun:v1';
 const RECEIPT_TIMEOUT_MS = 20_000;
@@ -61,8 +61,7 @@ export function keeperAddress(env: Pick<Env, 'KEEPER_PK'>): Address | null {
 /** A sender for `account` on the signing RPC (see ./send.ts), and the client its reads and receipts go through. */
 export function signingSender(env: Env, account: PrivateKeyAccount) {
   const client = signingClient(env);
-  const wallet = createWalletClient({ account, chain: robinhoodTestnet, transport: signingTransport(env) });
-  const send: Sender = keeperSender(client, account.address, (tx) => wallet.sendTransaction(tx));
+  const send: Sender = keeperSender(client, account.address, signAndSend(client, account, robinhoodTestnet));
   return { client, send };
 }
 

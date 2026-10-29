@@ -103,7 +103,9 @@ export function forgetRpcFailures(): void {
  * Transport for chain reads behind public routes: each comma-separated URL once per request, in order but with entries
  * that failed in the last FAILED_RPC_MS moved to the back, and no retries inside an entry or across the list. A page
  * view during an RPC outage then costs at most one attempt per entry, where the keeper's transport (retries at both
- * levels) would cost eight. `batch` sends each tick's calls as one JSON-RPC batch.
+ * levels) would cost eight. `batch` sends each tick's calls as one JSON-RPC batch. The first answer is taken, with no
+ * second reader: public routes trust the configured RPCs, and bound what they cache instead (markets.ts, yields.ts).
+ * Nothing signed is read here: the keeper signs from its own RPC (keeper/chain.ts signingUrl).
  */
 export function publicTransport(urls: string, opts: { batch?: boolean } = {}): Transport {
   const now = Date.now();

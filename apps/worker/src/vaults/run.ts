@@ -2,15 +2,17 @@ import { deployments, type SkateDeployment } from '@skate/sdk';
 import { encodeFunctionData, parseAbi, type Address, type Hex, type PublicClient } from 'viem';
 import { robinhoodTestnet } from 'viem/chains';
 import type { Env } from '../env';
-import { mainnetClient, shortError } from '../keeper/chain';
-import { MAINNET_VAULTS } from '../keeper/config';
+import { readAgreed, rpcList, shortError } from '../keeper/chain';
+import { DEFAULT_MAINNET_RPC, MAINNET_VAULTS } from '../keeper/config';
 import { keeperAccount, normalizePrivateKey, signingSender } from '../keeper/run';
 import { receiptWait, type Sender } from '../keeper/send';
 
 /**
  * Testnet vault markets (spUSDG) use a mock Spark vault whose savings rate (`vsr`) the keeper sets. This step keeps it
  * equal to the mainnet vault's, so the testnet earns what mainnet does, changes included (Spark moves it by
- * governance, a few times a year). One read of each side a run; a transaction only when they differ.
+ * governance, a few times a year). One read of each side a run; a transaction only when they differ. Mainnet's rate is
+ * signed into a transaction, so it has the feed copy's bar: read from each MAINNET_RPC_URL entry on its own, two must
+ * agree (keeper/chain.ts readAgreed).
  */
 
 const RECEIPT_TIMEOUT_MS = 20_000;
@@ -58,7 +60,7 @@ export async function runVaultRates(env: Env, opts: { deployment?: SkateDeployme
   for (const v of vaults) {
     try {
       const [mainnetVsr, testnetVsr, maxVsr] = await Promise.all([
-        mainnetClient(env).readContract({ address: v.mainnet, abi: SPARK_VAULT_ABI, functionName: 'vsr' }),
+        readAgreed(rpcList(env.MAINNET_RPC_URL, DEFAULT_MAINNET_RPC), (c) => c.readContract({ address: v.mainnet, abi: SPARK_VAULT_ABI, functionName: 'vsr' })),
         client.readContract({ address: v.testnet, abi: SPARK_VAULT_ABI, functionName: 'vsr' }),
         client.readContract({ address: v.testnet, abi: SPARK_VAULT_ABI, functionName: 'maxVsr' }),
       ]);

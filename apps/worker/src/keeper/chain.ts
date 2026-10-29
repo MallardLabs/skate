@@ -1,4 +1,4 @@
-import { createPublicClient, createTransport, http, shouldThrow, type Address, type PublicClient, type Transport } from 'viem';
+import { createPublicClient, createTransport, http, shouldThrow, type Address, type Chain, type PublicClient, type Transport } from 'viem';
 import { robinhood, robinhoodTestnet } from 'viem/chains';
 import type { Env } from '../env';
 import { errorMessage } from '../http';
@@ -202,6 +202,42 @@ export async function readAgreedRounds(urls: readonly string[], addresses: Addre
     if (rounds.length < need) return new Error(`${rounds.length} of ${urls.length} mainnet RPCs answered, ${need} must agree`);
     return new Error('mainnet RPCs disagree');
   });
+}
+
+/**
+ * The value `read` gets from at least two of `urls`, each asked on its own (one, when only one is configured): the bar
+ * readAgreedRounds sets for a copied feed round, for any other mainnet value the keeper signs (the vault rate). Throws
+ * when too few answer, or they don't agree on one value. `chain`: the mainnet `urls` are on (Robinhood Chain's).
+ */
+export async function readAgreed<T>(
+  urls: readonly string[],
+  read: (client: PublicClient) => Promise<T>,
+  key: (value: T) => string = String,
+  chain: Chain = robinhood,
+): Promise<T> {
+  const per = await Promise.allSettled(urls.map((url) => read(createPublicClient({ chain, transport: keeperTransport([url]) }) as PublicClient)));
+  const agreed = agreedValue(per.map((p) => (p.status === 'fulfilled' ? p.value : undefined)), key);
+  if (agreed instanceof Error) throw agreed;
+  return agreed;
+}
+
+/**
+ * readAgreed's rule over answers already read, one per configured RPC (undefined: it gave none): the one value at
+ * least min(2, answers) give alike, or an Error saying why there is none.
+ */
+export function agreedValue<T>(answers: readonly (T | undefined)[], key: (value: T) => string = String): T | Error {
+  const need = Math.min(2, answers.length);
+  const values = answers.filter((v): v is T => v !== undefined);
+  const alike = new Map<string, { value: T; n: number }>();
+  for (const v of values) {
+    const g = alike.get(key(v)) ?? { value: v, n: 0 };
+    g.n++;
+    alike.set(key(v), g);
+  }
+  const agreed = [...alike.values()].filter((g) => g.n >= need);
+  if (agreed.length === 1) return agreed[0]!.value;
+  if (values.length < need) return new Error(`${values.length} of ${answers.length} mainnet RPCs answered, ${need} must agree`);
+  return new Error('mainnet RPCs disagree');
 }
 
 async function readRounds(client: PublicClient, addresses: Address[]): Promise<(RoundData | Error)[]> {

@@ -2,7 +2,7 @@
 // original, and Base Sepolia, the mirror of Base mainnet's stock markets. Each step takes one of these instead of a
 // fixed chain, and keeps its KEEPER KV state under the chain's prefix (chainStore).
 import { baseSepolia } from '@skate/sdk';
-import { createPublicClient, createWalletClient, type Chain, type Hex, type PrivateKeyAccount, type PublicClient } from 'viem';
+import { createPublicClient, type Chain, type Hex, type PrivateKeyAccount, type PublicClient } from 'viem';
 import { robinhoodTestnet } from 'viem/chains';
 import type { Env } from '../env';
 import type { KeeperStore } from '../state';
@@ -10,7 +10,7 @@ import { keeperTransport, rpcList, signingUrl } from './chain';
 import { DEFAULT_BASE_SEPOLIA_RPC, DEFAULT_TESTNET_RPC } from './config';
 import type { OpsAlert } from './ops';
 import { normalizePrivateKey } from './run';
-import { keeperSender, type Sender } from './send';
+import { keeperSender, signAndSend, type Sender } from './send';
 
 export interface KeeperChain {
   id: number;
@@ -99,8 +99,7 @@ export function keeperChain(chainId: number): KeeperChain | null {
 export function chainSigningSender(env: Env, account: PrivateKeyAccount, chain: KeeperChain): { client: PublicClient; send: Sender } {
   const urls = chain.signingUrls(env);
   const client = createPublicClient({ chain: chain.chain, transport: keeperTransport(urls), pollingInterval: chain.pollingMs }) as PublicClient;
-  const wallet = createWalletClient({ account, chain: chain.chain, transport: keeperTransport(urls) });
-  return { client, send: keeperSender(client, account.address, (tx) => wallet.sendTransaction(tx)) };
+  return { client, send: keeperSender(client, account.address, signAndSend(client, account, chain.chain)) };
 }
 
 /** A client over `chain`'s read RPCs, for reads that lead to no signature. */
