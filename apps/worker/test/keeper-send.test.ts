@@ -1,6 +1,8 @@
-import { NonceTooLowError, type Address, type Hex, type PublicClient } from 'viem';
+import { keccak256, NonceTooLowError, TransactionNotFoundError, type Address, type Hex, type PublicClient } from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
+import { robinhoodTestnet } from 'viem/chains';
 import { describe, expect, it } from 'vitest';
-import { GAS_CAPS, isNonceError, keeperSender, MAX_FEE_PER_GAS, NonceError } from '../src/keeper/send';
+import { GAS_CAPS, isNonceError, keeperSender, MAX_FEE_PER_GAS, NonceError, signAndSend } from '../src/keeper/send';
 
 const to = '0x00000000000000000000000000000000000000c1' as Address;
 const from = '0x0000000000000000000000000000000000000eee' as Address;
@@ -80,6 +82,31 @@ describe('keeper sends (B:L-31, A:H633, B:L-29)', () => {
     await expect(send(to, '0x', 'fill')).rejects.toBeInstanceOf(NonceError);
     await send(to, '0x', 'fill');
     expect(state.nonceReads).toBe(3);
+  });
+
+  it('sends a call once when its first send landed but the answer was lost (2026-10-29 lead a)', async () => {
+    // The node took the transaction, the answer timed out, and the transport's retry was told "nonce too low".
+    const { client, state } = fakeClient();
+    const landed: Hex[] = [];
+    let lose = 1;
+    const rpc = {
+      sendRawTransaction: async ({ serializedTransaction }: { serializedTransaction: Hex }) => {
+        landed.push(keccak256(serializedTransaction));
+        state.chainNonce++;
+        if (lose-- > 0) throw new NonceTooLowError({ nonce: state.chainNonce - 1 });
+        return keccak256(serializedTransaction);
+      },
+      getTransaction: async ({ hash }: { hash: Hex }) => {
+        if (!landed.includes(hash)) throw new TransactionNotFoundError({ hash });
+        return { hash };
+      },
+    } as unknown as Pick<PublicClient, 'sendRawTransaction' | 'getTransaction'>;
+    const account = privateKeyToAccount(`0x${'11'.repeat(32)}`);
+    const send = keeperSender(client, account.address, signAndSend(rpc, account, robinhoodTestnet));
+    const hash = await send(to, '0x', 'fill');
+    expect(landed).toEqual([hash]);
+    await send(to, '0x', 'fill');
+    expect(landed).toHaveLength(2);
   });
 
   it('tells nonce errors from others, including an RPC that words them its own way', () => {

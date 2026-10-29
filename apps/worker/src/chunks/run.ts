@@ -15,6 +15,7 @@ import {
   poolFeeBps,
   readMarketSnapshot,
   toAssetsUp,
+  TRIM_LINE_MARGIN,
   type AccountsDeployment,
   type AccountVersion,
   type ChunkOrder,
@@ -24,7 +25,7 @@ import {
   type SkateMarket,
   type SwapLeg,
 } from '@skate/sdk';
-import { encodeFunctionData, zeroAddress, type Address, type Hex, type PublicClient } from 'viem';
+import { BaseError, encodeFunctionData, toFunctionSelector, zeroAddress, type Address, type Hex, type PublicClient } from 'viem';
 import type { Env } from '../env';
 import { shortError } from '../keeper/chain';
 import { chainAlerts, chainSigningSender, chainStore, chainTag, ROBINHOOD_TESTNET, type KeeperChain } from '../keeper/chains';
@@ -44,17 +45,18 @@ import { readHeads, sequencerGate } from './sequencer';
  * through a leg that can't buy anything, which returns the unused deposit to the owner.
  *
  * The factory's order set is read from the account the last run couldn't finish (cursor in KEEPER KV when bound), a
- * page at a time while READ_BUDGET_MS lasts; a page that can't be read is read again next run. Each page's accounts
- * are checked against the factory (isAccount) and their orders read with their version's ABI. Older versions'
- * factories are read for past-deadline orders only (expireOrder is anyone's call), in the read time left, from a cursor
- * of their own. The past-deadline orders go out first, EXPIRIES_PER_RUN a run, the longest past it first; due fills
- * then go out longest-waiting first, one per account a run, until RUN_BUDGET_MS, so no group of orders can take every
- * run's fills.
+ * page at a time while READ_BUDGET_MS lasts, from the set's end backwards; a page that can't be read is read again next
+ * run. Each page's accounts are checked against the factory (isAccount) and their orders read with their version's
+ * ABI. Older versions' factories are read for past-deadline orders only (expireOrder is anyone's call), in the read
+ * time left, from a cursor of their own. The past-deadline orders go out first, EXPIRIES_PER_RUN a run, the longest past
+ * it first; due fills then go out longest-waiting first, one per account a run, until RUN_BUDGET_MS, so no group of
+ * orders can take every run's fills.
  *
- * Fills pause while the sequencer is down and for an hour after it resumes (./sequencer.ts), and on a market that keeps
- * exchange hours while the v9 factory says its session is closed; expiries still run. Nothing is sent when the
- * filler's ETH is under KEEPER_ETH_FLOOR_WEI, so the feeds and trims keep their gas, and no fill when the fill key
- * (KEEPER_FILL_PK, else KEEPER_PK) isn't the factory's keeper or has code (v9 accepts only a plain address).
+ * Fills pause while the sequencer is down and for an hour after it resumes (./sequencer.ts), on a market that keeps
+ * exchange hours while the v9 factory says its session is closed, and on Base from the Friday evening its stock feeds
+ * stop until that close (weekendFeedsStopped); expiries still run. Nothing is sent when the filler's ETH is under
+ * KEEPER_ETH_FLOOR_WEI, so the feeds and trims keep their gas, and no fill when the fill key (KEEPER_FILL_PK, else
+ * KEEPER_PK) isn't the factory's keeper or has code (v9 accepts only a plain address).
  *
  * Orders are cheap to place (a first chunk can be a few wei of collateral), so an order costs the run as little as
  * possible until it looks fillable: each market's snapshot is read once a run (and once more if that fails, which
@@ -79,8 +81,11 @@ const READ_BUDGET_MS = 10_000;
 const PAGE = 200;
 /** Multicall calldata per eth_call: a few hundred position reads to a subrequest. */
 const MULTICALL_BYTES = 32_768;
-/** An index into the order set, not a page. */
-const START_KEY = 'chunks:start:v2';
+/**
+ * A place in the current factory's order set (an index from its start, not a page), which the scan reads from its end
+ * backwards: see runChunks. v2 held a place read forwards.
+ */
+const START_KEY = 'chunks:start:v3';
 /** The same into the older factories' order sets, end to end (the previous one first). */
 const OLDER_START_KEY = 'chunks:olderStart:v1';
 /** Past-deadline orders ended a run, before the fills: enough to keep them moving, too few to hold the fills up. */
@@ -94,6 +99,10 @@ const BACKOFF_KEY = 'chunks:backoff:v2';
 const FILLS_PER_ACCOUNT = 1;
 /** Older factories whose accounts' orders can be read (accountAbiFor): from v7 on. */
 const ORDERS_FROM_VERSION = 7;
+/** Factories with checkFill: from v11 on (v10, live on the testnets, has none). */
+const CHECK_FILL_FROM_VERSION = 11;
+/** The factory's SessionClosed() error, as a fill's estimate reverts with it. */
+const SESSION_CLOSED = toFunctionSelector('SessionClosed()');
 const WAD = 10n ** 18n;
 const ORACLE_PRICE_SCALE = 10n ** 36n;
 
@@ -185,6 +194,7 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
     await alertOperator(env, store, chainAlerts(chain, [{ key: 'chunks:eth', text }]));
     return [];
   }
+  const feedsStopped = weekendFeedsStopped(chain, now);
   let fillsOff: string | null = null;
   if (keeperOf === null || keeperOf.toLowerCase() !== filler.address.toLowerCase()) {
     fillsOff = 'fill key not the keeper';
@@ -212,9 +222,15 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
       return 0n;
     }),
   );
+  // The set is read from its end backwards, and the cursor is a place in it. The factory fills the gap an account leaves
+  // with its last one (EnumerableSet's swap-and-pop), so accounts only ever move towards the start: one this pass hasn't
+  // read yet can't move behind where it stopped. Read forwards, the last account could move in front of the cursor and
+  // wait a whole pass more (2026-10-29 audit, S-04). Accounts added since the pass began are read in the next one.
+  // Within the run, offsets and `first` count from the end (`at` turns one into a place in the set).
   const saved = await store.get<number>(START_KEY);
-  const first = rotateStart(saved, count);
-  const read = await readOrderSets(client, d, count > 0 ? [{ f: current, count }] : [], first, readEnd);
+  const at = (q: number) => count - 1 - q;
+  const first = Number.isInteger(saved) && saved! >= 0 && saved! < count ? at(saved!) : 0;
+  const read = await readOrderSets(client, d, count > 0 ? [{ f: current, count }] : [], first, readEnd, true);
   const entries: Entry[] = [...read.entries];
   // Older versions' orders, for their deadlines only, with the read time left.
   entries.push(...(await readOlderOrders(client, d, store, readEnd)));
@@ -253,6 +269,13 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
       actions.push(waiting(t, 'nonce refused'));
       return;
     }
+    // The session closed (or the calendar ran out) between the run's read and the fill: a closed market's wait, not a
+    // failure's backoff; the next run reads sessionClosed and holds the fill until it opens.
+    if (revertedWith(err, SESSION_CLOSED)) {
+      strike(backoff, t.key, now);
+      actions.push(waiting(t, 'market closed'));
+      return;
+    }
     strike(backoff, t.key, now, true);
     actions.push({ account: t.e.account, symbol: t.o.market.symbol, action: 'failed', chunk: t.chunk, reason: shortError(err) });
   };
@@ -286,6 +309,19 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
       console.error('[chunks] positions unreadable:', shortError(err));
     }
   }
+  /**
+   * Whether the factory says `o`'s next fill ends it instead (v11 checkFill: its market's guard now names another pool
+   * than the one the order was placed under). The account then refunds the order, so it is ended through NO_ROUTE once
+   * rather than quoted on a pool it can't fill on. False before v11, and when the answer can't be had (a fill key that
+   * isn't the keeper reverts NotKeeper; fillsOff holds those).
+   */
+  const poolReplaced = async (e: Entry, o: ChunkOrder): Promise<boolean> => {
+    if (e.version < CHECK_FILL_FROM_VERSION || o.guard === undefined) return false;
+    const live = await client
+      .readContract({ address: current.factory, abi: accountFactoryAbi, functionName: 'checkFill', args: [o.market.id, filler.address, BigInt(o.guard)], account: filler.address })
+      .catch(() => true);
+    return !live;
+  };
   const fills = new Map<string, number>();
   for (const t of due) {
     const { e, o, key } = t;
@@ -305,7 +341,8 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
       continue;
     }
     try {
-      if (orderEnds(o, snap.openCheck !== 'unlisted', read)) {
+      const ends = orderEnds(o, snap.openCheck !== 'unlisted', read) ? 'order ended' : (await poolReplaced(e, o)) ? 'pool replaced' : null;
+      if (ends) {
         if (fillsOff) {
           actions.push(waiting(t, fillsOff));
           continue;
@@ -313,10 +350,10 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
         const tx = fillChunkTx(e.account, o.market, 0n, NO_ROUTE);
         const txHash = await send(tx.to, tx.data, 'fill');
         delete backoff[key];
-        actions.push({ account: e.account, symbol: o.market.symbol, action: 'expired', chunk: t.chunk, txHash, reason: 'order ended' });
+        actions.push({ account: e.account, symbol: o.market.symbol, action: 'expired', chunk: t.chunk, txHash, reason: ends });
         continue;
       }
-      const reason = fillsOff ?? (!gate.fill ? (gate.reason ?? 'sequencer') : null) ?? holdReason(snap, sessionClosed);
+      const reason = fillsOff ?? (!gate.fill ? (gate.reason ?? 'sequencer') : null) ?? holdReason(snap, sessionClosed, feedsStopped);
       if (reason) {
         actions.push(waiting(t, reason));
         continue;
@@ -357,18 +394,24 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
   if (JSON.stringify(backoff) !== backoffBefore) await store.put(BACKOFF_KEY, backoff, 2 * BACKOFF_S);
   const stopped = Math.min(unfinished ?? Infinity, read.read < count ? read.read : Infinity);
   const stoppedAt = Number.isFinite(stopped) ? (first + stopped) % count : null;
-  const next = nextEntry(first, stoppedAt, count, !startReached);
-  if (count > 0 && next !== (saved ?? 0)) await store.put(START_KEY, next);
-  if (stoppedAt !== null) console.log(`${tag} budget spent at account ${stoppedAt + 1}/${count}`);
+  const next = at(nextEntry(first, stoppedAt, count, !startReached));
+  if (count > 0 && next !== saved) await store.put(START_KEY, next);
+  if (stoppedAt !== null) console.log(`${tag} budget spent at account ${at(stoppedAt) + 1}/${count}`);
   if (actions.length) {
     console.log(`${tag} ${actions.map((a) => `${a.symbol} ${a.chunk ?? ''} ${a.action}${a.reason ? ` (${a.reason})` : ''}${a.txHash ? ` ${a.txHash}` : ''}`).join(' | ')}`);
   }
   return actions;
 }
 
+/** Whether `err` (a send's estimate or call) reverted with the custom error whose selector is `selector`. */
+function revertedWith(err: unknown, selector: Hex): boolean {
+  const has = (x: unknown) => typeof x === 'string' && x.toLowerCase().startsWith(selector);
+  if (err instanceof BaseError && err.walk((e) => has((e as { data?: unknown }).data))) return true;
+  return String((err as Error)?.message ?? err).toLowerCase().includes(selector);
+}
+
 const waiting = (t: Task, reason: string): ChunkAction => ({ account: t.e.account, symbol: t.o.market.symbol, action: 'waiting', chunk: t.chunk, reason });
 
-/** Why the market holds every fill right now, or null: its exchange shut (v9), its price frozen or paused, its pool off. */
 /** How long ahead the operator hears that the factory's holiday calendar runs out (v10's calendarEnd). */
 export const CALENDAR_WARN_S = 30 * 86_400;
 
@@ -389,9 +432,25 @@ export function calendarAlert(end: bigint | null, now: number): OpsAlert | null 
   return { key: 'chunks:calendar', text, everyMs: 86_400_000 };
 }
 
-function holdReason(snap: MarketSnapshot, sessionClosed: boolean | null): string | null {
+/**
+ * Whether `chain`'s stock feeds have stopped for the weekend at `now` (unix s) while the factory still counts the
+ * session open: from KeeperChain.fridayFeedsStopUtcHour on a Friday (UTC) until its Saturday close.
+ */
+export function weekendFeedsStopped(chain: Pick<KeeperChain, 'fridayFeedsStopUtcHour'>, now: number): boolean {
+  if (chain.fridayFeedsStopUtcHour === null) return false;
+  const t = new Date(now * 1000);
+  return t.getUTCDay() === 5 && t.getUTCHours() >= chain.fridayFeedsStopUtcHour;
+}
+
+/**
+ * Why the market holds every fill right now, or null: its exchange shut (v9), or its chain's stock feeds stopped
+ * before that (weekendFeedsStopped); its price frozen or paused; its pool off.
+ */
+function holdReason(snap: MarketSnapshot, sessionClosed: boolean | null, feedsStopped: boolean): string | null {
   // An unreadable session flag counts as closed: a fill would revert SessionClosed.
   if (snap.guard?.session && sessionClosed !== false) return 'market closed';
+  // A fill would price against the feed's last round while the market trades on.
+  if (snap.guard?.session && feedsStopped) return 'feeds stopped for the weekend';
   const blocked = snap.openCheck !== null ? snap.openCheck !== 'ok' : snap.priceStale;
   if (blocked) return snap.openCheck === 'paused' ? 'price paused' : 'price frozen';
   if (snap.poolDeviationBps > Number(RECOVERED_BPS)) return `pool ${snap.poolDeviationBps} bps off the oracle`;
@@ -429,6 +488,8 @@ interface OrderSet {
 /**
  * The accounts of `sets`, end to end, a page at a time from `first` (wrapping) while `readEnd` allows, each with its
  * offset from `first`; `read` is how far it got. It stops at a page that can't be read (`failed`), for the next run.
+ * `backward` reads them from the last set's end to the first's start, `first` and the offsets counting from that end.
+ * An account read twice (moved within the set between two pages) is kept once.
  */
 async function readOrderSets(
   client: PublicClient,
@@ -436,21 +497,29 @@ async function readOrderSets(
   sets: readonly OrderSet[],
   first: number,
   readEnd: number,
+  backward = false,
 ): Promise<{ entries: Entry[]; read: number; failed: boolean }> {
+  const ordered = backward ? [...sets].reverse() : sets;
   const total = sets.reduce((n, s) => n + s.count, 0);
   const entries: Entry[] = [];
+  const seen = new Set<string>();
   let read = 0;
   while (read < total && Date.now() <= readEnd) {
     let start = (first + read) % total;
     let i = 0;
-    while (start >= sets[i]!.count) start -= sets[i++]!.count;
-    const { f, count } = sets[i]!;
+    while (start >= ordered[i]!.count) start -= ordered[i++]!.count;
+    const { f, count } = ordered[i]!;
     const len = Math.min(PAGE, total - read, count - start);
+    const from = backward ? count - start - len : start;
     try {
-      const page = await readOrderPage(client, d, f, start, len);
-      entries.push(...page.map(({ index, ...e }) => ({ ...e, offset: read + index })));
+      const page = await readOrderPage(client, d, f, from, len);
+      for (const { index, ...e } of backward ? page.reverse() : page) {
+        if (seen.has(e.account.toLowerCase())) continue;
+        seen.add(e.account.toLowerCase());
+        entries.push({ ...e, offset: read + (backward ? len - 1 - index : index) });
+      }
     } catch (err) {
-      console.error(`[chunks] v${f.version} accounts from ${start + 1} unreadable:`, shortError(err));
+      console.error(`[chunks] v${f.version} accounts from ${from + 1} unreadable:`, shortError(err));
       return { entries, read, failed: true };
     }
     read += len;
@@ -569,12 +638,13 @@ export function pruneBackoff(b: Backoff, now: number): Backoff {
 
 /**
  * The highest LTV (WAD) a fill may leave the position at: the order's ceiling, never past Morpho's liquidation line or
- * the point where the market's trims start (a fill there would only be trimmed back, at the owner's cost).
+ * TRIM_LINE_MARGIN under the point where the market's trims start (a fill there would only be trimmed back, at the
+ * owner's cost), the line the factory's checkLtv holds every fill to.
  */
 export function ltvCeiling(snap: Pick<MarketSnapshot, 'market'> & Partial<Pick<MarketSnapshot, 'trims'>>, o: Pick<ChunkOrder, 'maxLtv'>): bigint {
   let ceiling = snap.market.params.lltv;
   if (o.maxLtv > 0n && o.maxLtv < ceiling) ceiling = o.maxLtv;
-  const line = snap.trims?.preLltv;
+  const line = snap.trims ? snap.trims.preLltv - TRIM_LINE_MARGIN : undefined;
   if (line !== undefined && line < ceiling) ceiling = line;
   return ceiling;
 }

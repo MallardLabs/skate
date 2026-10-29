@@ -12,7 +12,10 @@ export interface Env {
   KEEPER_RPC_URL?: string;
   /**
    * The Base mirror keeper (src/mirror): Base mainnet RPCs it reads the markets it copies from, and Base Sepolia RPCs
-   * it signs on (the first entry only). Comma-separated lists; unset = public defaults.
+   * it signs on. Base Sepolia's signing reads and sends go to the first entry (Base's own), then to the others in order
+   * when it fails, as it refuses Cloudflare's egress about half the time (keeper/chains.ts BASE_SEPOLIA): so unlike
+   * Robinhood Chain testnet, a third-party entry can answer what the keeper signs over there. Gas and fee caps and the
+   * contracts' own checks bound that. Comma-separated lists; unset = public defaults.
    */
   BASE_RPC_URL?: string;
   BASE_SEPOLIA_RPC_URL?: string;

@@ -3,10 +3,11 @@
 // keeper's own position stands in for both), and charges mainnet's borrow rate. Testers borrow on top, as they would
 // on mainnet: what they can borrow is what mainnet has free, less what other testers already took.
 
-/** A feed round: answer and the time its source published it (unix seconds). */
+/** A feed round: answer, the time its source published it (unix seconds), and the feed's decimals. */
 export interface Round {
   answer: bigint;
   updatedAt: bigint;
+  decimals: number;
 }
 
 /** The most a feed may move in one copy before the keeper refuses it as a bad read (25%). */
@@ -18,9 +19,14 @@ export type FeedDecision =
 
 /**
  * Copy mainnet's round when it is newer than the testnet feed's, stamped with mainnet's publish time (never past the
- * testnet block, which the mock feed would refuse), so the testnet feed goes stale exactly when mainnet's does.
+ * testnet block, which the mock feed would refuse), so the testnet feed goes stale exactly when mainnet's does. Never
+ * into a feed with other decimals: the testnet oracle scales the answer by the mock's, and a first copy into an empty
+ * feed has no earlier round for the 25% check (as keeper/decide.ts decideUpdate refuses it on Robinhood Chain).
  */
 export function decideFeed(mainnet: Round, testnet: Round, blockTimestamp: bigint): FeedDecision {
+  if (mainnet.decimals !== testnet.decimals) {
+    return { update: false, reason: `decimals mismatch (mainnet ${mainnet.decimals}, testnet ${testnet.decimals})` };
+  }
   if (mainnet.updatedAt <= testnet.updatedAt) return { update: false, reason: 'no newer mainnet round' };
   if (mainnet.answer <= 0n) return { update: false, reason: 'mainnet answer not positive' };
   if (testnet.answer > 0n) {

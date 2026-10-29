@@ -100,6 +100,21 @@ describe('keeper sends sign for the chain they go to', () => {
     expect(f.signed.map((t) => t.chainId)).toEqual([84532]);
   });
 
+  it("Base Sepolia: tips at least BASE_SEPOLIA.minTipWei, as Base's sequencer orders by tip; Robinhood Chain none (2026-10-29 lead b)", async () => {
+    for (const chain of [BASE_SEPOLIA, ROBINHOOD_TESTNET]) {
+      forgetKeeperRpcFailures();
+      const s = fakeState(testDeployment());
+      const f = filling(s, { [PRIMARY]: {} }, {});
+      vi.stubGlobal('fetch', f.fetch);
+      const { send } = chainSigningSender({ KEEPER_PK, TESTNET_RPC_URL: PRIMARY, BASE_SEPOLIA_RPC_URL: PRIMARY }, privateKeyToAccount(KEEPER_PK), chain);
+      await send('0x00000000000000000000000000000000000fee01', encodeFunctionData({ abi: FEED_ABI, functionName: 'setAnswer', args: [1n, 1n] }), 'feed');
+      const [tx] = f.signed;
+      expect(tx!.maxPriorityFeePerGas ?? 0n).toBe(chain === BASE_SEPOLIA ? 1_000_000n : 0n);
+      expect(tx!.maxFeePerGas! - (tx!.maxPriorityFeePerGas ?? 0n)).toBeGreaterThan(0n); // the base fee's room is kept
+      expect(tx!.maxFeePerGas).toBeLessThanOrEqual(MAX_FEE_PER_GAS);
+    }
+  });
+
   it('every keeper chain signs with its own id', async () => {
     for (const chain of [ROBINHOOD_TESTNET, BASE_SEPOLIA]) {
       forgetKeeperRpcFailures();

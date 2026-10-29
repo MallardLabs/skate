@@ -121,6 +121,8 @@ describe('trims on Base Sepolia', () => {
 
 describe('chunk fills on Base Sepolia', () => {
   it('fill with KEEPER_PK and keep the sequencer gate and cursors under the chain', async () => {
+    // A Wednesday: on a Friday evening Base's stock fills wait for the weekend (chunks/run.ts weekendFeedsStopped).
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-28T15:00:00Z'));
     const s = fakeState(testDeployment());
     s.now = BigInt(Math.floor(Date.now() / 1000));
     addAccount(s, A);

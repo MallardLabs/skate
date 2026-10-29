@@ -6,7 +6,7 @@ const LLTV = 625_000_000_000_000_000n;
 
 describe('decideFeed', () => {
   it('copies a newer mainnet round with its publish time', () => {
-    expect(decideFeed({ answer: 21_500_000_000n, updatedAt: 1_000n }, { answer: 21_400_000_000n, updatedAt: 900n }, 1_100n)).toEqual({
+    expect(decideFeed({ answer: 21_500_000_000n, updatedAt: 1_000n, decimals: 8 }, { answer: 21_400_000_000n, updatedAt: 900n, decimals: 8 }, 1_100n)).toEqual({
       update: true,
       answer: 21_500_000_000n,
       publishedAt: 1_000n,
@@ -14,17 +14,23 @@ describe('decideFeed', () => {
   });
 
   it('leaves the feed alone until mainnet publishes past it (a frozen weekend stays frozen)', () => {
-    expect(decideFeed({ answer: 1n, updatedAt: 900n }, { answer: 1n, updatedAt: 950n }, 2_000n).update).toBe(false);
+    expect(decideFeed({ answer: 1n, updatedAt: 900n, decimals: 8 }, { answer: 1n, updatedAt: 950n, decimals: 8 }, 2_000n).update).toBe(false);
   });
 
   it('never stamps past the testnet block', () => {
-    const d = decideFeed({ answer: 100n, updatedAt: 1_200n }, { answer: 100n, updatedAt: 900n }, 1_100n);
+    const d = decideFeed({ answer: 100n, updatedAt: 1_200n, decimals: 8 }, { answer: 100n, updatedAt: 900n, decimals: 8 }, 1_100n);
     expect(d).toEqual({ update: true, answer: 100n, publishedAt: 1_100n });
   });
 
+  it("refuses a round whose decimals aren't the testnet feed's (2026-10-29 T-04)", () => {
+    // 18-decimal mainnet answer into an 8-decimal mock feed with no round yet: off by 1e10, and nothing else catches it.
+    const d = decideFeed({ answer: 230n * 10n ** 18n, updatedAt: 1_000n, decimals: 18 }, { answer: 0n, updatedAt: 0n, decimals: 8 }, 1_100n);
+    expect(d).toEqual({ update: false, reason: 'decimals mismatch (mainnet 18, testnet 8)' });
+  });
+
   it('refuses a move over 25% as a bad read', () => {
-    expect(decideFeed({ answer: 130n, updatedAt: 1_000n }, { answer: 100n, updatedAt: 900n }, 1_100n).update).toBe(false);
-    expect(decideFeed({ answer: 124n, updatedAt: 1_000n }, { answer: 100n, updatedAt: 900n }, 1_100n).update).toBe(true);
+    expect(decideFeed({ answer: 130n, updatedAt: 1_000n, decimals: 8 }, { answer: 100n, updatedAt: 900n, decimals: 8 }, 1_100n).update).toBe(false);
+    expect(decideFeed({ answer: 124n, updatedAt: 1_000n, decimals: 8 }, { answer: 100n, updatedAt: 900n, decimals: 8 }, 1_100n).update).toBe(true);
   });
 });
 

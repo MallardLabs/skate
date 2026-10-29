@@ -1,10 +1,12 @@
-import { oracleAmountOut } from '@skate/sdk';
+import { accountFactoryAbi, oracleAmountOut, TRIM_LINE_MARGIN, type MarketSnapshot } from '@skate/sdk';
 import { privateKeyToAccount } from 'viem/accounts';
-import { zeroAddress, type Address, type Hex } from 'viem';
+import { encodeErrorResult, zeroAddress, type Address, type Hex } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearMemoryCache } from '../src/cache';
-import { BACKOFF_S, runChunks, type Backoff } from '../src/chunks/run';
+import { BACKOFF_S, ltvCeiling, runChunks, WAIT_BACKOFF_S, type Backoff } from '../src/chunks/run';
 import { forgetKeeperRpcFailures } from '../src/keeper/chain';
+import { BASE_SEPOLIA, ROBINHOOD_TESTNET, type KeeperChain } from '../src/keeper/chains';
+import { robinhoodTestnet } from 'viem/chains';
 import { asKv, fakeKv } from './fake-kv';
 import {
   acct,
@@ -21,6 +23,7 @@ import {
   testDeployment,
   THIRD,
   type FakeState,
+  Revert,
 } from './keeper-fake-chain';
 
 const lc = (a: string) => a.toLowerCase();
@@ -124,6 +127,19 @@ describe('fills stop short of the trim line (B:L-5)', () => {
   });
 });
 
+describe("the factory's trim line margin (2026-10-29 S-08)", () => {
+  it('keeps a fill TRIM_LINE_MARGIN under where trims start, as the factory does', () => {
+    const s = chainNow();
+    const market = marketOf(s, 'NVDA');
+    const preLltv = market.params.lltv - 3n * 10n ** 16n;
+    const snap = { market, trims: { address: market.preLiquidation, preLltv } } as unknown as MarketSnapshot;
+    expect(ltvCeiling(snap, { maxLtv: 0n })).toBe(preLltv - TRIM_LINE_MARGIN);
+    // An order ceiling inside the margin is lowered too; one under it stands.
+    expect(ltvCeiling(snap, { maxLtv: preLltv - TRIM_LINE_MARGIN / 2n })).toBe(preLltv - TRIM_LINE_MARGIN);
+    expect(ltvCeiling(snap, { maxLtv: preLltv - 2n * TRIM_LINE_MARGIN })).toBe(preLltv - 2n * TRIM_LINE_MARGIN);
+  });
+});
+
 describe('an unreadable market (A:H626)', () => {
   it("waits without a failure's backoff", async () => {
     const s = withOrder();
@@ -219,6 +235,69 @@ describe('account v9 (v9-support)', () => {
     const { actions } = await run(s);
     expect(fills(s).map((t) => t.to)).toEqual([lc(B)]);
     expect(actions.find((x) => x.symbol === 'NVDA')).toMatchObject({ action: 'waiting', reason: 'market closed' });
+  });
+});
+
+describe("Base's stock feeds stop on Friday evening, before the factory's session closes (2026-10-29 T-01)", () => {
+  /** Base Sepolia's settings, on the fake chain (which answers as chain 46630). */
+  const FAKE_BASE: KeeperChain = { ...BASE_SEPOLIA, chain: robinhoodTestnet, readUrls: () => [PRIMARY], signingUrl: () => PRIMARY, signingUrls: () => [PRIMARY] };
+  /** A v9 account with a due NVDA (stock) order and a due cbBTC order in another, at `iso` (UTC). */
+  async function fridayRun(chain: KeeperChain, iso: string) {
+    const ms = Date.parse(iso);
+    vi.spyOn(Date, 'now').mockImplementation(() => ms);
+    const s = withOrder({ version: 9 }); // its clock at the worker's
+    addAccount(s, B);
+    setPosition(s, 'cbBTC', B, 10n ** 8n, 4_000n);
+    addOrder(s, B, 'cbBTC');
+    vi.stubGlobal('fetch', fakeFetch(s, { [PRIMARY]: {} }));
+    const actions = await runChunks({ KEEPER_PK, TESTNET_RPC_URL: PRIMARY, KEEPER: asKv(fakeKv()) } as never, { chain, deployment: s.d });
+    return { s, actions };
+  }
+
+  it('holds stock fills on Base from Friday 20:00 UTC, while the factory still counts the session open', async () => {
+    const { s, actions } = await fridayRun(FAKE_BASE, '2026-10-30T21:00:00Z');
+    expect(fills(s).map((t) => t.to)).toEqual([lc(B)]);
+    expect(actions.find((x) => x.symbol === 'NVDA')).toMatchObject({ action: 'waiting', reason: 'feeds stopped for the weekend' });
+  });
+
+  it('fills them on Base before then, and on Robinhood Chain, whose feeds run to the close', async () => {
+    expect(fills((await fridayRun(FAKE_BASE, '2026-10-30T19:59:00Z')).s)).toHaveLength(2);
+    expect(fills((await fridayRun(ROBINHOOD_TESTNET, '2026-10-30T21:00:00Z')).s)).toHaveLength(2);
+  });
+});
+
+describe('contracts v11: a replaced pool ends an order, and SessionClosed is a wait (2026-10-29)', () => {
+  it("ends an order whose market's guard moved to another pool, once, without quoting it", async () => {
+    const s = withOrder({ version: 11 });
+    s.factories.get(lc(s.d.accounts!.factory))!.poolReplaced = new Set(['NVDA']);
+    const { actions } = await run(s);
+    const [fill] = fills(s);
+    expect(fills(s)).toHaveLength(1);
+    expect((fill!.args[2] as { target: Address }).target).toBe(zeroAddress);
+    expect(actions).toEqual([expect.objectContaining({ action: 'expired', reason: 'pool replaced' })]);
+  });
+
+  it("fills as usual on v11 while the pool is the order's, and asks v10 (which has no checkFill) nothing", async () => {
+    for (const version of [11, 10]) {
+      const s = withOrder({ version });
+      await run(s);
+      expect((fills(s)[0]!.args[2] as { target: Address }).target).not.toBe(zeroAddress);
+      expect(s.calls.some((c) => c.fn === 'checkFill')).toBe(version === 11);
+    }
+  });
+
+  it('waits, without a failure, when the session closes between its read and the fill', async () => {
+    const s = withOrder({ version: 11 });
+    const gas = s.gas;
+    s.gas = (to, fn, args) => {
+      if (fn === 'fillChunk') throw new Revert(encodeErrorResult({ abi: accountFactoryAbi, errorName: 'SessionClosed' }));
+      return gas(to, fn, args);
+    };
+    const { actions, kv } = await run(s);
+    expect(fills(s)).toEqual([]);
+    expect(actions).toEqual([expect.objectContaining({ action: 'waiting', reason: 'market closed' })]);
+    const [entry] = Object.values(backoffOf(kv));
+    expect(entry!.until - Number(s.now)).toBeLessThanOrEqual(WAIT_BACKOFF_S);
   });
 });
 

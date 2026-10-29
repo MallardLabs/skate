@@ -112,6 +112,63 @@ describe('a change that lands while the alerts run reads the chain', () => {
     expect(kv.ops.filter((o) => o.startsWith('get sub:'))).toEqual([]);
   });
 
+  /** Linked a second ago: the run first applies the wallet's unlinked: and level: records to it. */
+  const subscribeNow = () => putSubscription(asKv(kv), { chatId: 1, address: ADDRESS, threshold: 1.15, below: {}, linkedAt: now - 1_000 });
+  /** Runs `during` as the run reads the wallet's level: record (KV's list() can also still show a key just deleted). */
+  const whileApplying = (during: () => Promise<unknown>) => {
+    const get = kv.get;
+    kv.get = async (key) => {
+      if (key.startsWith('level:')) {
+        kv.get = get;
+        await during();
+      }
+      return get(key);
+    };
+  };
+
+  it("a /stop on a just-linked subscription isn't undone by the level change the run applies (2026-10-29 S-03)", async () => {
+    await subscribeNow();
+    await kv.put(`level:${ADDRESS}`, JSON.stringify({ threshold: 1.05, at: now - 500 }), { expirationTtl: CHANGE_TTL_S });
+    whileApplying(() => webhook({ message: { chat: { id: 1 }, text: '/stop' } }));
+    health.positions.set(ADDRESS, at(1.04));
+    await runAlerts(env, now);
+    expect(sent).toEqual([]);
+    expect(await getSubscription(asKv(kv), 1)).toBeNull();
+  });
+
+  it('a new link in a just-linked chat stays when the run applies an unlink to the old one (2026-10-29 S-03)', async () => {
+    await subscribeNow();
+    await kv.put(`unlinked:${ADDRESS}`, String(now - 500), { expirationTtl: CHANGE_TTL_S });
+    whileApplying(() => putSubscription(asKv(kv), { chatId: 1, address: ADDRESS, threshold: 1.25, below: {}, linkedAt: now }));
+    await runAlerts(env, now);
+    expect(await getSubscription(asKv(kv), 1)).toMatchObject({ threshold: 1.25, linkedAt: now });
+  });
+
+  /** Runs `after` once the next list() has answered: KV's list() can still show a key changed in the last minute. */
+  const afterList = (after: () => Promise<unknown>) => {
+    const list = kv.list;
+    kv.list = async (opts) => {
+      const page = await list(opts);
+      kv.list = list;
+      await after();
+      return page;
+    };
+  };
+
+  it("a signed level change doesn't bring back a chat that just stopped (2026-10-29 lead)", async () => {
+    await subscribe(1);
+    afterList(() => webhook({ message: { chat: { id: 1 }, text: '/stop' } }));
+    expect(await setThresholdOf(asKv(kv), ADDRESS, 1.05, now)).toBe(0);
+    expect(await getSubscription(asKv(kv), 1)).toBeNull();
+  });
+
+  it('a signed level change still reaches a chat whose alert state the cron just wrote', async () => {
+    await subscribe(1);
+    afterList(async () => putSubscription(asKv(kv), { ...(await getSubscription(asKv(kv), 1))!, below: { MSTR: now } }));
+    expect(await setThresholdOf(asKv(kv), ADDRESS, 1.05, now)).toBe(1);
+    expect(await getSubscription(asKv(kv), 1)).toMatchObject({ threshold: 1.05, below: {} });
+  });
+
   it("/status renewing the subscription meanwhile doesn't hold the alert back", async () => {
     await subscribe(1);
     health.positions.set(ADDRESS, at(1.04));

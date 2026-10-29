@@ -10,7 +10,7 @@ import {
   type SkateDeployment,
   type UserPosition,
 } from '@skate/sdk';
-import { createPublicClient, type Address, type PublicClient } from 'viem';
+import { createPublicClient, numberToHex, type Address, type PublicClient, type Transport } from 'viem';
 import type { Env } from '../env';
 import { publicTransport } from '../http';
 import { keeperTransport, shortError } from '../keeper/chain';
@@ -49,13 +49,36 @@ export function alertsReader(env: Env, chain: KeeperChain = ROBINHOOD_TESTNET): 
 }
 
 /**
+ * The gas each signature check's eth_call may use. An ERC-6492 signature carries a factory call the check runs first
+ * (deploying the wallet), and anyone can send one: this keeps what it can cost the RPC small. A smart wallet's deploy
+ * and isValidSignature take a few hundred thousand.
+ */
+export const VERIFY_GAS = 3_000_000n;
+
+/**
  * A client over one of `chain`'s read RPCs (`url`) alone, with no retries, for deciding whether a contract wallet signed
  * (ERC-1271, ERC-6492). routes.ts signatureValid takes the chain's own RPC's answer (the first read URL), else two of
  * the others agreeing, so no single third-party fallback says yes. Never the keeper's private RPC: anyone can ask for a
- * check, and that quota is the keeper's.
+ * check, and that quota is the keeper's. Every eth_call it makes carries VERIFY_GAS (viem's verifyMessage takes no gas
+ * of its own).
  */
 export function alertsVerifier(url: string, chain: KeeperChain = ROBINHOOD_TESTNET): PublicClient {
-  return createPublicClient({ chain: chain.chain, transport: publicTransport(url) }) as PublicClient;
+  return createPublicClient({ chain: chain.chain, transport: gasCapped(publicTransport(url), VERIFY_GAS) }) as PublicClient;
+}
+
+/** `transport` with every eth_call's gas set to `gas`. */
+function gasCapped(transport: Transport, gas: bigint): Transport {
+  return (params) => {
+    const t = transport(params);
+    const request = (async (args: Parameters<typeof t.request>[0], options?: Parameters<typeof t.request>[1]) => {
+      const p = args.params as unknown[] | undefined;
+      if (args.method === 'eth_call' && Array.isArray(p) && p[0] && typeof p[0] === 'object') {
+        return t.request({ ...args, params: [{ ...(p[0] as object), gas: numberToHex(gas) }, ...p.slice(1)] }, options);
+      }
+      return t.request(args, options);
+    }) as typeof t.request;
+    return { ...t, request };
+  };
 }
 
 /**

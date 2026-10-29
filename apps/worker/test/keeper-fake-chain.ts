@@ -127,6 +127,8 @@ export interface FakeFactory {
   unreadable?: boolean;
   /** accountsPage reverts for a start at or past this index. */
   failPagesFrom?: number;
+  /** v11: market symbols whose guard now names another pool than their orders were placed under (checkFill false). */
+  poolReplaced?: Set<string>;
 }
 
 export interface SentTx {
@@ -401,6 +403,11 @@ function answer(s: FakeState, to: string, data: Hex, liar: Liar | undefined, url
     }
     case 'keeper':
       return r(fac?.keeper ?? ZERO);
+    case 'checkFill': {
+      if (!fac || fac.version < 11) throw new Revert();
+      const symbol = market(a![0])!.symbol;
+      return r((fac.listed?.[symbol] ?? true) && !fac.poolReplaced?.has(symbol));
+    }
     case 'sessionClosed':
       if (!fac || fac.version < 9) throw new Revert();
       return r(!!fac.sessionClosed);
@@ -668,6 +675,30 @@ async function rpc(s: FakeState, ep: Endpoint, url: string, method: string, para
         logsBloom: `0x${'00'.repeat(256)}`,
         status: s.reverted.has(hash) ? '0x0' : '0x1',
         type: '0x2',
+      };
+    }
+    case 'eth_getTransactionByHash': {
+      // keeper/send.ts asks after a failed send whether the chain took it anyway.
+      const tx = s.sent.find((t) => t.hash === params[0]);
+      if (!tx) return null;
+      return {
+        hash: tx.hash,
+        blockNumber: numberToHex(s.head),
+        blockHash: keccak256(toHex(`block${s.head}`)),
+        transactionIndex: '0x0',
+        from: tx.from,
+        to: tx.to,
+        nonce: numberToHex(tx.nonce),
+        gas: numberToHex(tx.gas),
+        maxFeePerGas: numberToHex(tx.maxFeePerGas),
+        maxPriorityFeePerGas: '0x0',
+        value: '0x0',
+        input: '0x',
+        type: '0x2',
+        chainId: numberToHex(46630),
+        v: '0x0',
+        r: '0x1',
+        s: '0x1',
       };
     }
     case 'eth_getLogs':

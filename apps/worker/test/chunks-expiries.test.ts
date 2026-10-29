@@ -1,3 +1,4 @@
+import type { Address } from 'viem';
 import { robinhoodTestnet } from 'viem/chains';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearMemoryCache } from '../src/cache';
@@ -98,21 +99,69 @@ describe('past-deadline orders and due fills share the run (2026-10-24 lead 8)',
 describe('the cursor when other accounts spent the budget (2026-10-24 lead 8)', () => {
   it("stays on the run's first account when no send reached it", async () => {
     const s = fakeState(testDeployment());
-    addAccount(s, A);
-    setPosition(s, 'NVDA', A, 100n * 10n ** 18n, 4_000n);
-    addOrder(s, A, 'NVDA');
-    // Twelve accounts after it whose fills have waited longer: they go first, and use the budget up.
+    // Twelve accounts read after it (the set is read from its end) whose fills have waited longer: they go first, and
+    // use the budget up.
     for (let i = 0; i < 12; i++) {
       const b = acct(0xb000 + i);
       addAccount(s, b);
       setPosition(s, 'NVDA', b, 100n * 10n ** 18n, 4_000n);
       addOrder(s, b, 'NVDA', { lastFill: Number(s.now) - 600 });
     }
+    addAccount(s, A);
+    setPosition(s, 'NVDA', A, 100n * 10n ** 18n, 4_000n);
+    addOrder(s, A, 'NVDA');
     slowChain(s, 4_000);
     const kv = fakeKv();
     await run(s, kv);
     expect(sends(s).some((t) => t.to === lc(A))).toBe(false);
-    expect(kv.store.get('chunks:start:v2')?.value ?? '0').toBe('0');
+    // A's place in the set, the last.
+    expect(kv.store.get('chunks:start:v3')?.value).toBe('12');
+  });
+
+  it('reads every account the set holds all pass, though the factory moves its last account into a gap (2026-10-29 S-04)', async () => {
+    // 800 accounts with an order, two pages (400) a run: a pass is two runs. The last one's fill is due.
+    const s = fakeState(testDeployment());
+    const fac = s.factories.get(lc(s.d.accounts!.factory))!;
+    for (let i = 0; i < 800; i++) {
+      const a = acct(0x40000 + i);
+      addAccount(s, a);
+      addOrder(s, a, 'NVDA', { lastFill: Number(s.now) });
+    }
+    const last = fac.withOrders[799]!;
+    setPosition(s, 'NVDA', last, 100n * 10n ** 18n, 4_000n);
+    s.orders.get(lc(last))![0]!.order.lastFill = Number(s.now) - 120;
+    // Each page read takes 6 s of the 10 s read budget.
+    let ms = Number(s.now) * 1000;
+    vi.spyOn(Date, 'now').mockImplementation(() => ms);
+    const inner = fakeFetch(s, { [PRIMARY]: {} });
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const pages = s.calls.filter((c) => c.fn === 'accountsWithOrdersPage').length;
+      const res = await inner(input, init);
+      ms += 6_000 * (s.calls.filter((c) => c.fn === 'accountsWithOrdersPage').length - pages);
+      return res;
+    });
+    const kv = fakeKv();
+    const readBy: Address[][] = [];
+    const runOnce = async () => {
+      const set = [...fac.withOrders];
+      const from = s.calls.length;
+      await run(s, kv);
+      readBy.push(
+        s.calls.slice(from).filter((c) => c.fn === 'accountsWithOrdersPage').flatMap((c) => {
+          const [start, count] = (JSON.parse(c.args!) as string[]).map(Number) as [number, number];
+          return set.slice(start, start + count);
+        }),
+      );
+      return set;
+    };
+    const before = await runOnce();
+    // One the first run read loses its last order: the factory moves its last account into the gap.
+    const gap = fac.withOrders.findIndex((a) => readBy[0]!.includes(a) && a !== last);
+    fac.withOrders[gap] = fac.withOrders.pop()!;
+    const after = await runOnce();
+    const read = new Set(readBy.flat().map(lc));
+    expect(before.filter((a) => after.includes(a) && !read.has(lc(a)))).toEqual([]);
+    expect(sends(s).filter((t) => t.fn === 'fillChunk').map((t) => t.to)).toEqual([lc(last)]);
   });
 
   it('moves one on from an account that was reached and ate the budget, and stays on one that was not', () => {

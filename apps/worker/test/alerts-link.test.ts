@@ -1,9 +1,10 @@
-import { encodeAbiParameters } from 'viem';
+import { encodeAbiParameters, serializeErc6492Signature } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LINK_RATE_LIMIT, SIGNED_BODY_MAX_BYTES } from '../src/alerts/config';
 import { alertsMessage, LINK_SIGNATURE_MAX_S, type AlertsNonceResponse } from '../src/alerts/message';
 import { resetIsolateLimits } from '../src/alerts/limits';
+import { VERIFY_GAS } from '../src/alerts/chain';
 import { alertsFetch } from '../src/alerts/routes';
 import { consumeLink } from '../src/alerts/store';
 import type { Env } from '../src/env';
@@ -165,6 +166,30 @@ describe('POST /v1/alerts/telegram/link', () => {
     const fields2 = { ...fields, nonce: n2.nonce, expires: n2.expires };
     const body2 = { ...body, nonce: n2.nonce, expires: n2.expires, signature: await wallet.signMessage({ message: alertsMessage(fields2) }) };
     expect((await post('/v1/alerts/telegram/link', body2)).status).toBe(200);
+  });
+
+  it('caps the gas of every signature check, as an ERC-6492 one runs code the signer chose (2026-10-29 lead)', async () => {
+    const calls: { gas?: string }[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const c = JSON.parse(String(init?.body));
+      const answer = (x: { id: number; method: string; params: [{ gas?: string }] }) => {
+        if (x.method === 'eth_call') calls.push(x.params[0]);
+        // The Safe has code; the wallet that isn't deployed yet has none.
+        const code = String(x.params[0]).toLowerCase() === SAFE ? '0x6080604052' : '0x';
+        return { jsonrpc: '2.0', id: x.id, result: x.method === 'eth_getCode' ? code : encodeAbiParameters([{ type: 'bool' }], [true]) };
+      };
+      return Response.json(Array.isArray(c) ? c.map(answer) : answer(c));
+    });
+    for (const address of [SAFE, other.address]) {
+      const n = await nonce();
+      const fields = { action: 'link' as const, domain: DOMAIN, chainId: n.chainId, address, threshold: 1.15, nonce: n.nonce, expires: n.expires };
+      const signed = await wallet.signMessage({ message: alertsMessage(fields) });
+      // For the undeployed one, ERC-6492: the factory call that would deploy it, which the check runs first.
+      const signature = address === SAFE ? signed : serializeErc6492Signature({ address: SAFE, data: '0xdeadbeef', signature: signed });
+      expect((await post('/v1/alerts/telegram/link', { address, threshold: 1.15, domain: DOMAIN, nonce: n.nonce, expires: n.expires, signature })).status).toBe(200);
+    }
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+    for (const c of calls) expect(BigInt(c.gas ?? 'NaN')).toBe(VERIFY_GAS);
   });
 
   it("answers 503 when a contract wallet's check can't reach the chain", async () => {

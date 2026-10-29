@@ -28,6 +28,7 @@ const RECEIPT_TIMEOUT_MS = 20_000;
 const FEED_ABI = parseAbi([
   'function latestRoundData() view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)',
   'function setAnswer(int256 answer, uint256 publishedAt)',
+  'function decimals() view returns (uint8)',
 ]);
 const MP = '(address loanToken, address collateralToken, address oracle, address irm, uint256 lltv)';
 const MARKET = '(uint128 totalSupplyAssets, uint128 totalSupplyShares, uint128 totalBorrowAssets, uint128 totalBorrowShares, uint128 lastUpdate, uint128 fee)';
@@ -123,7 +124,7 @@ const MAINNET_LAG_BLOCKS = 30n;
 /** The shared block sits this far under the heads, so every node behind a load-balanced RPC has it. */
 const MAINNET_MARGIN_BLOCKS = 2n;
 
-const roundKey = (r: Round) => `${r.answer}:${r.updatedAt}`;
+const roundKey = (r: Round) => `${r.answer}:${r.updatedAt}:${r.decimals}`;
 const totalsKey = (t: Totals) => `${t.supply}:${t.borrow}:${t.rate}`;
 
 /**
@@ -176,10 +177,13 @@ async function readView(client: PublicClient, d: SkateDeployment, blockNumber: b
   const morpho = d.mirror!.morpho;
   const ms = d.markets.filter((m) => m.mirror);
   // Feeds one at a time, not through Multicall3: some only answer readers they allow (deSPXA's NAV feed is "tolled":
-  // its Morpho oracle and plain eth_calls, not Multicall3).
+  // its Morpho oracle and plain eth_calls, not Multicall3). Each with its decimals, which decideFeed compares.
   const readFeed = (address: Address) =>
-    client.readContract({ address, abi: FEED_ABI, functionName: 'latestRoundData', blockNumber }).then(
-      (r): Round => ({ answer: r[1], updatedAt: r[3] }),
+    Promise.all([
+      client.readContract({ address, abi: FEED_ABI, functionName: 'latestRoundData', blockNumber }),
+      client.readContract({ address, abi: FEED_ABI, functionName: 'decimals', blockNumber }),
+    ]).then(
+      ([r, decimals]): Round => ({ answer: r[1], updatedAt: r[3], decimals }),
       () => undefined,
     );
   const [loanRound, rounds, reads] = await Promise.all([
@@ -260,8 +264,10 @@ async function readTestnet(client: PublicClient, d: SkateDeployment, keeper: Add
       { address: loan.address, abi: MIRROR_ABI, functionName: 'balanceOf', args: [keeper] },
       { address: loan.address, abi: MIRROR_ABI, functionName: 'allowance', args: [keeper, d.morpho] },
       { address: d.irm, abi: MIRROR_ABI, functionName: 'MAX_RATE' },
+      { address: loan.feed, abi: FEED_ABI, functionName: 'decimals' },
       ...ms.flatMap((m) => [
         { address: m.collateral.feed, abi: FEED_ABI, functionName: 'latestRoundData' },
+        { address: m.collateral.feed, abi: FEED_ABI, functionName: 'decimals' },
         { address: d.morpho, abi: morphoAbi, functionName: 'market', args: [m.id] },
         { address: d.morpho, abi: morphoAbi, functionName: 'position', args: [m.id, keeper] },
         { address: d.irm, abi: MIRROR_ABI, functionName: 'rateOf', args: [m.id] },
@@ -273,27 +279,27 @@ async function readTestnet(client: PublicClient, d: SkateDeployment, keeper: Add
       ]),
     ] as never[],
   });
-  const asRound = (r: unknown): Round => ({ answer: (r as readonly bigint[])[1]!, updatedAt: (r as readonly bigint[])[3]! });
+  const asRound = (r: unknown, decimals: unknown): Round => ({ answer: (r as readonly bigint[])[1]!, updatedAt: (r as readonly bigint[])[3]!, decimals: decimals as number });
   const markets = new Map<string, TestnetMarket>();
   ms.forEach((m, i) => {
-    const at = 4 + i * 7;
-    const t = reads[at + 1] as readonly bigint[];
-    const rate = reads[at + 3] as bigint;
-    const p = reads[at + 2] as readonly bigint[];
+    const at = 5 + i * 8;
+    const t = reads[at + 2] as readonly bigint[];
+    const rate = reads[at + 4] as bigint;
+    const p = reads[at + 3] as readonly bigint[];
     markets.set(m.symbol, {
-      round: asRound(reads[at]),
+      round: asRound(reads[at], reads[at + 1]),
       state: accrue({ totalSupplyAssets: t[0]!, totalSupplyShares: t[1]!, totalBorrowAssets: t[2]!, totalBorrowShares: t[3]!, lastUpdate: t[4]!, fee: t[5]! }, rate, now),
       rate,
       supplyShares: p[0]!,
       borrowShares: p[1]!,
       collateral: p[2]!,
-      price: reads[at + 4] as bigint,
-      multiplier: m.b20 ? (reads[at + 5] as bigint) : null,
-      collateralAllowance: reads[at + 6] as bigint,
+      price: reads[at + 5] as bigint,
+      multiplier: m.b20 ? (reads[at + 6] as bigint) : null,
+      collateralAllowance: reads[at + 7] as bigint,
     });
   });
   return {
-    loanRound: asRound(reads[0]),
+    loanRound: asRound(reads[0], reads[4]),
     loanBalance: reads[1] as bigint,
     loanAllowance: reads[2] as bigint,
     maxRate: reads[3] as bigint,
@@ -365,7 +371,11 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
       continue;
     }
     const dec = decideFeed(f.mainnet, f.testnet, now);
-    if (!dec.update) continue;
+    if (!dec.update) {
+      // Other decimals are a deploy to fix by hand, not a wait: said every run.
+      if (f.mainnet.decimals !== f.testnet.decimals) actions.push({ market: f.market, action: 'feed', error: dec.reason });
+      continue;
+    }
     await act(f.market, 'feed', f.feed, encodeFunctionData({ abi: FEED_ABI, functionName: 'setAnswer', args: [dec.answer, dec.publishedAt] }), 'feed', String(dec.answer));
   }
 

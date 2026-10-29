@@ -1,7 +1,7 @@
 // The Base mirror signs mainnet's values only where two Base RPCs agree (lead #28 of the 2026-10-24 audit, the mirror's
 // variant), reading the values that move every block at one block on both, so two honest RPCs a few blocks apart
 // still agree. A value they don't agree on is skipped and logged; the rest of the run goes on.
-import { deployments, morphoAbi, oracleAbi, type SkateDeployment } from '@skate/sdk';
+import { deployments, mirrorRouterAbi, morphoAbi, oracleAbi, type SkateDeployment } from '@skate/sdk';
 import {
   decodeFunctionData,
   encodeFunctionResult,
@@ -18,6 +18,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearMemoryCache } from '../src/cache';
 import { forgetKeeperRpcFailures } from '../src/keeper/chain';
+import { BASE_USDC, runMirrorQuotes } from '../src/mirror/quotes';
 import { runMirror } from '../src/mirror/run';
 import { KEEPER, KEEPER_PK } from './keeper-fake-chain';
 
@@ -28,6 +29,7 @@ const ABI = [
   ...parseAbi([
     'function latestRoundData() view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)',
     'function setAnswer(int256 answer, uint256 publishedAt)',
+    'function decimals() view returns (uint8)',
     `function borrowRateView(${MP} marketParams, ${MARKET} market) view returns (uint256)`,
     'function rateOf(bytes32 id) view returns (uint256)',
     'function MAX_RATE() view returns (uint256)',
@@ -43,6 +45,7 @@ const ABI = [
   ]),
   ...morphoAbi,
   ...oracleAbi,
+  ...mirrorRouterAbi.filter((x) => x.type === 'function' && (x.name === 'quoteOf' || x.name === 'setQuotes')),
 ] as Abi;
 
 const MAINNET_IRM = '0x00000000000000000000000000000000000001a0' as Address;
@@ -79,6 +82,10 @@ function mainnetAnswer(d: SkateDeployment, fn: string, to: string, args: readonl
     case 'latestRoundData':
       if (lc(to) === lc(d.mirror!.loanFeed)) return [1n, 100_000_000n, NOW - 60n, NOW - 60n, 1n];
       return [1n, m!.symbol === 'AAPLc' ? 230n * 10n ** 8n : 105n * 10n ** 8n, NOW - 30n, NOW - 30n, 1n];
+    case 'decimals':
+      // Feeds 8; tokens as the mirror's: USDC 6, each stock as its testnet token.
+      if (lc(to) === lc(BASE_USDC)) return 6;
+      return m && lc(to) === lc(m.mirror!.token) ? m.collateral.decimals : 8;
     case 'idToMarketParams':
       return [d.markets[0]!.loan.address, m!.mirror!.token, m!.params.oracle, MAINNET_IRM, m!.params.lltv];
     case 'market':
@@ -106,6 +113,8 @@ function testnetAnswer(d: SkateDeployment, fn: string, to: string, args: readonl
   switch (fn) {
     case 'latestRoundData':
       return [1n, lc(to) === lc(d.markets[0]!.loan.feed) ? 100_000_000n : m!.symbol === 'AAPLc' ? 229n * 10n ** 8n : 105n * 10n ** 8n, NOW - 600n, NOW - 600n, 1n];
+    case 'decimals':
+      return 8;
     case 'balanceOf':
       return 10n ** 30n;
     case 'allowance':
@@ -124,6 +133,11 @@ function testnetAnswer(d: SkateDeployment, fn: string, to: string, args: readonl
       return 10n ** 18n;
     case 'misaligned':
       return [];
+    case 'quoteOf': {
+      // AAPLc's quote is due; deSPXA's was just set.
+      const c = d.markets.find((x) => lc(x.collateral.address) === lc(String(args[0])))!;
+      return { mid: 10n ** 36n, buySpread: 1n, sellSpread: 1n, buySlope: 1n, sellSlope: 1n, updatedAt: c.symbol === 'AAPLc' ? NOW - 3_600n : NOW };
+    }
     default:
       throw new Error(`fake testnet: unexpected ${fn}`);
   }
@@ -297,6 +311,30 @@ describe('the mainnet values the Base mirror copies', () => {
     await runMirror(env([A]), d);
     expect(feedsSet(f.sent)).toHaveLength(3);
     expect(ratesSet(f.sent)).toHaveLength(1);
+  });
+
+  it("copies no round into a feed whose decimals aren't mainnet's, and says so (2026-10-29 T-04)", async () => {
+    // Both mainnet RPCs agree AAPLc's feed has 18 decimals; the mock feed has 8.
+    const eighteen: Liar = (fn, to) => (fn === 'decimals' && to === lc(aapl.mirror!.feed) ? 18 : undefined);
+    const f = chains(d, { [A]: { head: H0, liar: eighteen }, [B]: { head: H0, liar: eighteen } });
+    vi.stubGlobal('fetch', f.fetch);
+    const summary = await runMirror(env([A, B]), d);
+    expect(feedsSet(f.sent).sort()).toEqual([lc(d.markets[0]!.loan.feed), lc(despxa.collateral.feed)].sort());
+    expect(summary.actions).toContainEqual({ market: 'AAPLc', action: 'feed', error: 'decimals mismatch (mainnet 18, testnet 8)' });
+  });
+
+  it("asks the aggregator nothing for a token whose decimals aren't mainnet's: the oracle price instead (2026-10-29 T-04)", async () => {
+    // Both mainnet RPCs agree AAPLc has 18 decimals there; the testnet token, which sizes Velora's quotes, has 8.
+    const eighteen: Liar = (fn, to) => (fn === 'decimals' && to === lc(aapl.mirror!.token) ? 18 : undefined);
+    const f = chains(d, { [A]: { head: H0, liar: eighteen }, [B]: { head: H0, liar: eighteen } });
+    vi.stubGlobal('fetch', f.fetch);
+    const velora: string[] = [];
+    const fetchFn = (async (url: string) => (velora.push(url), Response.json({ priceRoute: { destAmount: '1' } }))) as typeof fetch;
+    const actions = await runMirrorQuotes(env([A, B]), d, { fetchFn });
+    expect(velora).toEqual([]);
+    expect(actions).toEqual([expect.objectContaining({ market: 'AAPLc', action: 'quote', detail: 'decimals mismatch (mainnet 18, testnet 8): oracle price' })]);
+    const [set] = f.sent.filter((t) => t.fn === 'setQuotes');
+    expect((set!.args[1] as { mid: bigint }[])[0]!.mid).toBe(10n ** 36n);
   });
 
   it('asks each mainnet RPC a few times a run', async () => {
