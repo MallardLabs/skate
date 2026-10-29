@@ -76,6 +76,26 @@ describe('checkForecastFile', () => {
     ]);
   });
 
+  it("marks a range rough when its band borrowed other assets' errors, and ignores the other extra keys", () => {
+    const f = checkForecastFile(
+      {
+        ...example,
+        rows: [
+          row('NVDA', 'hyperliquid', {
+            90: { ...q(0.055, 0.055, 0.09, 0.125), bandQuality: 'series', rawRange: [0.063, 0.125] },
+            180: { ...q(0.055), bandQuality: 'pooled-crypto' },
+            365: { ...q(0.055), bandQuality: 'pooled' },
+          }),
+        ],
+      },
+      Date.now(),
+    );
+    const h = f.rows!['hyperliquid:NVDA']!.horizons;
+    expect(h[90]).toEqual({ expected: 0.055, range: [0.055, 0.125] });
+    expect([h[180]!.rough, h[365]!.rough]).toEqual([true, true]);
+    expect(f.dropped).toEqual([]);
+  });
+
   it('refuses a file it cannot date or read', () => {
     const now = Date.now();
     const error = (patch: Record<string, unknown>) => checkForecastFile({ ...example, ...patch }, now).error;

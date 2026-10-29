@@ -45,6 +45,8 @@ export interface HorizonFunding {
   expected: number;
   /** The 80% range: the 10th and 90th percentiles. */
   range: [low: number, high: number];
+  /** The range borrows the spread of other assets' errors (too little history of its own): show it as rough. */
+  rough?: boolean;
 }
 
 export interface FundingForecast {
@@ -85,6 +87,12 @@ export interface ForecastQuantiles {
   q10: number;
   q50: number;
   q90: number;
+  /** Which errors the band came from: "series", "class", or "pooled" / "pooled-crypto" (rough: other assets'). */
+  bandQuality?: string;
+  /** Binance rows: the dividends paid to longs over the horizon, per year, already taken off the four numbers. */
+  dividends?: number;
+  /** The band as the model built it, when q10 to q90 was widened to hold the mean. */
+  rawRange?: [number, number];
 }
 
 export interface VenueInfo {
@@ -187,6 +195,8 @@ export interface FundingBasis {
   rate: number;
   /** The forecast's 80% range; null for a trailing or live rate. */
   range: [low: number, high: number] | null;
+  /** The range is rough (see HorizonFunding.rough). */
+  rough: boolean;
   source: FundingSource;
 }
 
@@ -199,12 +209,13 @@ const finite = (x: unknown): x is number => typeof x === "number" && Number.isFi
  */
 export function fundingFor(f: VenueFunding, holdDays: number): FundingBasis | null {
   const trailing = (source: FundingSource, rate: number | null): FundingBasis | null =>
-    rate === null ? null : { rate, range: null, source };
+    rate === null ? null : { rate, range: null, rough: false, source };
   if (holdDays <= 2) return trailing("now", f.currentApr) ?? trailing("7d", f.apr7d) ?? trailing("30d", f.apr30d);
   const fc = f.forecast?.horizons[forecastHorizon(holdDays)];
   if (fc && finite(fc.expected)) {
     const [low, high] = Array.isArray(fc.range) ? fc.range : [];
-    return { rate: fc.expected, range: finite(low) && finite(high) && low <= high ? [low, high] : null, source: "forecast" };
+    const range: [number, number] | null = finite(low) && finite(high) && low <= high ? [low, high] : null;
+    return { rate: fc.expected, range, rough: !!range && fc.rough === true, source: "forecast" };
   }
   if (holdDays <= 14) return trailing("7d", f.apr7d) ?? trailing("30d", f.apr30d);
   return trailing("30d", f.apr30d) ?? trailing("7d", f.apr7d);

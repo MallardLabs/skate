@@ -41,6 +41,8 @@ const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 const isRate = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && Math.abs(x) <= MAX_ABS_APR;
 const QUANTILES = ['mean', 'q10', 'q50', 'q90'] as const;
+/** bandQuality values whose range borrows other assets' errors: shown as rough. */
+const ROUGH = new Set(['pooled', 'pooled-crypto']);
 
 /** Why a horizon's numbers can't be used, or null when they can. */
 function quantileProblem(q: unknown): string | null {
@@ -93,7 +95,8 @@ export function checkForecastFile(raw: unknown, nowMs: number): Checked {
         continue;
       }
       const { mean, q10, q90 } = q as Record<(typeof QUANTILES)[number], number>;
-      horizons[horizon] = { expected: mean, range: [q10, q90] };
+      const rough = ROUGH.has((q as { bandQuality?: unknown }).bandQuality as string);
+      horizons[horizon] = { expected: mean, range: [q10, q90], ...(rough ? { rough } : {}) };
     }
     if (!Object.keys(horizons).length) return void dropped.push(`${key}: no usable horizon`);
     rows[key] = { asOf, model, horizons };

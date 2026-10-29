@@ -52,6 +52,8 @@ export interface HorizonFunding {
   expected: number;
   /** The 80% range: the 10th and 90th percentiles. */
   range: [low: number, high: number];
+  /** The range borrows the spread of other assets' errors (too little history of its own): show it as rough. */
+  rough?: boolean;
 }
 
 export interface FundingForecast {
