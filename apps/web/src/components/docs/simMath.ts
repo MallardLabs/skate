@@ -139,6 +139,8 @@ export interface SimCosts {
   perpMid: number;
   /** 1 − loop / cheapest perp. null when perps cost nothing or pay longs. */
   save: number | null;
+  /** Some venue's rate is its forecast for the period, not a trailing average. */
+  forecast: boolean;
   /** True when interest alone is cheaper, but the open and close fees (swap and skate9's) hand the period to the cheapest perp. */
   feesFlip: boolean;
   live: boolean;
@@ -146,7 +148,8 @@ export interface SimCosts {
 
 /**
  * Carry for the holding period: interest on the borrowed (L − 1) × deposit against funding on the whole L × deposit.
- * Venue rates follow the period (7-day average for a week, 30-day beyond), as on the Compare page.
+ * Venue rates follow the period, as in the trade panel: each venue's forecast for it, else its 7-day average for a
+ * week and its 30-day average beyond.
  */
 export function holdingCosts(
   rows: VenueFunding[] | undefined,
@@ -175,6 +178,7 @@ export function holdingCosts(
         perpMid: mid,
         save: low > 0 ? 1 - loop.carry / low : null,
         feesFlip: loop.carry < low && loop.total > cheapest.perp.total,
+        forecast: venues.some((v) => v.perp && v.basis?.source === "forecast"),
         live: true,
       };
     }
@@ -189,6 +193,7 @@ export function holdingCosts(
     perpMid: perp.carry,
     save: perp.carry > 0 ? 1 - loop.carry / perp.carry : null,
     feesFlip: loop.carry < perp.carry && loop.total > perp.total,
+    forecast: false,
     live: false,
   };
 }

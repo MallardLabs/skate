@@ -437,6 +437,49 @@ export function YieldAndCaveat() {
   );
 }
 
+/* ---------- Funding forecasts ---------- */
+
+const FUNDING_METHOD = [
+  ["What", "Each venue's average funding over 7, 30, 90, 180 or 365 days, per year. The same measure as a 30-day average."],
+  ["From", "Its funding history, earnings and dividends, rate decisions, market closures and the venue's base rate."],
+  ["Range", "The forecast's middle 80%."],
+  ["Refreshed", "Daily. A forecast counts for 3 days."],
+  ["Fallback", "Without one, the 30-day average, or the 7-day one for a week."],
+] as const;
+
+const FUNDING_LIMITS = [
+  "Stock perps are a year or two old, so long forecasts lean on crypto history.",
+  "Venues change their formulas and caps.",
+  "Squeezes and new listings come without warning.",
+  "skate9's side uses today's borrow rate, not a forecast.",
+] as const;
+
+export function FundingMethod() {
+  return (
+    <m.dl {...rise} className="rounded-[20px] border border-line bg-panel px-5 py-1">
+      {FUNDING_METHOD.map(([k, v]) => (
+        <div key={k} className="flex flex-col gap-0.5 border-b border-line py-3.5 last:border-b-0 sm:flex-row sm:gap-4">
+          <dt className="shrink-0 text-sm font-semibold sm:w-[140px]">{k}</dt>
+          <dd className="text-sm leading-normal text-ink-2 text-pretty">{v}</dd>
+        </div>
+      ))}
+    </m.dl>
+  );
+}
+
+export function FundingLimits() {
+  return (
+    <m.ul {...rise} className="rounded-[20px] border border-line bg-panel px-5 py-1">
+      {FUNDING_LIMITS.map((t) => (
+        <li key={t} className="flex items-start gap-4 border-b border-line py-3.5 last:border-b-0">
+          <Info width={16} height={16} aria-hidden className="mt-0.5 shrink-0 text-ink-3" />
+          <span className="text-sm leading-normal text-ink-2 text-pretty">{t}</span>
+        </li>
+      ))}
+    </m.ul>
+  );
+}
+
 /* ---------- Uniswap v4 ---------- */
 
 export function SwapFlow() {

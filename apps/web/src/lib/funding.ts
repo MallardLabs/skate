@@ -1,4 +1,4 @@
-import type { FundingResponse, Venue, VenueFunding } from "@skate/sdk";
+import { FORECAST_HORIZONS, type FundingForecast, type FundingResponse, type Venue, type VenueFunding } from "@skate/sdk";
 import { useQuery } from "@tanstack/react-query";
 import { FUNDING_API_URL, FUNDING_FIXTURE } from "./env";
 import { safeHref } from "./safeHref";
@@ -58,7 +58,11 @@ async function fillBlockedVenues(body: FundingResponse): Promise<FundingResponse
   const assets = Object.fromEntries(
     Object.entries(body.assets).map(([asset, rows]) => [
       asset,
-      rows.map((r) => filled.find((f) => f && f.asset === asset && f.venue === r.venue && !f.error) ?? r),
+      rows.map((r) => {
+        const f = filled.find((x) => x && x.asset === asset && x.venue === r.venue && !x.error);
+        // The browser reads only rates: the worker's forecast for the venue stays on the row.
+        return f ? { ...f, ...(r.forecast ? { forecast: r.forecast } : {}) } : r;
+      }),
     ]),
   );
   return { ...body, assets };
@@ -80,7 +84,7 @@ export function useFunding() {
 
 /** Venues with a usable rate for the holding period, best (cheapest for longs) first. */
 export function usableVenues(rows: VenueFunding[] | undefined): VenueFunding[] {
-  return (rows ?? []).filter((r) => r.apr30d !== null || r.apr7d !== null || r.currentApr !== null);
+  return (rows ?? []).filter((r) => r.apr30d !== null || r.apr7d !== null || r.currentApr !== null || !!r.forecast);
 }
 
 export const isFixture = FUNDING_FIXTURE;
@@ -145,26 +149,46 @@ const RATES: Record<string, Row[]> = {
   ),
 };
 
+/**
+ * Sample forecasts: from the 30-day level toward a long-run 8%, the range widening with the horizon. Bitget's rows get
+ * none, so the fallback to the 30-day average shows too.
+ */
+function sampleForecast(venue: Venue, d30: number, asOf: number): FundingForecast | undefined {
+  if (venue === "bitget") return undefined;
+  const horizons: FundingForecast["horizons"] = {};
+  for (const h of FORECAST_HORIZONS) {
+    const expected = h === 7 ? d30 * 1.02 : d30 + (0.08 - d30) * (1 - Math.exp(-h / 150));
+    const width = (0.08 + 0.1 * Math.log10(h)) * Math.max(expected, 0.03);
+    horizons[h] = { expected, range: [expected - 0.85 * width, expected + 1.25 * width] };
+  }
+  return { asOf, model: "fixture", horizons };
+}
+
 export function fundingFixture(): FundingResponse {
   const now = Date.now();
   const hour = 3_600_000;
+  const asOf = Math.floor(now / (24 * hour)) * 24 * hour;
   const assets: Record<string, VenueFunding[]> = {};
   for (const [asset, rows] of Object.entries(RATES)) {
-    assets[asset] = rows.map(([venue, symbol, marketUrl, currentApr, apr7d, apr30d, intervalHours]) => ({
-      venue,
-      asset,
-      symbol,
-      marketUrl,
-      currentApr,
-      apr7d,
-      apr30d,
-      intervalHours,
-      nextFundingTime: Math.ceil(now / (intervalHours * hour)) * intervalHours * hour,
-      markPrice: null,
-      notes: ["Dev fixture: sample rates, not live"],
-    }));
+    assets[asset] = rows.map(([venue, symbol, marketUrl, currentApr, apr7d, apr30d, intervalHours]) => {
+      const forecast = sampleForecast(venue, apr30d, asOf);
+      return {
+        venue,
+        asset,
+        symbol,
+        marketUrl,
+        currentApr,
+        apr7d,
+        apr30d,
+        intervalHours,
+        nextFundingTime: Math.ceil(now / (intervalHours * hour)) * intervalHours * hour,
+        markPrice: null,
+        notes: ["Dev fixture: sample rates, not live"],
+        ...(forecast ? { forecast } : {}),
+      };
+    });
   }
-  return { updatedAt: now, assets };
+  return { updatedAt: now, assets, forecastAsOf: asOf };
 }
 
 /* ---------------- Keeper status (optional) ---------------- */

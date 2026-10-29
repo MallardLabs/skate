@@ -212,4 +212,12 @@ describe("in-app docs", () => {
       expect(a).toContain(fact);
     expect(advancedRoute).toMatch(/id: "accounts"/);
   });
+
+  it("explains the funding forecasts, their fallback and their limits", () => {
+    const a = flat(advanced);
+    for (const fact of ["middle 80%", "A forecast counts for 3 days", "the 30-day average", "today's borrow rate"]) expect(a).toContain(fact);
+    expect(advancedRoute).toMatch(/id: "funding"/);
+    expect(flat(sections)).toContain("How do you estimate funding?");
+    for (const src of [advanced, advancedRoute, sections, docsRoute]) expect(src).not.toContain("·");
+  });
 });

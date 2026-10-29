@@ -5,6 +5,8 @@ import {
   AccountRules,
   AddressList,
   ExitCalls,
+  FundingLimits,
+  FundingMethod,
   KeeperBounds,
   MarketCards,
   MevGuards,
@@ -25,12 +27,13 @@ import { MAX_EQUITY_LOSS_BPS, sortMarkets, useNetwork, useSnapshots } from "../l
 import { useTitle } from "../lib/useTitle";
 import { chains } from "../lib/wagmi";
 
-/** Docs, the details: markets, rates, pools, MEV and accounts. Linked only from the end of /docs. */
+/** Docs, the details: markets, rates, funding, pools, MEV and accounts. Linked only from the end of /docs. */
 export const Route = createFileRoute("/docs_/advanced")({ component: Advanced });
 
 const SECTIONS = [
   { id: "markets", label: "Markets" },
   { id: "rates", label: "Rates" },
+  { id: "funding", label: "Funding" },
   { id: "uniswap", label: "Uniswap v4" },
   { id: "mev", label: "MEV" },
   { id: "accounts", label: "Accounts" },
@@ -101,7 +104,7 @@ function Advanced() {
           <BackLink className="self-start lg:hidden" />
           <h1 className="display text-[30px] tracking-[-0.04em] sm:text-[40px]">Advanced</h1>
           <p className="text-[17px] leading-normal text-ink-2 text-pretty sm:text-lg">
-            Markets, rates, pools, MEV and accounts. Live from Robinhood Chain testnet.
+            Markets, rates, funding, pools, MEV and accounts. Live from Robinhood Chain testnet.
           </p>
           <ul className="flex flex-wrap gap-x-4 gap-y-1 pt-1 text-[13px] font-medium text-ink-3 lg:hidden">
             {SECTIONS.map((s) => (
@@ -155,6 +158,12 @@ function Advanced() {
           <p className="mt-3 text-[13px] text-ink-3">
             It runs every minute, and only trades when users or time move a rate off target.
           </p>
+        </Section>
+
+        <Section id="funding" title="Funding forecasts" lede="Perp costs use each venue's expected funding over your hold, not today's rate.">
+          <FundingMethod />
+          <h3 className="mt-8 mb-3 text-[15px] font-semibold">Limits</h3>
+          <FundingLimits />
         </Section>
 
         <Section

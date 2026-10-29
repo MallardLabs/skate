@@ -1,7 +1,7 @@
 import { leverageLimits, robinhoodMainnetView, toHuman, type MainnetMarketSnapshot, type MainnetVaultSnapshot, type MainnetWalletSnapshot } from "@skate/sdk";
 import { Bitcoin, Eye, Unplug, Wallet } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAccount } from "wagmi";
 import { cn } from "../../lib/cn";
 import { referenceLeverage, snapBorrowApr, type RateInputs } from "../../lib/compare";
@@ -262,6 +262,7 @@ function TradeView({ snap, wallet }: { snap: MainnetMarketSnapshot; wallet: Main
   );
   const refCmp = useMemo(() => costCompare(rates, rows, refLev), [rates, rows, refLev]);
   const cmp = useMemo(() => costCompare(rates, rows, lev), [rates, rows, lev]);
+  const compareFor = useCallback((days: number) => costCompare(rates, rows, lev, days), [rates, rows, lev]);
   const liveItems: HeroItem[] = useMemo(() => (refCmp && refCmp.save > 0 ? [{ symbol: sym, lev: refLev, save: refCmp.save }] : []), [refCmp, sym, refLev]);
   // As on testnet: the headline renders from the last values seen, then rolls to live ones once funding lands.
   const items = useLastSeen(HERO_KEY, funding.data || funding.isError ? liveItems : undefined, !!funding.data) ?? NO_ITEMS;
@@ -340,7 +341,7 @@ function TradeView({ snap, wallet }: { snap: MainnetMarketSnapshot; wallet: Main
       {cmp && (
         <>
           <div className="my-3 h-px bg-line" />
-          <CostPerYear cmp={cmp} equityUsd={equity} open={costOpen} onOpen={setCostOpen} />
+          <CostPerYear cmp={cmp} compareFor={compareFor} equityUsd={equity} open={costOpen} onOpen={setCostOpen} />
         </>
       )}
     </Panel>

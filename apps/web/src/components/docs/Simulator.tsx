@@ -72,11 +72,13 @@ export function Simulator() {
   const fundingLive = costs.live && !isFixture;
   const note =
     rates.live && fundingLive
-      ? `Live ${sym} price, borrow rate and funding.`
+      ? costs.forecast
+        ? `Live ${sym} price and borrow rate. Expected funding.`
+        : `Live ${sym} price, borrow rate and funding.`
       : rates.live
         ? `Live ${sym} price and borrow rate. ${costs.live ? "Sample" : "Example"} funding.`
         : fundingLive
-          ? "Example price and borrow rate. Live funding."
+          ? `Example price and borrow rate. ${costs.forecast ? "Expected" : "Live"} funding.`
           : "Example price and rates.";
 
   return (

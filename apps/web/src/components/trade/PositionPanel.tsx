@@ -1,14 +1,14 @@
 import type { IncreasePlan, MarketSnapshot } from "@skate/sdk";
 import { ArrowUpRight, ChevronDown } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { cn } from "../../lib/cn";
 import { snapBorrowApr } from "../../lib/compare";
 import { fmtPct, fmtToken, fmtUsd } from "../../lib/format";
 import { isFixture } from "../../lib/funding";
 import { PayoffChart } from "../PayoffChart";
 import { FeesLabel, InfoTip, Segmented, Stat } from "../ui";
-import { EASE, fmtPct0, fmtPctTrim, holdCost, type CostCompare } from "./lib";
+import { EASE, fmtPct0, fmtPctTrim, fmtVenueFunding, fundingNote, holdCost, type CostCompare } from "./lib";
 
 /**
  * What the plan would give you: payoff, risk and fees, and what a year of holding costs here versus on perps.
@@ -26,6 +26,8 @@ export function PositionPanel(p: {
   /** skate9's fee on each trade for whoever takes this one, in bps (0: none). */
   tradeFeeBps: number;
   cmp: CostCompare | null;
+  /** The comparison for another hold, with each venue's funding for that horizon. */
+  compareFor?: (days: number) => CostCompare | null;
   costOpen: boolean;
   onCostOpen: (open: boolean) => void;
   className?: string;
@@ -98,7 +100,13 @@ export function PositionPanel(p: {
       {p.cmp && (
         <>
           <div className="my-3 h-px bg-line" />
-          <CostPerYear cmp={p.cmp} equityUsd={p.current ? equity : p.equityUsd} open={p.costOpen} onOpen={p.onCostOpen} />
+          <CostPerYear
+            cmp={p.cmp}
+            compareFor={p.compareFor}
+            equityUsd={p.current ? equity : p.equityUsd}
+            open={p.costOpen}
+            onOpen={p.onCostOpen}
+          />
         </>
       )}
     </aside>
@@ -114,22 +122,28 @@ const HOLDS = [
 
 /**
  * What holding costs here against the perp range, fees included, over a hold the user picks (a year, like the
- * headline, by default). The verdict opens each venue's cost.
+ * headline, by default). Each hold quotes the venues' funding for its own horizon. The verdict opens each venue's cost.
  */
 export function CostPerYear({
   cmp,
+  compareFor,
   equityUsd,
   open,
   onOpen,
 }: {
+  /** The comparison for a year's hold. */
   cmp: CostCompare;
+  /** The comparison for another hold; without it, the year's rates stand in. */
+  compareFor?: (days: number) => CostCompare | null;
   equityUsd: number;
   open: boolean;
   onOpen: (o: boolean) => void;
 }) {
   const listId = useId();
   const [days, setDays] = useState<number>(365);
-  const h = holdCost(cmp, days, equityUsd > 0 ? equityUsd : 1_000);
+  const held = useMemo(() => (days === 365 || !compareFor ? cmp : (compareFor(days) ?? cmp)), [cmp, compareFor, days]);
+  const h = holdCost(held, days, equityUsd > 0 ? equityUsd : 1_000);
+  const holdLabel = HOLDS.find((x) => x.value === days)?.label ?? `${days}d`;
   const scale = Math.max(h.max, h.loop, 0.01) * 1.1;
   const w = (x: number) => `${Math.max((Math.max(x, 0) / scale) * 100, 1.5)}%`;
   const cheaper = h.save > 0;
@@ -201,12 +215,15 @@ export function CostPerYear({
                     <ArrowUpRight width={11} height={11} aria-hidden className="shrink-0 text-ink-3" />
                     <span className="sr-only"> (opens in a new tab)</span>
                   </a>
-                  <span className="num text-ink-3">{fmtPctTrim(v.rate)} funding</span>
+                  <span className="num shrink-0 whitespace-nowrap text-ink-3">{fmtVenueFunding(v)}</span>
                   <span className="num w-14 text-right font-semibold text-ink-2">{usd(v.usd)}</span>
                 </li>
               ))}
             </ul>
-            {isFixture && <p className="mt-1.5 text-xs text-ink-3">Sample rates.</p>}
+            <p className="mt-1.5 text-xs text-ink-3">
+              {fundingNote(h.venues, holdLabel)}
+              {isFixture && " Sample rates."}
+            </p>
           </m.div>
         )}
       </AnimatePresence>

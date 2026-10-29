@@ -1,12 +1,13 @@
 import {
   breakEvenDays,
   breakEvenFundingApr,
+  fundingFor,
   loopCost,
   perpCost,
   rateToApr,
-  representativeFunding,
   VENUES,
   type CostBreakdown,
+  type FundingBasis,
   type MarketSnapshot,
   type Venue,
   type VenueFunding,
@@ -47,6 +48,8 @@ export interface VenueRow {
   funding: VenueFunding;
   name: string;
   rate: number | null;
+  /** Where `rate` came from for this hold: the venue's forecast and its range, or a trailing average. */
+  basis: FundingBasis | null;
   perp: CostBreakdown | null;
   /** perp.total − loop.total; positive = Skate is cheaper. */
   savings: number | null;
@@ -74,7 +77,8 @@ export function compareVenues(rows: VenueFunding[], i: CompareInput) {
   const feeBps = i.tradeFeeBps ?? 0;
   const breakEvenApr = breakEvenFundingApr(i.borrowApr, i.leverage);
   const venues: VenueRow[] = rows.map((f) => {
-    const rate = representativeFunding(f, i.holdDays);
+    const basis = fundingFor(f, i.holdDays);
+    const rate = basis?.rate ?? null;
     const fee = i.fees[f.venue] ?? VENUES[f.venue]?.takerFeeBps ?? 0;
     const perpIn = { equityUsd: i.equityUsd, leverage: i.leverage, fundingApr: rate ?? 0, takerFeeBps: fee };
     const perp = rate === null ? null : perpCost({ ...perpIn, holdDays: i.holdDays });
@@ -82,6 +86,7 @@ export function compareVenues(rows: VenueFunding[], i: CompareInput) {
       funding: f,
       name: VENUES[f.venue]?.name ?? f.venue,
       rate,
+      basis,
       perp,
       savings: perp ? perp.total - loop.total : null,
       // skate9's fee is on the same notional as the taker fee, so it nets off the perp's fixed costs.

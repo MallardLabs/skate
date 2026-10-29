@@ -1,6 +1,6 @@
 import { defaultFees, compareVenues, loopCarryOnEquity, perpCarryOnEquity, referenceLeverage, snapBorrowApr, snapSwapBps, type RateInputs } from "../../lib/compare";
 import { usableVenues } from "../../lib/funding";
-import { leverageLimits, type SkateMarket, type Venue, type VenueFunding } from "@skate/sdk";
+import { leverageLimits, type FundingSource, type SkateMarket, type Venue, type VenueFunding } from "@skate/sdk";
 import { useSyncExternalStore } from "react";
 
 /** Slower-in, soft-landing curve shared by the trade page's motion. */
@@ -31,8 +31,11 @@ export interface VenueCost {
   venue: Venue;
   name: string;
   url: string;
-  /** Funding rate used (yearly). */
+  /** Funding rate used (yearly): the expected average over the hold where the venue has a forecast. */
   rate: number;
+  /** The forecast's 80% range, or null for a trailing average. */
+  range: [low: number, high: number] | null;
+  source: FundingSource;
   /** Yearly cost as a share of equity at the chosen leverage: funding, plus taker fees on opening and closing. */
   pct: number;
   /** Funding over a year, as a share of equity. */
@@ -55,6 +58,30 @@ export interface CostCompare {
   venues: VenueCost[];
 }
 
+/** A venue's funding in the cost list: "7.9% (5.1–11.4%)" from a forecast, "5.8% 30d avg" from history. */
+export function fmtVenueFunding(v: Pick<VenueCost, "rate" | "range" | "source">): string {
+  const rate = fmtPctTrim(v.rate);
+  if (v.source !== "forecast") return v.source === "now" ? `${rate} now` : `${rate} ${v.source} avg`;
+  if (!v.range) return rate;
+  const [low, high] = v.range;
+  // "−0.4–3.2%" would read as a range from minus 0.4 to minus 3.2.
+  if (low < 0) return `${rate} (${fmtPctTrim(low)} to ${fmtPctTrim(high)})`;
+  return `${rate} (${Number((low * 100).toFixed(1))}–${fmtPctTrim(high)})`;
+}
+
+/** The line under the cost list, saying what the rates are for a hold labelled `hold` ("1y"). */
+export function fundingNote(venues: Pick<VenueCost, "source">[], hold: string): string {
+  const others = venues.filter((v) => v.source !== "forecast");
+  const avg = others.every((v) => v.source === "7d")
+    ? "7-day average"
+    : others.every((v) => v.source === "30d")
+      ? "30-day average"
+      : "trailing average";
+  if (others.length === venues.length) return `${avg[0]!.toUpperCase()}${avg.slice(1)} funding.`;
+  const head = `Expected funding over ${hold}, 80% range.`;
+  return others.length ? `${head} Others: ${avg}.` : head;
+}
+
 /**
  * What holding `days` costs on `equityUsd` of deposit, fees included: skate9, and each venue (cheapest first). Interest
  * and funding grow with the hold; the fees paid on opening and closing don't.
@@ -71,8 +98,15 @@ export function holdCost(cmp: CostCompare, days: number, equityUsd: number) {
 /**
  * skate9 against every perp venue listing the asset, as yearly cost on equity at `lev`: interest or funding, plus the
  * fees paid on opening and closing (the pool's and skate9's, or the perp's taker fee), spread over a year's hold.
+ * Funding is each venue's rate for a hold of `holdDays` (a year by default): its forecast for that horizon, else its
+ * trailing average.
  */
-export function costCompare(snap: RateInputs | undefined, rows: VenueFunding[] | undefined, lev: number): CostCompare | null {
+export function costCompare(
+  snap: RateInputs | undefined,
+  rows: VenueFunding[] | undefined,
+  lev: number,
+  holdDays = 365,
+): CostCompare | null {
   const usable = usableVenues(rows);
   if (!snap || !usable.length || lev <= 1) return null;
   const borrowApr = snapBorrowApr(snap);
@@ -80,7 +114,7 @@ export function costCompare(snap: RateInputs | undefined, rows: VenueFunding[] |
   const { venues } = compareVenues(usable, {
     equityUsd: 1_000,
     leverage: lev,
-    holdDays: 365,
+    holdDays,
     borrowApr,
     swapCostBps: snapSwapBps(snap),
     tradeFeeBps: snap.tradeFeeBps,
@@ -89,11 +123,12 @@ export function costCompare(snap: RateInputs | undefined, rows: VenueFunding[] |
   // Fees paid once, on opening and closing, as a share of equity: on the whole position each way.
   const oneOff = (bps: number) => (2 * lev * bps) / 10_000;
   const list = venues
-    .filter((v): v is typeof v & { rate: number } => v.rate !== null)
-    .map((v) => {
-      const taker = oneOff(fees[v.funding.venue] ?? 0);
-      const carry = perpCarryOnEquity(v.rate, lev);
-      return { venue: v.funding.venue, name: v.name, url: v.funding.marketUrl, rate: v.rate, pct: carry + taker, carry, fees: taker };
+    .flatMap(({ funding, name, basis }): VenueCost[] => {
+      if (!basis) return [];
+      const taker = oneOff(fees[funding.venue] ?? 0);
+      const carry = perpCarryOnEquity(basis.rate, lev);
+      const { rate, range, source } = basis;
+      return [{ venue: funding.venue, name, url: funding.marketUrl, rate, range, source, pct: carry + taker, carry, fees: taker }];
     })
     .sort((a, b) => a.pct - b.pct);
   const first = list[0];

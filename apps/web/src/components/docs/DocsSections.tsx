@@ -25,6 +25,8 @@ export interface DocsNumbers {
   lltv: number;
   borrowApr: number;
   fundingApr: number;
+  /** Whether fundingApr's venues quote a forecast for a year, a trailing average, or some of each. */
+  fundingBasis: "forecast" | "trailing" | "mixed";
   live: boolean;
   nvdaPrice: number;
 }
@@ -92,6 +94,12 @@ export function FlowDiagram({ n }: { n: DocsNumbers }) {
 
 /* ---------- Why it's cheaper ---------- */
 
+const FUNDING_CAPTION: Record<DocsNumbers["fundingBasis"], string> = {
+  forecast: "Live NVDA rates. Funding is the median venue's forecast for a year.",
+  mixed: "Live NVDA rates. Funding is the median venue's forecast for a year, or its 30-day average.",
+  trailing: "Live NVDA rates, funding as the median across venues.",
+};
+
 export function CostCards({ n }: { n: DocsNumbers }) {
   const L = n.leverage;
   const breakEven = (n.fundingApr * L) / (L - 1);
@@ -114,7 +122,7 @@ export function CostCards({ n }: { n: DocsNumbers }) {
         </div>
       </div>
       <p className="mt-3 text-[13px] text-ink-3">
-        {n.live ? "Live NVDA rates, funding as the median across venues." : "Example rates."} Break-even borrow at {L}×: {pct(breakEven)}.
+        {n.live ? FUNDING_CAPTION[n.fundingBasis] : "Example rates."} Break-even borrow at {L}×: {pct(breakEven)}.
       </p>
     </>
   );
@@ -265,6 +273,10 @@ export function ContractTable({ deployment, explorer }: { deployment: SkateDeplo
 const FAQ = [
   ["Is this real money?", "No. It runs on Robinhood Chain testnet with mock tokens. Get some from the faucet."],
   ["When is a perp cheaper?", "On short holds. Opening and closing each cost a swap and skate9's fee, so for a few days a perp can come out ahead."],
+  [
+    "How do you estimate funding?",
+    "From each venue's funding history and known events like earnings, dividends and market closures, we forecast its average over your hold. The range is the middle 80%. Without a fresh forecast, we use the 30-day average.",
+  ],
   [
     "What happens if I'm liquidated?",
     "A liquidator repays some of your debt and takes collateral at a discount. You keep the rest. Turn on alerts to hear before it gets close.",

@@ -79,3 +79,13 @@ Found while building `apps/worker` (live calls on 2026-10-05). Code: `apps/worke
   - **Cost:** one write per mainnet round, about 70 a day across the five feeds on a weekday (their October 2026 rounds) × ~38k gas (measured) × 0.01 gwei ≈ 0.00003 testnet ETH/day, plus Orbit's small L1 data component.
   - **syrupUSDG** is not a price: the keeper copies Chainlink's mainnet syrupUSDG / USDG exchange rate (18 decimals, published daily) like any other feed. If mainnet can't be read, it grows the testnet answer at `SYRUP_APY` once a heartbeat (a day) instead, so the feed keeps accruing rather than going stale.
   - `/v1/keeper/status` reports `marketOpen` (the calendar), `testnetStale` (past 26h) and `testnetAgeSeconds` (both measured against the testnet block time, as the SDK does), and `mainnetAgeSeconds`.
+
+## Funding forecasts
+
+Comparisons over a hold use each venue's forecast average funding where one is fresh, and the trailing averages above otherwise (`fundingFor` in `packages/sdk/src/compare.ts`).
+
+- **Source.** The forecast engine (fundstral) publishes `funding/v1/latest.json` to the worker's R2 bucket once a day, in the shape of `FundingForecastFile` (`packages/sdk/src/compare.ts`). Horizons are 7, 30, 90, 180 and 365 days. Each gives the mean and the 10th, 50th and 90th percentiles of the average APR over the horizon.
+- **Same measure as the averages here.** Positive means longs pay. A rate is total funding paid over the period × 365 / days. Binance `Special` rows are left out.
+- **Worker.** `apps/worker/src/funding/forecast.ts` checks the file, then merges it into `/v1/funding` rows as `forecast`. It checks the version, the origin date, assets and venues `MARKETS` lists, the horizons, finite rates within ±300%, and q10 ≤ q50 ≤ q90. A bad row or horizon is left out alone. A forecast older than 72 hours (`FORECAST_MAX_AGE_H`) isn't used. `GET /v1/funding/forecast` shows the checked file, or says why there is none.
+- **App.** A hold uses the shortest horizon at or above it, and the forecast's mean is the rate. The cost list shows "7.9% (5.1–11.4%)" for a forecast and "5.8% 30d avg" without one. Holds of 2 days or less keep the live rate.
+- **The bucket isn't created yet.** The `r2_buckets` binding in `apps/worker/wrangler.jsonc` is commented out until the account owner creates `skate-forecasts`. Until then `/v1/funding` has no forecasts.

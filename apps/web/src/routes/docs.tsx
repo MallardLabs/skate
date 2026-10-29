@@ -1,4 +1,4 @@
-import { representativeFunding } from "@skate/sdk";
+import { fundingFor, type FundingBasis } from "@skate/sdk";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { m } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
@@ -50,17 +50,20 @@ function useDocsNumbers(): DocsNumbers {
     // 3× where the market allows comfortably, else 2×.
     const leverage = 1 / (1 - lltv) >= 3.3 ? 3 : 2;
     const borrow = snap ? snapBorrowApr(snap) : null;
-    const rates = usableVenues(funding.data?.assets.NVDA)
-      .map((f) => representativeFunding(f, 30))
-      .filter((r): r is number => r !== null && Number.isFinite(r))
-      .sort((a, b) => a - b);
+    // A year's hold, like the Trade headline: each venue's forecast for the year, else its 30-day average.
+    const bases = usableVenues(funding.data?.assets.NVDA)
+      .map((f) => fundingFor(f, 365))
+      .filter((b): b is FundingBasis => b !== null && Number.isFinite(b.rate));
+    const rates = bases.map((b) => b.rate).sort((a, b) => a - b);
     const mid = rates.length ? (rates[(rates.length - 1) >> 1]! + rates[rates.length >> 1]!) / 2 : null;
     const live = borrow !== null && mid !== null;
+    const forecasts = bases.filter((b) => b.source === "forecast").length;
     return {
       leverage,
       lltv,
       borrowApr: live ? borrow : EXAMPLE.borrowApr,
       fundingApr: live ? mid : EXAMPLE.fundingApr,
+      fundingBasis: forecasts === 0 ? "trailing" : forecasts === bases.length ? "forecast" : "mixed",
       live,
       nvdaPrice: snap && snap.priceUsd > 0 ? snap.priceUsd : EXAMPLE.nvdaPrice,
     };
@@ -204,7 +207,7 @@ function Docs() {
 
         <div className="mt-6 flex flex-col items-center gap-6">
           <Link to="/docs/advanced" className="text-[13px] font-medium text-ink-3 transition-colors hover:text-ink">
-            Advanced: markets, rates, pools, MEV and accounts →
+            Advanced: markets, rates, funding, pools, MEV and accounts →
           </Link>
           <MatchboxCredit />
         </div>

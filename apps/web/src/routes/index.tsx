@@ -62,6 +62,7 @@ function TradeMarket({ market, markets, onSelect }: { market: SkateMarket; marke
   const rows = funding.data?.assets[FUNDING_ASSET[market.symbol] ?? ""];
   const lev = t.settled.lev;
   const cmp = useMemo(() => costCompare(t.snap, rows, lev), [t.snap, rows, lev]);
+  const compareFor = useCallback((days: number) => costCompare(t.snap, rows, lev, days), [t.snap, rows, lev]);
 
   // Markets where skate9 beats the cheapest perp at 3×, for the headline reels. Until the snapshots land, the worker's
   // cached rates (the same numbers) stand in, so a first visit's headline doesn't wait on the chain.
@@ -138,6 +139,7 @@ function TradeMarket({ market, markets, onSelect }: { market: SkateMarket; marke
                 ghostLev={ghost}
                 tradeFeeBps={t.tradeFeeBps}
                 cmp={cmp}
+                compareFor={compareFor}
                 costOpen={costOpen}
                 onCostOpen={setCostOpen}
               />

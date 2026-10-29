@@ -17,7 +17,7 @@ import { EASE, fmtLevShort, fmtPct0 } from "./lib";
 export interface HeroItem {
   symbol: string;
   lev: number;
-  /** Share of the perp funding bill saved, 0–1. */
+  /** Share of the cheapest perp's yearly cost saved, fees included, at each venue's expected funding: 0–1. */
   save: number;
 }
 

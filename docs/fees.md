@@ -28,7 +28,7 @@ Exits carry no cap: one would either block the exit or let anyone pass 0 and ski
 
 Nothing is ever left owed. Near the leverage cap the opening fee is still taken in the same transaction: Morpho checks the position's health with the fee in its debt, so an open the fee would tip past liquidation reverts instead. The app's slider stops 5 LTV points short of that.
 
-**"% cheaper"** (decided 2026-10-19) is a year's cost on each side: interest plus the pool's and skate9's fees on opening and closing, against funding plus the perp's taker fees, spread over a year's hold. The cost panel also shows a 30-day hold, where the fees paid once weigh more ("Held 30 days: …").
+**"% cheaper"** (decided 2026-10-19) is a year's cost on each side: interest plus the pool's and skate9's fees on opening and closing, against funding plus the perp's taker fees, spread over a year's hold. Funding is each venue's expected average over the year where a fresh forecast exists, else its 30-day average (`fundingFor` in `packages/sdk/src/compare.ts`). The cost panel's hold switch (7d, 30d, 90d, 1y) prices each hold at its own horizon; on short holds the fees paid once weigh more. The borrow rate is today's on both counts.
 
 Code: `SkateAccount._buy`, `_payFee` and `_withdraw` (contracts/src/SkateAccount.sol), the fee in force per market in `SkateAccountFactory.feeBps` (at most `MAX_FEE_BPS`, 1%; `setMarket` schedules increases; v9 adds the `feeTerms` and `saleTerms` views), and the planners in `packages/sdk/src/plan.ts` (`tradeFeeBps`, which also sets `maxFeeBps`).
  The model and simulations are in `packages/sdk/src/feeRoutes.ts` and `pnpm --filter @skate/sdk fee-sim`.
