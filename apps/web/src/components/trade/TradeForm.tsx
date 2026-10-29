@@ -4,6 +4,7 @@ import { AnimatePresence, m } from "motion/react";
 import { useRef, useState, type ReactNode, type Ref, type SVGProps } from "react";
 import { cn } from "../../lib/cn";
 import { fmtLev, fmtPct, fmtPrice, fmtToken, fmtUsd } from "../../lib/format";
+import { CHUNKS_PAUSED } from "../../lib/hours";
 import { placeOf, type PositionView } from "../../lib/skate";
 import { introAnimate } from "../intro/engine";
 import { useIntroEffect, useIntroStage } from "../intro/hooks";
@@ -138,6 +139,12 @@ export function TradeForm({
         <p className="flex items-center gap-2 px-1 py-1.5 text-[13px] font-medium text-ink-3">
           <Layers width={15} height={15} aria-hidden className="shrink-0 text-ink-3" />
           An order is already filling
+        </p>
+      )}
+      {t.chunksPaused && !t.orderLive && t.amountRaw > 0n && (
+        <p className="flex items-center gap-2 px-1 py-1.5 text-[13px] font-medium text-ink-3">
+          <Layers width={15} height={15} aria-hidden className="shrink-0 text-ink-3" />
+          {CHUNKS_PAUSED}
         </p>
       )}
 

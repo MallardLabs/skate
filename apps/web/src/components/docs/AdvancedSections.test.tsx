@@ -1,7 +1,7 @@
 import { deployments, type SkateDeployment } from "@skate/sdk";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { AccountRules, AddressList, ExitCalls, MevGuards } from "./AdvancedSections";
+import { AccountRules, AddressList, ExitCalls, MevGuards, ResidualRisks } from "./AdvancedSections";
 
 // The Advanced page says "Live from Robinhood Chain testnet", so it shows the rules of the account version that's live
 // there, not the next one. v9's rules show once the deployment file names version 9.
@@ -84,5 +84,22 @@ describe("exit calls find the account on each version's factory", () => {
       expect(t).toContain(`Account factory v${a.version}`);
       expect(html).toContain(`https://explorer.test/address/${a.factory}`);
     }
+  });
+});
+
+describe("what can stop fills and who can change them (2026-10-29 S-09, T-01)", () => {
+  it("names every pause on stock fills: the weekend, Base's Friday close, holidays and the holiday list's end", () => {
+    const t = text(renderToStaticMarkup(<AccountRules deployment={atVersion(10)} />));
+    for (const fact of ["Saturday 00:00 to Monday 02:00 UTC", "on Base from Friday 20:00 UTC", "holidays skate9 schedules", "holiday list runs out", "26 hours"]) {
+      expect(t, fact).toContain(fact);
+    }
+  });
+
+  it("names the owner's instant powers over live orders and the exit that needs no price", () => {
+    const t = text(renderToStaticMarkup(<ResidualRisks />));
+    expect(t).toContain("switch the keeper, swap routers and trim contract at once, live orders included");
+    expect(t).toContain("each order's limits");
+    expect(t).toContain("repay from your wallet, then withdraw");
+    expect(t).not.toContain("·");
   });
 });

@@ -11,6 +11,7 @@ import {
   writeContract,
 } from "wagmi/actions";
 import { friendlyError, SIGN_AGAIN, type ErrorContext } from "./errors";
+import { shortAddr } from "./format";
 import { useRefreshSkate } from "./skate";
 
 export type StepStatus = "todo" | "wallet" | "pending" | "done" | "error";
@@ -74,16 +75,38 @@ export interface TxJob {
   errorContext?: ErrorContext;
 }
 
+/**
+ * Why viem's receipt wait returned another transaction's receipt: the wallet sent something else at the same nonce.
+ * "repriced" is the same call at a higher fee (a speed-up); "cancelled" a 0-value transfer to itself; "replaced" any
+ * other transaction.
+ */
+export type ReplacedReason = "cancelled" | "replaced" | "repriced";
+
+/**
+ * Throws unless a receipt that came back for a replacement is still the call that was sent: after a wallet's Cancel,
+ * or anything else at that nonce, it never ran, and showing it done would say a close happened that didn't
+ * (2026-10-29 S-05).
+ */
+export function assertNotReplaced(reason: ReplacedReason | undefined): void {
+  if (reason === "cancelled") throw new Error("Cancelled in your wallet.");
+  if (reason === "replaced") throw new Error("Replaced by another transaction in your wallet.");
+}
+
 /** What the runner asks of the wallet and the chain (wagmi's actions in the app). */
 export interface TxIo {
   /** The wallet's chain now. */
   chainId: () => number | undefined;
+  /** The wallet's connected account now: every prompt must come from the job's user. */
+  account?: () => Address | undefined;
   switchChain: (chainId: number) => Promise<void>;
   approve: (token: Address, spender: Address, amount: bigint) => Promise<Hash>;
   send: (tx: TxRequest, gas: bigint) => Promise<Hash>;
   sign: (typed: ReturnType<typeof authorizationTypedData>) => Promise<Hex>;
-  /** One wait for the receipt, reverted or not; it may time out or fail like any RPC read. */
-  receipt: (hash: Hash) => Promise<{ status: "success" | "reverted"; blockNumber: bigint }>;
+  /**
+   * One wait for the receipt, reverted or not; it may time out or fail like any RPC read. `replaced` when the receipt
+   * is another transaction's at the same nonce: why, and its hash.
+   */
+  receipt: (hash: Hash) => Promise<{ status: "success" | "reverted"; blockNumber: bigint; replaced?: { reason: ReplacedReason; hash: Hash } }>;
   /** Why a transaction that landed in `blockNumber` reverted: its call replayed, and the error that gave (if any). */
   revertReason?: (hash: Hash, blockNumber: bigint) => Promise<unknown>;
   sleep: (ms: number) => Promise<void>;
@@ -159,9 +182,10 @@ export async function runJob(
 
   /**
    * Wait for `hash` on step `id`: through timeouts and RPC errors, until a receipt (or CONFIRM_FOR_MS) says. A receipt
-   * that says it reverted fails the step at once, with the reason a replay of its call gives.
+   * that says it reverted fails the step at once, with the reason a replay of its call gives. One for a transaction
+   * the wallet cancelled or replaced fails it too; a sped-up one is the same call, and its hash is what landed.
    */
-  const confirm = async (id: TxStep["id"], hash: Hash) => {
+  const confirm = async (id: TxStep["id"], hash: Hash): Promise<Hash> => {
     const since = Date.now();
     for (let attempt = 0; ; attempt++) {
       let r: Awaited<ReturnType<TxIo["receipt"]>>;
@@ -174,12 +198,24 @@ export async function runJob(
         await io.sleep(Math.min(2_000 * 2 ** attempt, 15_000));
         continue;
       }
-      if (r.status === "success") return;
-      throw (await io.revertReason?.(hash, r.blockNumber).catch(() => undefined)) ?? new Error("Transaction reverted.");
+      assertNotReplaced(r.replaced?.reason);
+      const landed = r.replaced?.hash ?? hash;
+      if (r.status === "success") return landed;
+      throw (await io.revertReason?.(landed, r.blockNumber).catch(() => undefined)) ?? new Error("Transaction reverted.");
     }
   };
 
+  /**
+   * The job was planned, estimated and its account picked for `job.user`: a wallet switched to another account since
+   * would prompt from that one, e.g. a first trade's createAndCall opening on its own account (2026-10-29 S-06).
+   */
+  const sameAccount = () => {
+    if (!io.account) return;
+    if (io.account()?.toLowerCase() !== job.user.toLowerCase()) throw new Error(`Your wallet switched accounts. Switch back to ${shortAddr(job.user)}.`);
+  };
+
   const signAuthorization = async (authorized: Address, isAuthorized: boolean, nonce: bigint, deadline: bigint): Promise<SignedAuthorization> => {
+    sameAccount();
     const message = { authorizer: job.user, authorized, isAuthorized, nonce, deadline };
     const sig = await io.sign(authorizationTypedData({ chainId: job.chainId, morpho: job.deployment.morpho, ...message }));
     const { r, s, v, yParity } = parseSignature(sig);
@@ -212,10 +248,10 @@ export async function runJob(
     if (job.approve) {
       current = "approve";
       patch("approve", { status: "wallet" });
+      sameAccount();
       const hash = await io.approve(job.approve.token, job.approve.spender, job.approve.unlimited ? maxUint256 : job.approve.amount);
       patch("approve", { status: "pending", hash });
-      await confirm("approve", hash);
-      patch("approve", { status: "done", slow: false });
+      patch("approve", { status: "done", slow: false, hash: await confirm("approve", hash) });
     }
 
     if (job.prepare) {
@@ -223,9 +259,10 @@ export async function runJob(
       for (const tx of job.prepare.txs) {
         patch("prepare", { status: "wallet" });
         const gas = await estimateTxGas(job.client, job.user, tx);
+        sameAccount();
         const hash = await io.send(tx, gas);
         patch("prepare", { status: "pending", hash });
-        await confirm("prepare", hash);
+        patch("prepare", { hash: await confirm("prepare", hash) });
       }
       patch("prepare", { status: "done", slow: false });
     }
@@ -260,10 +297,11 @@ export async function runJob(
       tx = await job.build(authorization, move);
       gas = await estimateTxGas(job.client, job.user, tx);
     }
-    const hash = await io.send(tx, gas);
-    patch("submit", { status: "pending", hash });
-    await confirm("submit", hash);
-    patch("submit", { status: "done", slow: false });
+    sameAccount();
+    const sent = await io.send(tx, gas);
+    patch("submit", { status: "pending", hash: sent });
+    const hash = await confirm("submit", sent);
+    patch("submit", { status: "done", slow: false, hash });
     job.onConfirmed?.();
     return hash;
   } catch (e) {
@@ -274,24 +312,36 @@ export async function runJob(
 }
 
 /**
- * The runner's wallet (wagmi's actions on `config`) and chain (`client`, the read chain's public client). Receipts
- * come from viem's own action, which returns a reverted receipt as one: wagmi's replays the call and throws, which
- * would read as a slow receipt and leave the step waiting.
+ * The runner's wallet (wagmi's actions on `config`, each from `account`, the job's user: wagmi refuses an account the
+ * wallet isn't connected with) and chain (`client`, the read chain's public client). Receipts come from viem's own
+ * action, which returns a reverted receipt as one: wagmi's replays the call and throws, which would read as a slow
+ * receipt and leave the step waiting.
  */
 export function makeIo(
   config: Config,
   chainIdNum: number,
   client: Pick<PublicClient, "waitForTransactionReceipt" | "getTransaction" | "call">,
+  account: Address,
 ): TxIo {
   type ChainId = (typeof config)["chains"][number]["id"];
   const chainId = chainIdNum as ChainId;
   return {
     chainId: () => getAccount(config).chainId,
+    account: () => getAccount(config).address,
     switchChain: async (id) => void (await switchChain(config, { chainId: id as ChainId })),
-    approve: (token, spender, amount) => writeContract(config, { address: token, abi: tokenAbi, functionName: "approve", args: [spender, amount], chainId }),
-    send: (tx, gas) => sendTransaction(config, { to: tx.to, data: tx.data, gas, chainId }),
-    sign: (typed) => signTypedData(config, typed),
-    receipt: (hash) => client.waitForTransactionReceipt({ hash, timeout: 60_000 }),
+    approve: (token, spender, amount) =>
+      writeContract(config, { account, address: token, abi: tokenAbi, functionName: "approve", args: [spender, amount], chainId }),
+    send: (tx, gas) => sendTransaction(config, { account, to: tx.to, data: tx.data, gas, chainId }),
+    sign: (typed) => signTypedData(config, { account, ...typed }),
+    receipt: async (hash) => {
+      let replaced: { reason: ReplacedReason; hash: Hash } | undefined;
+      const r = await client.waitForTransactionReceipt({
+        hash,
+        timeout: 60_000,
+        onReplaced: (x) => void (replaced = { reason: x.reason, hash: x.transaction.hash }),
+      });
+      return { status: r.status, blockNumber: r.blockNumber, ...(replaced && { replaced }) };
+    },
     // On the state it ran on (the block before its own); only a revert counts as the reason, not a failed read.
     revertReason: async (hash, blockNumber) => {
       const tx = await client.getTransaction({ hash });
@@ -331,7 +381,7 @@ export function useTxRunner(onSuccess?: () => void) {
       setRunning(true);
       setSteps(planSteps(job));
       try {
-        const hash = await runJob(job, makeIo(config, job.chainId, job.client), patch, { onPending: () => void refresh() });
+        const hash = await runJob(job, makeIo(config, job.chainId, job.client, job.user), patch, { onPending: () => void refresh() });
         if (hash) onSuccess?.();
         return hash;
       } finally {
@@ -366,7 +416,9 @@ export function useFaucetTx(onSuccess?: () => void) {
           ? await writeContract(config, { address: faucet, abi: skateFaucetAbi, functionName: "faucet", args: [token], chainId })
           : await writeContract(config, { address: token, abi: tokenAbi, functionName: "faucet", chainId });
         setState({ status: "pending", hash });
-        const r = await waitForTransactionReceipt(config, { hash, chainId });
+        let replaced: ReplacedReason | undefined;
+        const r = await waitForTransactionReceipt(config, { hash, chainId, onReplaced: (x) => void (replaced = x.reason) });
+        assertNotReplaced(replaced);
         if (r.status !== "success") throw new Error("Faucet transaction reverted.");
         setState({ status: "done", hash });
         onSuccess?.();

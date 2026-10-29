@@ -104,6 +104,19 @@ export function fillPause(p: { session: boolean; sessionClosed: boolean | null; 
   return null;
 }
 
+/** Why a session market offers no chunks once the factory's holiday calendar has run out. */
+export const CHUNKS_PAUSED = "Chunk orders here are paused until skate9 sets the next holiday calendar.";
+
+/**
+ * Whether a session (stock) market's chunk orders can't fill: the factory's holiday calendar (`calendarEnd`, unix
+ * seconds; 0 when none is set) has run out, and from then no keeper fill lands there. v10's checkOrder still places
+ * the order, so its first chunk would fill and the rest never would (HE-3); v11 refuses it with SessionClosed. Either
+ * way the app offers one trade only. Null `calendarEnd`: not known yet, so not held back.
+ */
+export function calendarRanOut(p: { session: boolean; calendarEnd: bigint | null; now: number }): boolean {
+  return p.session && p.calendarEnd !== null && BigInt(Math.floor(p.now)) >= p.calendarEnd;
+}
+
 /** A word for opens while the sequencer is behind or just back: no on-chain feed tells the account, so the app does. */
 export function chainLag(s: SequencerState | null): string | null {
   if (!s || s.fill) return null;

@@ -2,8 +2,11 @@
  * Where fills or opens are offered, the app says when the keeper holds chunk fills: a session market (v9 NVDA, MSTR)
  * outside its exchange session, or the sequencer behind or just back (B:I-6).
  */
+import { accountAbi } from "@skate/sdk";
+import { encodeErrorResult } from "viem";
 import { describe, expect, it } from "vitest";
-import { chainLag, fillPause, nextOpen, readSequencer } from "./hours";
+import { friendlyError } from "./errors";
+import { calendarRanOut, chainLag, CHUNKS_PAUSED, fillPause, nextOpen, readSequencer } from "./hours";
 
 describe("why chunk fills wait (B:I-6)", () => {
   it("waits for the market on a session market while the session is closed", () => {
@@ -54,5 +57,25 @@ describe("when a stock market next opens: the session calendar and the factory's
   it("opens with the next session when a closure ends in a weekend", () => {
     const friday = { from: sec(at(9, 0)), until: sec(at(10, 0)) };
     expect(nextOpen(at(9, 12), [friday])).toBe(at(12, 0));
+  });
+});
+
+describe("no chunk orders on a stock market once its holiday calendar runs out (2026-10-29 HE-3, S-12)", () => {
+  const END = 1_830_000_000n;
+
+  it("holds chunks back on a session market from calendarEnd on, and when no calendar is set", () => {
+    expect(calendarRanOut({ session: true, calendarEnd: END, now: Number(END) - 1 })).toBe(false);
+    expect(calendarRanOut({ session: true, calendarEnd: END, now: Number(END) })).toBe(true);
+    expect(calendarRanOut({ session: true, calendarEnd: 0n, now: 1_790_000_000 })).toBe(true);
+  });
+
+  it("leaves markets without exchange hours alone, and doesn't guess before the calendar is read", () => {
+    expect(calendarRanOut({ session: false, calendarEnd: 0n, now: 1_790_000_000 })).toBe(false);
+    expect(calendarRanOut({ session: true, calendarEnd: null, now: 1_790_000_000 })).toBe(false);
+  });
+
+  it("says the same thing before signing as v11's refusal does after", () => {
+    const refused = Object.assign(new Error("execution reverted"), { cause: { data: encodeErrorResult({ abi: accountAbi, errorName: "SessionClosed" }) } });
+    expect(friendlyError(refused, { symbol: "NVDA", chunks: true })).toBe(`${CHUNKS_PAUSED} Trade now instead.`);
   });
 });

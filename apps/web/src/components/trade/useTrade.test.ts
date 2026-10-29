@@ -17,7 +17,7 @@ import {
 import { decodeFunctionData, getAddress, type Hex } from "viem";
 import { describe, expect, it } from "vitest";
 import { increaseOptions, isCurrentHolder } from "../../lib/skate";
-import { buildAdd, maySend, type AddOrder } from "./useTrade";
+import { buildAdd, chunkAsPlan, maySend, type AddOrder } from "./useTrade";
 import { d, EMPTY, nvda, quoter, snapAt } from "./world.testkit";
 
 const owner = getAddress("0x48b8dEC6329b6514a56BF98aC2188602D4709cF7");
@@ -179,5 +179,20 @@ describe("a refresh never blocks a trade (A:H674)", () => {
     const theirs: AccountHolder = { ...account, address: predictAccount(d.accounts!, other) };
     expect(maySend(d, owner, account, views(theirs, true))).toBe(false);
     expect(maySend(d, owner, { kind: "wallet", address: owner }, views(account, false))).toBe(false);
+  });
+});
+
+describe("a chunk order's max slippage counts the first chunk's wider limit (2026-10-29 S-16)", () => {
+  it("prices the owner's first chunk at its own limit and the keeper's chunks at theirs", async () => {
+    const snap = snapAt(10);
+    // No equity cap: the first chunk's limit is maxDev + slippage, above the keeper's tolerance.
+    const c = (await planChunks({ snap, position: EMPTY, addLoan: 400_000n * USDG, targetLeverage: 2, tradeFeeBps: 10, quoter }))!;
+    expect(c.firstMaxLossBps).toBeGreaterThan(c.rest.maxOracleDeviationBps);
+    const firstIn = c.first.routeIn!;
+    const plan = chunkAsPlan(c, 0n, 400_000n * USDG, snap.oraclePrice);
+    expect(plan.preview.worstCaseSwapCost).toBe((firstIn * BigInt(c.firstMaxLossBps) + (c.totalIn - firstIn) * BigInt(c.rest.maxOracleDeviationBps)) / 10_000n);
+    // Every chunk at the keeper's tolerance understated it.
+    expect(plan.preview.worstCaseSwapCost).toBeGreaterThan((c.totalIn * BigInt(c.rest.maxOracleDeviationBps)) / 10_000n);
+    expect(plan.preview.maxLossBps).toBe(c.firstMaxLossBps);
   });
 });

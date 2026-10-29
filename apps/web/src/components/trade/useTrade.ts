@@ -83,9 +83,15 @@ export interface TxInfo {
 /** How the trade fills: one swap now, or chunks. */
 export type Route = "now" | "chunks";
 
-/** A chunk plan in the shape the summary and preview read (the whole order, once every chunk has filled). */
-function chunkAsPlan(c: ChunkPlan, addC: bigint, addU: bigint, oraclePrice: bigint): IncreasePlan {
+/**
+ * A chunk plan in the shape the summary and preview read (the whole order, once every chunk has filled). Its worst case
+ * prices the owner's first chunk at its own limit, wider than the keeper's (2026-10-29 S-16), and the rest at the
+ * keeper's.
+ */
+export function chunkAsPlan(c: ChunkPlan, addC: bigint, addU: bigint, oraclePrice: bigint): IncreasePlan {
   const swapCost = c.totalIn - collateralValue(c.chunkedOut, oraclePrice);
+  const firstIn = c.first.routeIn ?? 0n;
+  const worstCaseSwapCost = (firstIn * BigInt(c.firstMaxLossBps) + (c.totalIn - firstIn) * BigInt(c.rest.maxOracleDeviationBps)) / 10_000n;
   return {
     args: {
       equityCollateral: addC,
@@ -100,9 +106,9 @@ function chunkAsPlan(c: ChunkPlan, addC: bigint, addU: bigint, oraclePrice: bigi
       debt: c.preview.debt,
       metrics: c.preview.metrics,
       swapCost: swapCost > 0n ? swapCost : 0n,
-      worstCaseSwapCost: (c.totalIn * BigInt(c.rest.maxOracleDeviationBps)) / 10_000n,
+      worstCaseSwapCost,
       oracleDeviationBps: c.chunkDeviationBps,
-      maxLossBps: c.rest.maxOracleDeviationBps,
+      maxLossBps: Math.max(c.firstMaxLossBps, c.rest.maxOracleDeviationBps),
       ...(c.skateFee > 0n && { skateFee: c.skateFee }),
     },
   };
@@ -290,8 +296,9 @@ export function useTrade(market: SkateMarket) {
   });
   // The account takes one order per market: while one is filling, this trade can only go out at once.
   const orderLive = useHasLiveOrder(holder?.kind === "account" ? market.id : undefined);
-  // Chunks need a skate9 account (the keeper fills the rest through it, on Robinhood Chain testnet and Base Sepolia).
-  const chunkable = holder?.kind === "account" && !orderLive;
+  // Chunks need a skate9 account (the keeper fills the rest through it, on Robinhood Chain testnet and Base Sepolia),
+  // and on a stock market a holiday calendar that hasn't run out: past it no fill lands, and v10 still places the order.
+  const chunkable = holder?.kind === "account" && !orderLive && !gate.chunksPaused;
   // Another holder of this market (the wallet, an older account): a separate position, moved or closed in Portfolio.
   const elsewhere = views.data?.others[0] ?? null;
   const chunkQuery = useQuery({
@@ -409,7 +416,7 @@ export function useTrade(market: SkateMarket) {
           : undefined,
       authorizeNonce: authorizeNonceFor(h, w),
       submitLabel: loop ? (existingMetrics ? "Add to loop" : "Open loop") : existingMetrics ? "Increase position" : "Open position",
-      errorContext: { symbol: market.symbol },
+      errorContext: { symbol: market.symbol, chunks: chunked },
       onConfirmed: () => {
         if (meta) saveOrderMeta(h.address, market.id, meta);
       },
@@ -481,6 +488,8 @@ export function useTrade(market: SkateMarket) {
     elsewhere,
     /** This market already has a chunk order filling, so only one trade is offered. */
     orderLive,
+    /** A stock market whose holiday calendar has run out: one trade only (CHUNKS_PAUSED says why). */
+    chunksPaused: gate.chunksPaused && holder?.kind === "account",
     problem,
     equityUsd,
     liqDistance,

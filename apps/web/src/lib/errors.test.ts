@@ -75,3 +75,17 @@ describe("moves (B:L-23, 10-19:SIG-3)", () => {
     expect(friendlyError(e, { symbol: "NVDA", move: true })).toBe("Signatures already used. Sign again.");
   });
 });
+
+describe("v11 refusals (2026-10-29 S-12, S-14)", () => {
+  it("says why a chunk order on a stock market is refused once the holiday calendar has run out", () => {
+    expect(friendlyError(accountError("SessionClosed"), { symbol: "NVDA", chunks: true })).toBe(
+      "Chunk orders here are paused until skate9 sets the next holiday calendar. Trade now instead.",
+    );
+    // A keeper fill's refusal keeps its words.
+    expect(friendlyError(accountError("SessionClosed"), { symbol: "NVDA" })).toBe("Market is closed. Fills resume when it opens.");
+  });
+
+  it("names BadMarket", () => {
+    expect(friendlyError(accountError("BadMarket"), {})).toBe("This market can't be listed.");
+  });
+});

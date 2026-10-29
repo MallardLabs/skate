@@ -107,18 +107,20 @@ function Compact({ orders, now }: { orders: IslandOrder[]; now: number }) {
   );
 }
 
+/** The line under an order's title in the open card: time left, why it waits, or how it ended and what came back. */
+export function orderSub(o: IslandOrder, now: number): string {
+  if (o.status === "filling") return `${clock(Math.max(0, (o.doneAt ?? now) - now))} left`;
+  if (o.status === "paused") return o.why ?? "Paused until the price moves";
+  if (o.status === "done") return "Done";
+  const back = o.refunded ? `, ${fmtUsd(o.refunded)} returned` : "";
+  return `Stopped at ${o.filled} of ${o.total}${back}`;
+}
+
 /** One order inside the open card: ring, title, time, what's filled and saved, and Cancel. */
 function OrderCard({ o, now, onCollapse, onDismiss }: { o: IslandOrder; now: number; onCollapse: () => void; onDismiss: () => void }) {
   const live = o.status === "filling" || o.status === "paused";
   const { state, error, cancel } = useCancelOrder(o, onCollapse);
-  const sub =
-    o.status === "filling"
-      ? `${clock(Math.max(0, (o.doneAt ?? now) - now))} left`
-      : o.status === "paused"
-        ? (o.why ?? "Paused until the price moves")
-        : o.status === "done"
-          ? "Done"
-          : `Stopped at ${o.filled} of ${o.total}`;
+  const sub = orderSub(o, now);
   const saved = o.saving === null ? null : o.status === "done" ? o.saving : (o.saving * o.filled) / Math.max(o.total, 1);
   return (
     <div className="flex flex-col gap-[18px]">

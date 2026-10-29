@@ -693,6 +693,10 @@ export function ResidualRisks() {
     ["Reordering", "The sequencer or your RPC provider could still front-run. The limits hold either way."],
     ["Trusted oracle", "Limits are measured against the oracle, so they're only as good as its price."],
     ["Trusted chain", "Delays and exits only help while the chain includes your transactions. Its operator can refuse or filter them."],
+    [
+      "Trusted owner",
+      "skate9 can switch the keeper, swap routers and trim contract at once, live orders included. Fills still keep to each order's limits. To leave without a price, repay from your wallet, then withdraw.",
+    ],
   ];
   return (
     <ul className="grid gap-3 sm:grid-cols-2">
@@ -736,7 +740,10 @@ const accountRules = (v9: boolean): [string, string][] => [
   ],
   ...(v9
     ? ([
-        ["Stock hours", "Keeper fills on stock markets pause from Saturday 00:00 to Monday 02:00 UTC. In session, a price older than 26 hours stops them."],
+        [
+          "Stock hours",
+          "Keeper fills on stock markets pause from Saturday 00:00 to Monday 02:00 UTC, on Base from Friday 20:00 UTC, and on holidays skate9 schedules. They also stop once that holiday list runs out, and in session when a price is over 26 hours old.",
+        ],
       ] as [string, string][])
     : []),
   [

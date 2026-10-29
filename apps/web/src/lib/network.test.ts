@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { robinhoodMainnet, robinhoodTestnet } from "@skate/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -35,11 +36,21 @@ describe("custom RPC per chain (B:L-44)", () => {
     expect(customRpc(robinhoodTestnet.id)).toBeNull();
   });
 
-  it("takes https, or plain http only to this machine", async () => {
+  it("takes https only, which the page's CSP lets it reach, a local node's plain http included (2026-10-29 S-18)", async () => {
     stubStorage();
-    const { isRpcUrl } = await import("./network");
-    for (const u of ["https://rpc.example", "http://127.0.0.1:8545", "http://localhost:8545"]) expect(isRpcUrl(u), u).toBe(true);
-    for (const u of ["http://rpc.example", "javascript:alert(1)", "wss://rpc.example", "ftp://x", "not a url", ""]) expect(isRpcUrl(u), u).toBe(false);
+    const { isRpcUrl, saveCustomRpc } = await import("./network");
+    const headers = readFileSync(new URL("../../public/_headers", import.meta.url), "utf8");
+    const connect = /connect-src ([^;]+);/.exec(headers)![1]!.split(" ");
+    expect(connect).not.toContain("http:");
+    for (const u of ["https://rpc.example", "https://127.0.0.1:8545"]) {
+      expect(isRpcUrl(u), u).toBe(true);
+      expect(connect).toContain(new URL(u).protocol);
+    }
+    for (const u of ["http://127.0.0.1:8545", "http://localhost:8545", "http://[::1]:8545", "http://rpc.example", "javascript:alert(1)", "wss://rpc.example", "ftp://x", "not a url", ""]) {
+      expect(isRpcUrl(u), u).toBe(false);
+    }
+    // Refused before it's asked anything, with the form's "Use an https URL."
+    expect(await saveCustomRpc(robinhoodTestnet.id, "http://localhost:8545")).toBe("url");
   });
 
   it("refuses to save a bad URL and ignores one already stored", async () => {

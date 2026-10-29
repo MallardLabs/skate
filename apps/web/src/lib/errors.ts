@@ -8,6 +8,7 @@ import {
   vaultRouterAbi,
 } from "@skate/sdk";
 import { BaseError, decodeErrorResult, parseAbi, type Hex, UserRejectedRequestError } from "viem";
+import { CHUNKS_PAUSED } from "./hours";
 import { isYieldMarket } from "./skate";
 
 const errorAbi = [
@@ -136,11 +137,17 @@ function accountMessage(name: string, ctx: ErrorContext): string {
     case "NotAuthorized":
       return SIGN_AGAIN;
     case "SessionClosed":
-      return "Market is closed. Fills resume when it opens.";
+      // v11: placing an order on a stock market once the holiday calendar has run out (checkOrder, S-12). Fills
+      // stop then too; a single trade still goes through.
+      return ctx.chunks
+        ? `${CHUNKS_PAUSED} Trade now instead.`
+        : "Market is closed. Fills resume when it opens.";
     case "BadDelay":
       return "Too soon for this change.";
     case "BadGuard":
       return "This market's price guard isn't set.";
+    case "BadMarket":
+      return "This market can't be listed.";
     case "Reentrancy":
       return "Refused a nested call. Nothing was traded.";
     // The account's, and the vault router's (same selector): nothing to deposit, sell, repay or move.
@@ -156,11 +163,15 @@ function accountMessage(name: string, ctx: ErrorContext): string {
   }
 }
 
-/** Which market an action is on, whether it reduces the position, and whether it's a move into the account. */
+/**
+ * Which market an action is on, whether it reduces the position, whether it's a move into the account, and whether it
+ * places a chunk order.
+ */
 export interface ErrorContext {
   symbol?: string;
   exit?: boolean;
   move?: boolean;
+  chunks?: boolean;
 }
 
 /** Turn wallet / RPC / revert errors into one plain sentence that says what happened and what to do. */

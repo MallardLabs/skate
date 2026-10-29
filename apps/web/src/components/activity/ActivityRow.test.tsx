@@ -64,3 +64,17 @@ describe("the adapter authorization by name (B:L-20)", () => {
     expect(row(true)).not.toContain("Enabled skate9");
   });
 });
+
+describe("a chunk order that ended early says what came back (2026-10-29 S-02)", () => {
+  // v11 ends an order whose market's pool was replaced at its next fill, as a delisting does: the deposit comes back.
+  const part = { chunk: 1, txHash: `0x${"cd".repeat(32)}` as const, amountIn: 100n * 10n ** 6n, collateral: E18 };
+  const row = (refunded?: bigint) =>
+    renderToStaticMarkup(
+      <ActivityRow item={item({ chunks: { total: 3, parts: [part], ended: true, fills: [], ...(refunded && { refunded }) } })} chainId={46630} index={0} />,
+    );
+
+  it("names the refund next to where it stopped", () => {
+    expect(row(200n * 10n ** 6n)).toContain("in 3 chunks, stopped at 1, $200.00 returned");
+    expect(row()).toContain("in 3 chunks, stopped at 1<");
+  });
+});

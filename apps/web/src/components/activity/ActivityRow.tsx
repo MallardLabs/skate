@@ -153,10 +153,11 @@ export function ActivityRow({
   const Badge = BADGE[i.kind];
   const label = (sym && isYieldMarket(sym) && LOOP_LABELS[i.kind]) || LABELS[i.kind];
   const base = i.kind === "authorize" ? (i.authorized === false ? "Turned off Morpho's adapter" : "Allowed Morpho's adapter") : label.replace("{s}", sym ?? "");
-  // A chunk order: "Opened NVDA in 4 chunks", or where it stopped if it didn't finish.
+  // A chunk order: "Opened NVDA in 4 chunks", or where it stopped if it didn't finish, and the deposit that came back.
   const c = i.chunks;
+  const back = c?.refunded && i.market ? `, ${fmtUsd(Number(c.refunded) / 10 ** i.market.loan.decimals)} returned` : "";
   const title = c
-    ? `${base} in ${c.total} chunks${!c.ended ? `, ${c.parts.length} so far` : c.parts.length < c.total ? `, stopped at ${c.parts.length}` : ""}`
+    ? `${base} in ${c.total} chunks${!c.ended ? `, ${c.parts.length} so far` : c.parts.length < c.total ? `, stopped at ${c.parts.length}${back}` : ""}`
     : base;
   const parts = amountParts(i, priceAt);
   const href = explorerTxUrl(chainId, i.txHash);

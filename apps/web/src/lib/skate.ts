@@ -31,7 +31,7 @@ import { useCallback, useMemo } from "react";
 import type { Address, Hex, PublicClient } from "viem";
 import { useAccount, usePublicClient } from "wagmi";
 import { ENABLE_LAB, FUNDING_API_URL, FUNDING_FIXTURE } from "./env";
-import { chainLag, fillPause, lastUsEquityClose, readSequencer } from "./hours";
+import { calendarRanOut, chainLag, fillPause, lastUsEquityClose, readSequencer, useNow } from "./hours";
 import { withLab } from "./lab";
 import { useViewNetwork } from "./network";
 import { viewChainId } from "./wagmi";
@@ -692,11 +692,34 @@ function useSessionClosed() {
   });
 }
 
-/** What holds keeper fills: the sequencer as the keeper sees it, and v9's exchange session (null when unknown). */
+/**
+ * Where the factory's holiday calendar runs out (v10 on; 0 when none is set): from then no keeper fill lands on a
+ * session market, so the app stops offering chunks there (calendarRanOut). A failed read counts as run out, so a stock
+ * market doesn't take an order whose fills may never land; null while loading or before v10.
+ */
+function useCalendarEnd(): bigint | null {
+  const { chainId, deployment } = useNetwork();
+  const client = useSkateClient(chainId);
+  const v10 = (deployment?.accounts?.version ?? 0) >= 10;
+  const q = useQuery({
+    queryKey: [...skateKeys.all(chainId), "calendarEnd"],
+    enabled: v10 && !!client,
+    staleTime: 60_000,
+    refetchInterval: 5 * 60_000,
+    queryFn: () => client!.readContract({ address: deployment!.accounts!.factory, abi: accountFactoryAbi, functionName: "calendarEnd" }),
+  });
+  return q.data ?? (q.isError ? 0n : null);
+}
+
+/**
+ * What holds keeper fills: the sequencer as the keeper sees it, v9's exchange session, and where v10's holiday
+ * calendar runs out (each null when unknown).
+ */
 export function useKeeperState() {
   const sequencer = useSequencer();
   const session = useSessionClosed();
-  return { sequencer: sequencer.data ?? null, sessionClosed: session.data ?? null };
+  const calendarEnd = useCalendarEnd();
+  return { sequencer: sequencer.data ?? null, sessionClosed: session.data ?? null, calendarEnd };
 }
 
 /**
@@ -704,10 +727,13 @@ export function useKeeperState() {
  * Both null when nothing holds them.
  */
 export function useKeeperGate(snap: Pick<MarketSnapshot, "guard"> | undefined) {
-  const { sequencer, sessionClosed } = useKeeperState();
+  const { sequencer, sessionClosed, calendarEnd } = useKeeperState();
+  const now = useNow(60_000);
   return {
     fills: fillPause({ session: !!snap?.guard?.session, sessionClosed, sequencer }),
     opens: chainLag(sequencer),
+    /** No chunk orders on this market: its calendar has run out (calendarRanOut). */
+    chunksPaused: calendarRanOut({ session: !!snap?.guard?.session, calendarEnd, now: now / 1000 }),
   };
 }
 

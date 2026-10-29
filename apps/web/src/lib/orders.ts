@@ -1,4 +1,13 @@
-import { accountAbi, cancelOrderTx, readOrders, type ChunkOrder, type MarketSnapshot, type SkateMarket } from "@skate/sdk";
+import {
+  accountAbi,
+  cancelOrderTx,
+  holdersOf,
+  readOrders,
+  type ChunkOrder,
+  type MarketSnapshot,
+  type SkateDeployment,
+  type SkateMarket,
+} from "@skate/sdk";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Address, Hex, PublicClient } from "viem";
@@ -6,6 +15,7 @@ import { useConfig } from "wagmi";
 import { getAccount, sendTransaction, switchChain, waitForTransactionReceipt } from "wagmi/actions";
 import { friendlyError } from "./errors";
 import { fillPause } from "./hours";
+import { assertNotReplaced, type ReplacedReason } from "./tx";
 import { skateKeys, useHolder, useKeeperState, useNetwork, useRefreshSkate, useSkateClient, useSnapshots } from "./skate";
 
 /**
@@ -64,12 +74,16 @@ export interface IslandOrder {
   account: Address;
   /** Why fills wait, when the keeper holds them (the market's session, the sequencer); null otherwise. */
   why: string | null;
+  /** On an account from an older skate9 version: the keeper doesn't fill it, Cancel frees its deposit. */
+  legacy: boolean;
+  /** A stopped order's deposit the account sent back, in USD, when known. */
+  refunded?: number | null;
 }
 
 /** About a minute between fills: the keeper runs every minute, right after it pulls the pools back. */
 const FILL_EVERY_S = 60;
 
-function toIsland(o: ChunkOrder, account: Address, paused: boolean, why: string | null): IslandOrder {
+export function toIsland(o: ChunkOrder, account: Address, paused: boolean, why: string | null, legacy = false): IslandOrder {
   const meta = readOrderMeta(account, o.market.id);
   const left = o.loanLeft + o.borrowLeft;
   const perChunk = o.chunksLeft > 0 ? Number(left) / o.chunksLeft / 1e6 : 0;
@@ -89,11 +103,43 @@ function toIsland(o: ChunkOrder, account: Address, paused: boolean, why: string 
     totalUsd,
     saving: meta ? Number(BigInt(meta.saving)) / 1e6 : null,
     account,
+    legacy,
   };
 }
 
-/** How an order that just left the live list ended: the account's last OrderEnded for that market. */
-async function endedHow(client: PublicClient, account: Address, marketId: Hex): Promise<"done" | "stopped"> {
+/** Why an older account's order sits still: the keeper only fills the current version's orders. */
+export const LEGACY_ORDER_WHY = "Old account, no more fills. Cancel to free the deposit.";
+
+/**
+ * Live orders on the wallet's skate9 accounts from older versions, each read with its version's ABI. At a release the
+ * keeper stops filling them, but they stay live, their deposit reserved, until cancelled or expired: shown with Cancel,
+ * they don't just vanish from the island (2026-10-29 S-17). A failed read counts as none.
+ */
+export async function readLegacyOrders(
+  client: PublicClient,
+  d: SkateDeployment,
+  wallet: Address,
+): Promise<{ account: Address; orders: ChunkOrder[] }[]> {
+  // Chunk orders came with v7.
+  const old = holdersOf(d, wallet).filter((r) => (r.role === "previous" || r.role === "older") && r.version !== null && r.version >= 7);
+  const read = await Promise.all(old.map((r) => readOrders(client, d, r.address, r.version!).catch(() => [])));
+  return old.map((r, i) => ({ account: r.address, orders: read[i]! })).filter((h) => h.orders.length > 0);
+}
+
+/** The island's view of older accounts' live orders: paused, with why and Cancel. */
+export const legacyIsland = (held: { account: Address; orders: ChunkOrder[] }[]): IslandOrder[] =>
+  held.flatMap((h) => h.orders.map((o) => toIsland(o, h.account, true, LEGACY_ORDER_WHY, true)));
+
+/**
+ * How an order that just left the live list ended, from the account's last OrderEnded for that market: done, or
+ * stopped early (cancelled, expired, closed, delisted, or its market's pool replaced, which v11 ends at the next fill)
+ * with the deposit it sent back, in USD.
+ */
+export async function endedHow(
+  client: Pick<PublicClient, "getBlockNumber" | "getLogs">,
+  account: Address,
+  marketId: Hex,
+): Promise<{ how: "done" | "stopped"; refunded: number | null }> {
   try {
     const latest = await client.getBlockNumber();
     const logs = await client.getLogs({
@@ -103,10 +149,11 @@ async function endedHow(client: PublicClient, account: Address, marketId: Hex): 
       fromBlock: latest > 50_000n ? latest - 50_000n : 0n,
       toBlock: latest,
     });
-    const last = logs[logs.length - 1] as unknown as { args: { chunksLeft: bigint } } | undefined;
-    return last && last.args.chunksLeft > 0n ? "stopped" : "done";
+    const last = logs[logs.length - 1] as unknown as { args: { chunksLeft: bigint; refunded: bigint } } | undefined;
+    if (!last || last.args.chunksLeft === 0n) return { how: "done", refunded: null };
+    return { how: "stopped", refunded: last.args.refunded > 0n ? Number(last.args.refunded) / 1e6 : null };
   } catch {
-    return "done";
+    return { how: "done", refunded: null };
   }
 }
 
@@ -125,6 +172,19 @@ function useLiveOrders() {
   return { account, live, client };
 }
 
+/** Older accounts' live orders (readLegacyOrders): nothing fills them, so a slow refresh does. */
+function useLegacyOrders() {
+  const { chainId, deployment, address } = useNetwork();
+  const client = useSkateClient(chainId);
+  const older = !!deployment && (!!deployment.previousAccounts || deployment.olderAccounts.length > 0);
+  return useQuery({
+    queryKey: [...skateKeys.all(chainId), "legacy-orders", address],
+    enabled: !!client && older && !!address,
+    refetchInterval: 60_000,
+    queryFn: () => readLegacyOrders(client!, deployment!, address as Address),
+  });
+}
+
 /** Whether the account has a live order on this market (the account takes one per market). */
 export function useHasLiveOrder(marketId: Hex | undefined) {
   const { live } = useLiveOrders();
@@ -133,6 +193,7 @@ export function useHasLiveOrder(marketId: Hex | undefined) {
 
 export function useOrders() {
   const { account, live, client } = useLiveOrders();
+  const legacy = useLegacyOrders();
   const snaps = useSnapshots();
   const keeper = useKeeperState();
 
@@ -141,16 +202,18 @@ export function useOrders() {
   const [ended, setEnded] = useState<IslandOrder[]>([]);
 
   const current = useMemo(() => {
-    if (!account || !live.data) return [];
+    const old = legacyIsland(legacy.data ?? []);
+    if (!account || !live.data) return old;
     // Fills wait while the price can't be used to add leverage (the factory's guard; the 30-minute hint without one).
     const waiting = (s: MarketSnapshot | undefined) => !!s && (s.openCheck !== null ? s.openCheck !== "ok" : s.priceStale);
     // And while the keeper holds them: a session market out of hours, or the sequencer behind or just back.
     const why = (s: MarketSnapshot | undefined) => fillPause({ session: !!s?.guard?.session, sessionClosed: keeper.sessionClosed, sequencer: keeper.sequencer });
-    return live.data.map((o) => {
+    const now = live.data.map((o) => {
       const s = snaps.data?.[o.market.symbol];
       return toIsland(o, account, waiting(s), why(s));
     });
-  }, [account, live.data, snaps.data, keeper.sessionClosed, keeper.sequencer]);
+    return [...now, ...old];
+  }, [account, live.data, legacy.data, snaps.data, keeper.sessionClosed, keeper.sequencer]);
 
   // Each chunk changes the position: refresh positions, balances and activity when one lands or an order ends.
   const refresh = useRefreshSkate();
@@ -168,10 +231,10 @@ export function useOrders() {
     for (const [key, last] of seen.current) {
       if (now.has(key)) continue;
       seen.current.delete(key);
-      void endedHow(client, last.account, last.market.id).then((how) =>
+      void endedHow(client, last.account, last.market.id).then(({ how, refunded }) =>
         setEnded((e) => [
           ...e.filter((x) => x.key !== key),
-          { ...last, status: how, filled: how === "done" ? last.total : last.filled, filledUsd: how === "done" ? last.totalUsd : last.filledUsd, nextAt: null, doneAt: null },
+          { ...last, status: how, refunded, filled: how === "done" ? last.total : last.filled, filledUsd: how === "done" ? last.totalUsd : last.filledUsd, nextAt: null, doneAt: null },
         ]),
       );
     }
@@ -223,8 +286,10 @@ export function useCancelOrder(o: Pick<IslandOrder, "account" | "market">, onDon
       const tx = cancelOrderTx(o.account, o.market);
       const hash = await sendTransaction(config, { to: tx.to, data: tx.data, chainId: id });
       setState("pending");
-      const r = await waitForTransactionReceipt(config, { hash, chainId: id });
-      // A receipt isn't success: a reverted cancel leaves the order filling.
+      let replaced: ReplacedReason | undefined;
+      const r = await waitForTransactionReceipt(config, { hash, chainId: id, onReplaced: (x) => void (replaced = x.reason) });
+      // A receipt isn't success: a reverted cancel, or one the wallet cancelled or replaced, leaves the order filling.
+      assertNotReplaced(replaced);
       if (r.status !== "success") throw new Error("Cancel reverted. The order is still filling.");
       setState("idle");
       void refresh();
@@ -240,8 +305,8 @@ export function useCancelOrder(o: Pick<IslandOrder, "account" | "market">, onDon
   return { state, error, cancel };
 }
 
-/** The live order on `symbol`, for the Portfolio strip. */
+/** The current account's live order on `symbol`, for the Portfolio strip on its row. */
 export function useOrderFor(symbol: string) {
   const { orders } = useOrders();
-  return orders.find((o) => o.market.symbol === symbol && (o.status === "filling" || o.status === "paused")) ?? null;
+  return orders.find((o) => o.market.symbol === symbol && !o.legacy && (o.status === "filling" || o.status === "paused")) ?? null;
 }
