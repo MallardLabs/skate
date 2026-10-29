@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 pragma solidity 0.8.28;
 
-import {Vm} from "forge-std/Vm.sol";
+import {Vm, VmSafe} from "forge-std/Vm.sol";
+import {console2} from "forge-std/console2.sol";
 
 // Audited Morpho contracts, deployed unmodified. Morpho Blue, AdaptiveCurveIrm and the oracle factory pin older
 // compilers, so they are built through src/deps/ and deployed from their artifacts.
@@ -719,6 +720,7 @@ abstract contract SkateSystem {
     /// maker are only filled in once the file has them (after MigrateToUniswap, or from a post-Uniswap deploy).
     function loadDeployment(string memory json) internal view returns (Deployment memory d) {
         d.morpho = IMorpho(VM.parseJsonAddress(json, ".morpho"));
+        checkChain(json, address(d.morpho));
         d.irm = VM.parseJsonAddress(json, ".adaptiveCurveIrm");
         d.bundler3 = Bundler3(VM.parseJsonAddress(json, ".bundler3"));
         d.generalAdapter1 = GeneralAdapter1(payable(VM.parseJsonAddress(json, ".generalAdapter1")));
@@ -761,6 +763,25 @@ abstract contract SkateSystem {
         if (VM.keyExistsJson(json, ".vaultRouter")) {
             d.vaultRouter = SkateVaultRouter(VM.parseJsonAddress(json, ".vaultRouter"));
         }
+    }
+
+    /// @dev Reverts unless `json` is this chain's file and the RPC's chain has the file's Morpho at `morpho`: a node
+    /// that only reports the chain id (a fresh local node started with 46630) has none, so no script reads its state
+    /// as the file's, or rewrites the file from it.
+    function checkChain(string memory json, address morpho) internal view {
+        require(VM.parseJsonUint(json, ".chainId") == block.chainid, "the deployment file is another chain's");
+        require(morpho.code.length > 0, "the deployment file's Morpho has no code on this RPC's chain");
+    }
+
+    /// @dev For a fresh deploy: reverts while this chain already has a deployment file, unless REPLACE=true (a local
+    /// node's file is always replaced). A node that only reports a known chain id can't have its new system written
+    /// over that chain's address book.
+    function requireNoDeploymentFile() internal view {
+        string memory path = string.concat("deployments/", VM.toString(block.chainid), ".json");
+        require(
+            block.chainid == LOCAL_CHAIN_ID || !VM.exists(path) || VM.envOr("REPLACE", false),
+            string.concat(path, " exists: set REPLACE=true to replace it")
+        );
     }
 
     /* RETIRING A VERSION */
@@ -868,6 +889,11 @@ abstract contract SkateSystem {
             irm: d.irm,
             lltv: VM.parseJsonUint(json, string.concat(k, ".lltv"))
         });
+        // The id the scripts check (isListed, feeBps) must be the market of the params they then send (setMarket).
+        require(
+            Id.unwrap(m.params.id()) == Id.unwrap(m.id),
+            string.concat("deployment file: ", k, ".id isn't the id of its params")
+        );
         string memory vaultKey = string.concat(k, ".vault");
         m.vault = VM.keyExistsJson(json, vaultKey) && VM.parseJsonBool(json, vaultKey);
         if (!m.vault && VM.keyExistsJson(json, string.concat(k, ".poolIndex"))) {
@@ -891,7 +917,25 @@ abstract contract SkateSystem {
         }
     }
 
-    /// @notice Writes deployments/<chainId>.json, which scripts/sync-deployments.mjs turns into the SDK's config.
+    /// @dev Whether forge is sending this run's transactions (--broadcast, or --resume). A dry run and a test write no
+    /// deployment file, so simulating a script, against any RPC, leaves the committed address book as it is.
+    function broadcasting() internal view returns (bool) {
+        return VM.isContext(VmSafe.ForgeContext.ScriptBroadcast) || VM.isContext(VmSafe.ForgeContext.ScriptResume);
+    }
+
+    /// @dev Writes `json` to `path` (at `key`; "" for the whole file) when broadcasting, and says what it did.
+    function saveJson(string memory json, string memory path, string memory key) internal {
+        if (!broadcasting()) {
+            console2.log("Dry run, not written:", path);
+            return;
+        }
+        if (bytes(key).length == 0) VM.writeJson(json, path);
+        else VM.writeJson(json, path, key);
+        console2.log("Wrote", path);
+    }
+
+    /// @notice Writes deployments/<chainId>.json, which scripts/sync-deployments.mjs turns into the SDK's config. Only
+    /// when broadcasting (see `broadcasting`).
     function writeDeployment(Deployment memory d, uint256 deployedAtBlock, address deployer, address keeper)
         internal
         returns (string memory path)
@@ -943,8 +987,10 @@ abstract contract SkateSystem {
         string memory out = VM.serializeString(root, "markets", marketsJson);
 
         path = string.concat("deployments/", VM.toString(block.chainid), ".json");
-        VM.writeJson(out, path);
-        if (d.olderAccounts.length > 0) VM.writeJson(olderAccountsJson(d.olderAccounts), path, ".olderAccountFactories");
+        saveJson(out, path, "");
+        if (d.olderAccounts.length > 0 && broadcasting()) {
+            VM.writeJson(olderAccountsJson(d.olderAccounts), path, ".olderAccountFactories");
+        }
     }
 
     /// @dev `older` as a JSON array of {factory, implementation, version} objects.

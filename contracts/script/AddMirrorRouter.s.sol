@@ -25,7 +25,7 @@ contract AddMirrorRouter is Script, BaseMirror {
         SkateMirrorRouter router = deployMirrorRouter(d, msg.sender, keeper, baseMirrorMarkets());
         vm.stopBroadcast();
 
-        vm.writeJson(vm.toString(address(router)), path, ".mirrorRouter");
+        saveJson(vm.toString(address(router)), path, ".mirrorRouter");
         console2.log("Mirror router", address(router));
     }
 }

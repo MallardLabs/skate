@@ -109,13 +109,7 @@ contract DeployAccounts is Script, SkateSystem {
         if (address(old) != address(0)) console2.log("Replaces", address(old));
         if (prev != old) console2.log("Moves from", address(prev));
         if (!listMarkets) console2.log("Markets set up unlisted: run ListAccountMarkets after FEE_DELAY");
-        path = writeDeployment(
-            d,
-            vm.parseJsonUint(json, ".deployedAtBlock"),
-            vm.parseJsonAddress(json, ".deployer"),
-            keeper
-        );
-        console2.log("Wrote", path);
+        writeDeployment(d, vm.parseJsonUint(json, ".deployedAtBlock"), vm.parseJsonAddress(json, ".deployer"), keeper);
     }
 
     /// @dev The factory the file names is the one on chain: same implementation, and still owned by someone.

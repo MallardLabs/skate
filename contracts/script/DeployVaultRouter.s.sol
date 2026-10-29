@@ -28,12 +28,11 @@ contract DeployVaultRouter is Script, SkateSystem {
 
         console2.log("Vault router", address(d.vaultRouter));
         if (address(old) != address(0)) console2.log("Replaces", address(old));
-        string memory path = writeDeployment(
+        writeDeployment(
             d,
             vm.parseJsonUint(json, ".deployedAtBlock"),
             vm.parseJsonAddress(json, ".deployer"),
             vm.parseJsonAddress(json, ".keeper")
         );
-        console2.log("Wrote", path);
     }
 }

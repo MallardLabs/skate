@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 pragma solidity 0.8.28;
 
-import {Script, console2} from "forge-std/Script.sol";
+import {Script} from "forge-std/Script.sol";
 import {IMorpho} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IMorpho.sol";
 import {SkateSystem, IMorphoChainlinkOracleV2Factory} from "./SkateSystem.sol";
 import {SkateMockToken} from "../src/mocks/SkateMockToken.sol";
@@ -22,6 +22,7 @@ contract DeployLiquidationLab is Script, SkateSystem {
 
         Deployment memory d;
         d.morpho = IMorpho(vm.parseJsonAddress(json, ".morpho"));
+        checkChain(json, address(d.morpho));
         d.irm = vm.parseJsonAddress(json, ".adaptiveCurveIrm");
         d.oracleFactory = IMorphoChainlinkOracleV2Factory(vm.parseJsonAddress(json, ".oracleFactory"));
         d.marketMaker = SkateMarketMaker(vm.parseJsonAddress(json, ".marketMaker"));
@@ -50,7 +51,6 @@ contract DeployLiquidationLab is Script, SkateSystem {
         vm.stopBroadcast();
 
         string memory labPath = string.concat("deployments/", vm.toString(block.chainid), ".lab.json");
-        vm.writeJson(marketJson(m), labPath);
-        console2.log("Wrote", labPath);
+        saveJson(marketJson(m), labPath, "");
     }
 }

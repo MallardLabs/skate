@@ -60,7 +60,6 @@ contract AddMarkets is Script, SkateSystem {
         if (address(d.vaultRouter) != address(0)) console2.log("Vault router", address(d.vaultRouter));
 
         // Keep the original deployment block: the activity log scans Morpho events from there.
-        path = writeDeployment(d, vm.parseJsonUint(json, ".deployedAtBlock"), deployer, keeper);
-        console2.log("Wrote", path);
+        writeDeployment(d, vm.parseJsonUint(json, ".deployedAtBlock"), deployer, keeper);
     }
 }
