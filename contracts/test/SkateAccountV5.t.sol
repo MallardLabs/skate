@@ -170,10 +170,17 @@ abstract contract SkateAccountV5Base is SkateAccountBase {
         borrow = o.chunksLeft == 1 ? o.borrowLeft : o.borrowLeft / o.chunksLeft;
     }
 
-    /// @dev A keeper fill with a 1-wei minimum: only the order's own oracle floor stands behind it.
+    /// @dev A keeper fill with a 1-wei minimum: only the order's own oracle floor stands behind it. The route is the
+    /// keeper's: exactly what the fill swaps, the rest swept back (S-01).
     function _fill() internal returns (uint256) {
+        SkateAccount.ChunkOrder memory o = orderOf(_id());
+        Swap memory s = urSwap(address(d.usdg));
+        if (o.chunksLeft != 0) {
+            (uint256 loanIn, uint256 borrow) = _next();
+            s = urBuy(fillIn(loanIn + borrow, o.feeBps));
+        }
         vm.prank(keeper, keeper);
-        return account().fillChunk(_id(), 1, urSwap(address(d.usdg)));
+        return account().fillChunk(_id(), 1, s);
     }
 
     function _closeFromWallet(uint256 pull) internal {

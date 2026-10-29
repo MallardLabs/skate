@@ -60,7 +60,7 @@ interface ISkateAccountFactory {
         external
         view
         returns (uint256 order, uint256 fee);
-    function checkFiller(Id id, address filler) external view returns (bool listed);
+    function checkFill(Id id, address filler, uint256 order) external view returns (bool live);
     function moveTerms(MarketParams calldata mp, address source, address owner)
         external
         view
@@ -150,8 +150,8 @@ struct Swap {
 ///     `maxLtv` and under the line where trims start. Orders are bounded, and must be able to finish under that
 ///     ceiling at today's price (the factory's checkOrder). An order ends when the owner cancels, reduces the position,
 ///     takes collateral out of it or moves a position in, the position loses collateral any other way (a trim or a
-///     liquidation), or the market is delisted; anyone can end an expired one. The unused deposit goes back to the
-///     owner.
+///     liquidation), or the market is delisted or moved to another pool; anyone can end an expired one. The unused
+///     deposit goes back to the owner.
 ///   - Gentle trims: when a market has a Morpho PreLiquidation contract listed, the account lets it trim the position a
 ///     little before Morpho's liquidation line, a slice at a time, for a small fee instead of the liquidation bonus,
 ///     if the factory's fixed checks find it gentle (trimmerFor). The owner can switch trims off per market.
@@ -260,7 +260,6 @@ contract SkateAccount {
     /* CONSTANTS AND IMMUTABLES (shared by every clone through the implementation's code) */
 
     uint256 internal constant BPS = 10_000;
-    uint256 internal constant WAD = 1e18;
 
     IMorpho public immutable MORPHO;
     ISkateAccountFactory public immutable FACTORY;
@@ -437,15 +436,16 @@ contract SkateAccount {
 
     /// @notice The keeper fills the next chunk of `id`'s order, through a route it picked. The order's tolerance, the
     /// keeper's own minimum, the order's guard and LTV ceiling, and the trim line all apply; the last chunk takes
-    /// whatever is left. On a market that's been delisted, or a position that's lost collateral since the last fill
-    /// (trimmed, liquidated or closed), it ends the order instead.
+    /// whatever is left. On a market that's been delisted or whose guard moved to another pool, or a position that's
+    /// lost collateral since the last fill (trimmed, liquidated or closed), it ends the order instead.
     function fillChunk(Id id, uint256 minCollateralOut, Swap calldata swap)
         external
         lock
         returns (uint256 collateralBought)
     {
-        // Only the keeper, with no code (the factory's checkFiller).
-        bool listed = FACTORY.checkFiller(id, msg.sender);
+        // Only the keeper, with no code; false once the market is delisted or its pool replaced (the factory's
+        // checkFill).
+        bool live = FACTORY.checkFill(id, msg.sender, _orders[id].guard);
         ChunkOrder storage o = _orders[id];
         uint256 left = o.chunksLeft;
         if (left == 0) revert NoOrder();
@@ -454,7 +454,7 @@ contract SkateAccount {
         // While an order is live the owner can only add collateral (taking any out ends it), so less than after the
         // last fill means a trim or a liquidation took some: the position the order was building is gone.
         uint256 held = MORPHO.position(id, address(this)).collateral;
-        if (!listed || held < o.collateralAfter) {
+        if (!live || held < o.collateralAfter) {
             _endOrder(id, left);
             return 0;
         }
@@ -780,9 +780,9 @@ contract SkateAccount {
             _endOrder(id, _orders[id].chunksLeft);
         }
         address previous = successor;
-        if (previous != address(0) && previous != next) MORPHO.setAuthorization(previous, false);
+        if (previous != address(0) && previous != next) _authorize(previous, false);
         successor = next;
-        if (!MORPHO.isAuthorized(address(this), next)) MORPHO.setAuthorization(next, true);
+        _authorize(next, true);
         emit SuccessorAuthorized(next);
     }
 
@@ -796,7 +796,7 @@ contract SkateAccount {
             revert NotOwner();
         }
         successor = address(0);
-        MORPHO.setAuthorization(next, false);
+        _authorize(next, false);
         emit SuccessorRevoked(next);
     }
 
@@ -818,15 +818,22 @@ contract SkateAccount {
     }
 
     /// @dev Authorize the trim contract the factory vets for this market (and revoke a previous one), unless the owner
-    /// switched trims off.
+    /// switched trims off. Through _authorize, so a Morpho bit that ever differs from `trimmer` can't block opens,
+    /// fills or moves.
     function _syncTrims(MarketParams memory mp, Id id) internal {
         address want = trimsOff[id] ? address(0) : FACTORY.trimmerFor(mp);
         address current = trimmer[id];
         if (want == current) return;
-        if (current != address(0)) MORPHO.setAuthorization(current, false);
-        if (want != address(0)) MORPHO.setAuthorization(want, true);
+        if (current != address(0)) _authorize(current, false);
+        if (want != address(0)) _authorize(want, true);
         trimmer[id] = want;
         emit TrimsSet(id, want);
+    }
+
+    /// @dev Set this account's Morpho permission for `who` to `on`, unless it already is: Morpho reverts setting a
+    /// permission to what it is.
+    function _authorize(address who, bool on) internal {
+        if (MORPHO.isAuthorized(address(this), who) != on) MORPHO.setAuthorization(who, on);
     }
 
     /// @notice Send this account's whole balance of `token` to the owner (anything sent here by mistake).

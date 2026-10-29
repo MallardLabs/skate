@@ -44,12 +44,13 @@ interface IFeedLike {
 /// recipient and edit the router allowlist. It can't move funds, upgrade accounts, or stop an owner from repaying and
 /// withdrawing. A fee increase only applies FEE_DELAY after it is set (a decrease applies at once), a market's first fee
 /// too, so no trade pays a fee its owner couldn't see coming. A chunk order keeps the price guard it was placed under:
-/// its fills must pass that guard and the one in force, so loosening a guard never reaches a live order. The one
-/// setting that can reach a position is the successor factory: its accounts may take positions over once an account's
-/// owner allows it, so a new successor only counts SUCCESSOR_DELAY after it is named. The guardian can only stop new
-/// risk, at once: delist a market (no opens or fills), stop the keeper, and cancel a successor or a predecessor. It can
-/// never add or raise anything, nor touch what existing positions rely on (routers, which exits sell through, and trim
-/// contracts), so it can't block an exit or a trim.
+/// its fills must pass that guard and the one in force, so loosening a guard never reaches a live order, and a guard
+/// that moves the market to another pool ends it at its next fill (the old pool may be left empty, where anyone can
+/// move its price for free). The one setting that can reach a position is the successor factory: its accounts may take
+/// positions over once an account's owner allows it, so a new successor only counts SUCCESSOR_DELAY after it is named.
+/// The guardian can only stop new risk, at once: delist a market (no opens or fills), stop the keeper, and cancel a
+/// successor or a predecessor. It can never add or raise anything, nor touch what existing positions rely on (routers,
+/// which exits sell through, and trim contracts), so it can't block an exit or a trim.
 contract SkateAccountFactory is ISkateAccountFactory {
     using MarketParamsLib for MarketParams;
     using EnumerableSet for EnumerableSet.AddressSet;
@@ -90,15 +91,20 @@ contract SkateAccountFactory is ISkateAccountFactory {
     uint256 public constant TRIM_LINE_MARGIN = 0.005e18;
     /// @notice The most holiday closures the owner can schedule at once.
     uint256 public constant MAX_CLOSURES = 16;
+    /// @notice The longest one closure may be: a Monday holiday from the weekend before it (Saturday 00:00 UTC to
+    /// Tuesday 02:00 UTC) and a margin. A longer stop is several closures, which count as one closed stretch.
+    uint256 public constant MAX_CLOSURE_LENGTH = 4 days;
+    /// @notice How far ahead the closure calendar may reach (calendarEnd): two years of exchange holidays, so a typo in
+    /// a year can't keep it from running out for decades.
+    uint256 public constant MAX_CALENDAR_AHEAD = 730 days;
 
     /// @notice A stock feed's max age while its market's session is open: a day's heartbeat and a margin. Out of
     /// session the guard's own age applies (long enough for a long weekend).
     uint256 public constant SESSION_PRICE_AGE = 26 hours;
     /// @notice The longest the fee and successor delays may be (so a delay can't overflow `nextFeeFrom`), and the
-    /// shortest on Robinhood Chain mainnet.
+    /// shortest on every chain but the test chains (_testChain).
     uint256 public constant MAX_DELAY = 30 days;
     uint256 public constant MAINNET_MIN_DELAY = 7 days;
-    uint256 internal constant MAINNET_CHAIN_ID = 4663;
 
     uint256 internal constant BPS = 10_000;
     uint256 internal constant WAD = 1e18;
@@ -238,6 +244,7 @@ contract SkateAccountFactory is ISkateAccountFactory {
     error BadDelay();
     error NotKeeper();
     error FeeAboveMax(uint256 feeBps, uint256 maxFeeBps);
+    error BadMarket();
 
     constructor(
         IMorpho morpho,
@@ -251,8 +258,7 @@ contract SkateAccountFactory is ISkateAccountFactory {
         if (address(morpho) == address(0) || owner_ == address(0) || feeRecipient_ == address(0)) revert ZeroAddress();
         if (
             successorDelay > MAX_DELAY || feeDelay > MAX_DELAY
-                || (block.chainid == MAINNET_CHAIN_ID
-                    && (successorDelay < MAINNET_MIN_DELAY || feeDelay < MAINNET_MIN_DELAY))
+                || (!_testChain() && (successorDelay < MAINNET_MIN_DELAY || feeDelay < MAINNET_MIN_DELAY))
         ) revert BadDelay();
         MORPHO = morpho;
         PRE_LIQUIDATION_FACTORY = preLiquidationFactory;
@@ -378,9 +384,24 @@ contract SkateAccountFactory is ISkateAccountFactory {
     /// @notice For a chunk fill on `id`: reverts unless `filler` is the keeper, sending its own transaction, with no
     /// code (a contract, one calling from its constructor, or an EIP-7702 delegation could wrap the fill in its own
     /// trades in one transaction). Returns whether the market is still listed.
-    function checkFiller(Id id, address filler) external view returns (bool listed) {
+    function checkFiller(Id id, address filler) public view returns (bool listed) {
         if (filler != keeper || filler != tx.origin || filler.code.length != 0) revert NotKeeper();
         return marketConfig[id].listed;
+    }
+
+    /// @notice checkFiller for a fill of the order on `id` that checkOrder named `order`, and whether that order may
+    /// still fill: the market is listed and its guard names no other pool than the one the order was placed under.
+    /// A replaced pool may be left empty, where anyone can move its price for free and so block every fill held to it,
+    /// while reading the new pool alone would let a new guard escape the pool the order was placed under. So a move to
+    /// another pool ends the order, as a delisting does. A guard that drops its pool keeps the order on the old one.
+    function checkFill(Id id, address filler, uint256 order) external view returns (bool live) {
+        live = checkFiller(id, filler);
+        uint256 then = _orderGuard(id, order);
+        if (live && then != 0) {
+            bytes32 placed = _guards[id][then - 1].poolId;
+            bytes32 now_ = guardOf(id).poolId;
+            live = placed == bytes32(0) || now_ == bytes32(0) || placed == now_;
+        }
     }
 
     /// @notice For a move into the calling account on `mp` from `source`: reverts unless the market is listed and
@@ -490,9 +511,10 @@ contract SkateAccountFactory is ISkateAccountFactory {
     /// @notice Reverts unless a chunk order is on a listed market that sets a minimum chunk, and bounded: a first chunk
     /// (`firstIn`, loan token put in) and fewer than MAX_CHUNKS later chunks, each non-zero and at least the market's
     /// minimum (so dust orders can't make the keeper pay for fills), fills at least MIN_CHUNK_INTERVAL apart, a
-    /// deadline within MAX_ORDER_LIFETIME, a buy tolerance, and an LTV ceiling under liquidation. Returns what the
-    /// order keeps for its fills' checkBuy (how many guards the market has had, plus one) and the fee in force, the
-    /// most its fills will pay.
+    /// deadline within MAX_ORDER_LIFETIME, a buy tolerance, and an LTV ceiling under liquidation. On a session market
+    /// the closure calendar mustn't have run out, since no keeper fill could land. Returns what the order keeps for its
+    /// fills' checkBuy (how many guards the market has had, plus one) and the fee in force, the most its fills will
+    /// pay.
     function checkOrder(MarketParams calldata mp, uint256 firstIn, ChunkParams calldata rest)
         external
         view
@@ -500,7 +522,8 @@ contract SkateAccountFactory is ISkateAccountFactory {
     {
         uint256 n = rest.chunks;
         Id id = mp.id();
-        uint256 least = guardOf(id).minChunk;
+        Guard memory g = guardOf(id);
+        uint256 least = g.minChunk;
         if (
             !marketConfig[id].listed || n == 0 || n >= MAX_CHUNKS || least == 0 || firstIn < least
                 || rest.minInterval < MIN_CHUNK_INTERVAL
@@ -510,6 +533,7 @@ contract SkateAccountFactory is ISkateAccountFactory {
                 || rest.borrowAssets > type(uint128).max || (rest.depositLoan < n && rest.borrowAssets < n)
                 || (rest.depositLoan + rest.borrowAssets) / n < least || rest.maxLtv == 0 || rest.maxLtv >= mp.lltv
         ) revert BadOrder();
+        if (g.session && block.timestamp >= calendarEnd) revert SessionClosed();
         order = _guards[id].length + 1;
         fee = feeBps(id);
     }
@@ -659,11 +683,14 @@ contract SkateAccountFactory is ISkateAccountFactory {
     /// higher one FEE_DELAY from now (the fee in force stays until then). That holds for a market's first fee too:
     /// anyone can put collateral in an account's position on any Morpho market, so a market can never be assumed
     /// untouched. To open a market at its fee, set it unlisted first and list it once FEE_DELAY has passed. Setting the
-    /// fee again replaces a scheduled increase. Listing needs a price guard set first.
+    /// fee again replaces a scheduled increase. Listing needs a price guard set first, and two different tokens (the
+    /// account counts what a swap or a repay brings in by balance). The market's IRM can't be checked here: Morpho calls
+    /// it on every repay and withdrawal, so listing a market trusts its IRM never to revert.
     function setMarket(MarketParams calldata mp, bool listed, uint16 fee) external onlyOwner {
         if (fee > MAX_FEE_BPS) revert FeeTooHigh();
         Id id = mp.id();
         if (listed && _guards[id].length == 0) revert BadGuard();
+        if (listed && mp.loanToken == mp.collateralToken) revert BadMarket();
         MarketConfig storage c = marketConfig[id];
         uint16 current = feeBps(id);
         c.listed = listed;
@@ -695,14 +722,21 @@ contract SkateAccountFactory is ISkateAccountFactory {
     /// @notice Replace the scheduled holiday closures (exchange holidays the session calendar doesn't know): keeper
     /// fills on session markets stop in each window, and its feeds must have been fresh when the closed stretch it
     /// belongs to began (a weekend or closure it runs into or on from counts with it). The latest closure's end is
-    /// where the calendar runs out (calendarEnd): from then fills on session markets stop until the next list. Owner
-    /// only, so on mainnet they go through the timelock, ahead of time.
+    /// where the calendar runs out (calendarEnd): from then fills on session markets stop until the next list. Each
+    /// closure is at most MAX_CLOSURE_LENGTH long and starts after 1970 (the session walk steps back from its start),
+    /// and none ends more than MAX_CALENDAR_AHEAD from now, so the calendar always runs out. Owner only, so on mainnet
+    /// they go through the timelock, ahead of time.
     function setClosures(Closure[] calldata list) external onlyOwner {
         if (list.length > MAX_CLOSURES) revert BadGuard();
         delete _closures;
         uint256 end;
         for (uint256 i; i < list.length; ++i) {
-            if (list[i].from >= list[i].until) revert BadGuard();
+            uint256 from = list[i].from;
+            uint256 until = list[i].until;
+            if (
+                from == 0 || from >= until || until - from > MAX_CLOSURE_LENGTH
+                    || until > block.timestamp + MAX_CALENDAR_AHEAD
+            ) revert BadGuard();
             _closures.push(list[i]);
             if (list[i].until > end) end = list[i].until;
         }
@@ -719,8 +753,9 @@ contract SkateAccountFactory is ISkateAccountFactory {
     /// @notice Set a market's price guard. Every feed its oracle uses needs a max age within [MIN_PRICE_AGE,
     /// MAX_PRICE_AGE], and unused feeds none; all zero (no age check) only for an oracle with no feeds, like a vault's.
     /// A pool (`g.poolId`) must be `key`'s: an initialized pool of the market's two tokens with no hooks (a hook could
-    /// steer the price the guard reads); with no pool, `key` is ignored. Takes effect at once for opens; a live chunk
-    /// order's fills must pass this guard and the one the order was placed under.
+    /// steer the price the guard reads); with no pool, `key` is ignored. Off the test chains a market priced by feeds
+    /// must name its pool (only one with no feeds, like a vault's, has none). Takes effect at once for opens; a live
+    /// chunk order's fills must pass this guard and the one the order was placed under, and a new pool ends the order.
     function setGuard(MarketParams calldata mp, Guard calldata g, PoolKey calldata key) external onlyOwner {
         if (g.maxPremiumBps > MAX_PREMIUM_BPS) revert BadGuard();
         if (g.poolId != bytes32(0)) {
@@ -743,6 +778,7 @@ contract SkateAccountFactory is ISkateAccountFactory {
             uint32 a = g.maxAge[i];
             if (any ? (used ? a < MIN_PRICE_AGE || a > MAX_PRICE_AGE : a != 0) : used) revert BadGuard();
         }
+        if (any && g.poolId == bytes32(0) && !_testChain()) revert BadGuard();
         Id id = mp.id();
         _guards[id].push(g);
         emit GuardSet(id, g.maxAge, g.maxPremiumBps, g.minChunk, g.poolId, g.session, g.pauseProbe);
@@ -904,11 +940,20 @@ contract SkateAccountFactory is ISkateAccountFactory {
     }
 
     /// @dev An LTV ceiling, lowered to TRIM_LINE_MARGIN under where `trim` (a PreLiquidation contract, zero: none)
-    /// starts trimming.
+    /// starts trimming: zero when it starts closer to zero than that (only on a market under 3.5% LLTV).
     function _line(uint256 maxLtv, address trim) internal view returns (uint256) {
         if (trim == address(0)) return maxLtv;
-        uint256 pre = IPreLiquidationLike(trim).preLiquidationParams().preLltv - TRIM_LINE_MARGIN;
+        uint256 pre = IPreLiquidationLike(trim).preLiquidationParams().preLltv;
+        pre = pre > TRIM_LINE_MARGIN ? pre - TRIM_LINE_MARGIN : 0;
         return pre < maxLtv ? pre : maxLtv;
+    }
+
+    /// @dev A local node, Robinhood Chain testnet, Base Sepolia or Sepolia: where the fee and successor delays may be
+    /// short and a market priced by feeds may list without a pool. Every other chain, a new production chain too, gets
+    /// mainnet's rules.
+    function _testChain() internal view returns (bool) {
+        uint256 c = block.chainid;
+        return c == 31_337 || c == 46_630 || c == 84_532 || c == 11_155_111;
     }
 
     /// @dev skate9's fee of `bps` on `amount`, rounded up (as the account rounds it).
