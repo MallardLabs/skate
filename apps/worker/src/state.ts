@@ -59,12 +59,15 @@ export function pageOrder(start: number, pages: number): number[] {
 }
 
 /**
- * Where the next run starts: the page the budget ran out on, so it picks up there, unless that was the page it started
- * on (one page eats the whole budget), then the one after; after a full pass, one page on, so the start keeps moving.
+ * Where the next run starts: the page it stopped on, so it picks up there; after a full pass, one page on, so the start
+ * keeps moving. A run that stopped on the page it started on moves one on when that page failed (else one page that
+ * can't be read would hold the rotation there), but stays when it never got to read it (`unreached`: the budget was
+ * spent before the rotation began), so no page is passed over unread.
  */
-export function nextStart(start: number, stoppedAt: number | null, pages: number): number {
+export function nextStart(start: number, stoppedAt: number | null, pages: number, unreached = false): number {
   if (pages <= 0) return 0;
-  if (stoppedAt === null || stoppedAt === start) return (start + 1) % pages;
+  if (stoppedAt === null) return (start + 1) % pages;
+  if (stoppedAt === start) return unreached ? start : (start + 1) % pages;
   return stoppedAt;
 }
 
