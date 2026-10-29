@@ -149,7 +149,8 @@ contract V9ReviewGuardTest is V9PoolGuardBase {
     }
 
     // B:M-4 / B:M-1 (review): same proof for test_BM4_postRouteCheckKeepsPlacementGuard: with the guard in force
-    // poolless, both guards pass before the route, so its PoolBelowOracle is the placement guard after the route.
+    // loosened to the highest premium on the same pool (v11: a poolless one ends the order), both guards pass before
+    // the route, so its PoolBelowOracle is the placement guard after the route.
     function test_review_BM4_placementGuardRefusesAfterRoute() public {
         _warpTo(TUE + 15 hours);
         _fresh();
@@ -157,7 +158,7 @@ contract V9ReviewGuardTest is V9PoolGuardBase {
         uint256 got = poolSwap(attacker, NVDA, address(nvda()), 2_500e18);
         vm.warp(vm.getBlockTimestamp() + 61);
         _fresh();
-        factory.setGuard(mp(), _loosest(), _key());
+        factory.setGuard(mp(), _loosestOnPool(), _key());
         uint256 lifted = poolSwap(keeper, NVDA, address(usdg()), got);
         _preRoute();
         vm.prank(keeper, keeper);
@@ -421,7 +422,7 @@ contract V9ReviewGuardTest is V9PoolGuardBase {
         g.session = false;
         g.maxPremiumBps = 1_000;
         factory.setGuard(mp(), g, _key());
-        factory.setGuard(mp(), _loosest(), _key());
+        factory.setGuard(mp(), _loosestOnPool(), _key());
         assertEq(factory.guardCount(_id()), placed + 2);
         assertEq(uint256(orderOf(_id()).guard), placed + 1);
 
