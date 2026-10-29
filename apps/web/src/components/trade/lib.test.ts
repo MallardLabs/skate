@@ -75,7 +75,8 @@ describe("cost list copy", () => {
     expect(fmtVenueFunding({ rate: 0.079, range: [0.051, 0.114], source: "forecast" })).toBe("7.9% (5.1–11.4%)");
     expect(fmtVenueFunding({ rate: 0.0578, range: null, source: "30d" })).toBe("5.8% 30d avg");
     expect(fmtVenueFunding({ rate: 0.061, range: null, source: "7d" })).toBe("6.1% 7d avg");
-    expect(fmtVenueFunding({ rate: 0.012, range: [-0.004, 0.032], source: "forecast" })).toBe("1.2% (-0.4% to 3.2%)");
+    expect(fmtVenueFunding({ rate: 0.012, range: [-0.004, 0.032], source: "forecast" })).toBe("1.2% (−0.4% to 3.2%)");
+    expect(fmtVenueFunding({ rate: -0.0046, range: [-0.077, 0.049], source: "forecast" })).toBe("−0.5% (−7.7% to 4.9%)");
   });
 
   it("says what the rates are, in one short line", () => {

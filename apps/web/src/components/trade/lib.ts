@@ -60,13 +60,15 @@ export interface CostCompare {
 
 /** A venue's funding in the cost list: "7.9% (5.1–11.4%)" from a forecast, "5.8% 30d avg" from history. */
 export function fmtVenueFunding(v: Pick<VenueCost, "rate" | "range" | "source">): string {
-  const rate = fmtPctTrim(v.rate);
+  // A true minus, as elsewhere in the app.
+  const pct = (x: number) => fmtPctTrim(x).replace("-", "−");
+  const rate = pct(v.rate);
   if (v.source !== "forecast") return v.source === "now" ? `${rate} now` : `${rate} ${v.source} avg`;
   if (!v.range) return rate;
   const [low, high] = v.range;
   // "−0.4–3.2%" would read as a range from minus 0.4 to minus 3.2.
-  if (low < 0) return `${rate} (${fmtPctTrim(low)} to ${fmtPctTrim(high)})`;
-  return `${rate} (${Number((low * 100).toFixed(1))}–${fmtPctTrim(high)})`;
+  if (low < 0) return `${rate} (${pct(low)} to ${pct(high)})`;
+  return `${rate} (${Number((low * 100).toFixed(1))}–${pct(high)})`;
 }
 
 /** The line under the cost list, saying what the rates are for a hold labelled `hold` ("1y"). */
