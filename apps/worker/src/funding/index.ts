@@ -8,6 +8,7 @@ import { bitget } from '../venues/bitget';
 import { hyperliquid } from '../venues/hyperliquid';
 import { lighter } from '../venues/lighter';
 import type { CurrentFunding, VenueAdapter, VenueMarket } from '../venues/types';
+import { forecastFor, readForecast, type ForecastEnv } from './forecast';
 import { DAY_MS, HOUR_MS, windowApr } from './math';
 
 export const ADAPTERS: Record<Venue, VenueAdapter> = { hyperliquid, lighter, arcus, binance, bitget };
@@ -32,15 +33,27 @@ export interface HistoryAprs {
   notes?: string[];
 }
 
-export async function getFunding(assets: readonly string[], ctx?: WaitUntil): Promise<FundingResponse> {
-  const entries = await Promise.all(
-    assets.map(async (asset) => {
-      const venues = Object.entries(MARKETS[asset] ?? {}) as [Venue, VenueMarket][];
-      const rows = await Promise.all(venues.map(([venue, market]) => venueFunding(ADAPTERS[venue], asset, market, ctx)));
-      return [asset, rows] as const;
-    }),
-  );
-  return { updatedAt: Date.now(), assets: Object.fromEntries(entries) };
+/** `env` brings the forecast bucket: each row gets its venue's forecast when a fresh one passed the checks. */
+export async function getFunding(assets: readonly string[], ctx?: WaitUntil, env?: ForecastEnv): Promise<FundingResponse> {
+  const [entries, forecast] = await Promise.all([
+    Promise.all(
+      assets.map(async (asset) => {
+        const venues = Object.entries(MARKETS[asset] ?? {}) as [Venue, VenueMarket][];
+        const rows = await Promise.all(venues.map(([venue, market]) => venueFunding(ADAPTERS[venue], asset, market, ctx)));
+        return [asset, rows] as const;
+      }),
+    ),
+    env ? readForecast(env, ctx) : null,
+  ]);
+  const withForecasts = entries.map(([asset, rows]) => {
+    const merged = rows.map((r) => {
+      const fc = forecastFor(forecast, r.venue, asset);
+      return fc ? { ...r, forecast: fc } : r;
+    });
+    return [asset, merged] as const;
+  });
+  const asOf = forecast?.status === 'ok' ? forecast.asOf : undefined;
+  return { updatedAt: Date.now(), assets: Object.fromEntries(withForecasts), ...(asOf !== undefined ? { forecastAsOf: asOf } : {}) };
 }
 
 /** Never throws: failures land in `error` / notes so one venue can't sink the response. */

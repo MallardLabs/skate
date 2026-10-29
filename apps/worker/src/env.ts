@@ -75,4 +75,13 @@ export interface Env {
   TELEGRAM_WEBHOOK_SECRET?: string;
   /** The alert bot's username (without @), for t.me links. */
   TELEGRAM_BOT_USERNAME?: string;
+  /**
+   * Funding forecasts (src/funding/forecast.ts): the R2 bucket the forecast engine publishes `funding/v1/latest.json`
+   * to. Unbound = no forecasts; /v1/funding then quotes the trailing averages alone.
+   */
+  FORECASTS?: R2Bucket;
+  /** "off" ignores the forecast file even when one is bound and fresh. */
+  FUNDING_FORECAST?: string;
+  /** Hours after its origin a forecast still counts. Defaults to 72, so a missed day or a weekend doesn't drop it. */
+  FORECAST_MAX_AGE_H?: string;
 }

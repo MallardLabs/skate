@@ -30,6 +30,8 @@ export interface VenueFunding {
    * filled if the (separately cached) history succeeded.
    */
   error?: string;
+  /** Forecast average funding by holding period. Absent when none is published, it is stale or it failed checks. */
+  forecast?: FundingForecast;
 }
 
 export interface FundingResponse {
@@ -37,6 +39,42 @@ export interface FundingResponse {
   updatedAt: number;
   /** Keyed by asset. Venues that do not list an asset are omitted from its array. */
   assets: Record<string, VenueFunding[]>;
+  /** Unix ms: the origin of the forecasts merged into the rows, when there are any. */
+  forecastAsOf?: number;
+}
+
+/** Holding periods a funding forecast covers, in days. */
+export const FORECAST_HORIZONS = [7, 30, 90, 180, 365] as const;
+export type ForecastHorizon = (typeof FORECAST_HORIZONS)[number];
+
+export interface HorizonFunding {
+  /** Expected average funding over the horizon, per year (the mean). Same measure as apr30d. */
+  expected: number;
+  /** The 80% range: the 10th and 90th percentiles. */
+  range: [low: number, high: number];
+}
+
+export interface FundingForecast {
+  /** Unix ms: the forecast's origin. It uses funding settled before this. */
+  asOf: number;
+  model: string;
+  horizons: Partial<Record<ForecastHorizon, HorizonFunding>>;
+}
+
+/** GET /v1/funding/forecast: the published forecast as the worker checked it, keyed by 'venue:asset'. */
+export interface ForecastStatusResponse {
+  /**
+   * 'ok': merged into /v1/funding. Otherwise why not: no bucket bound, turned off, no file, the file failed its checks,
+   * it is too old, or R2 couldn't be read.
+   */
+  status: 'ok' | 'unbound' | 'off' | 'missing' | 'invalid' | 'stale' | 'unavailable';
+  asOf?: number;
+  model?: string;
+  note?: string;
+  rows?: Record<string, FundingForecast>;
+  /** Rows or horizons the checks left out, and why. */
+  dropped?: string[];
+  error?: string;
 }
 
 /** GET /v1/yields: native yields of yield-bearing collateral, keyed by market symbol. */

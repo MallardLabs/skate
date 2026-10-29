@@ -2,6 +2,7 @@ import { alertsFetch } from './alerts/routes';
 import { parseAssets, SUPPORTED_ASSETS } from './assets';
 import type { Env } from './env';
 import { getFunding } from './funding';
+import { readForecast } from './funding/forecast';
 import { CORS_HEADERS, json } from './http';
 import { runChain } from './keeper/schedule';
 import { keeperStatus } from './keeper/status';
@@ -29,7 +30,12 @@ export default {
           if (unknown.length) {
             return json({ error: `Unsupported asset(s): ${unknown.join(', ')}`, supported: SUPPORTED_ASSETS }, { status: 400 });
           }
-          return json(await getFunding(assets, ctx), { maxAge: 60 });
+          return json(await getFunding(assets, ctx, env), { maxAge: 60 });
+        }
+
+        case '/v1/funding/forecast': {
+          const f = await readForecast(env, ctx);
+          return f.status === 'ok' ? json(f, { maxAge: 300 }) : json(f, { status: 503 });
         }
 
         case '/v1/yields':

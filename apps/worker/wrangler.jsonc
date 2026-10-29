@@ -26,6 +26,11 @@
   // sequencer gate, the trims' borrower index and summary, the feeds' window anchors and the operator alerts sent. A few
   // writes a minute, so the account needs Workers Paid. When ALERTS is bound too, list both in this one array.
   "kv_namespaces": [{ "binding": "KEEPER", "id": "09eefaf8aa0443a5884585961cfde85b" }],
+  // Funding forecasts (src/funding/forecast.ts): the forecast engine writes funding/v1/latest.json here once a day, and
+  // /v1/funding merges it into its rows. R2, not KV: the publishing token can be limited to this one bucket, so it can't
+  // touch KEEPER. Off until bound: a binding to a bucket that doesn't exist fails the deploy. Create the bucket with
+  // `wrangler r2 bucket create skate-forecasts` (with the account owner's go-ahead), then uncomment the next line.
+  // "r2_buckets": [{ "binding": "FORECASTS", "bucket_name": "skate-forecasts" }],
   // Per-IP limit on the signed alert routes (src/alerts/limits.ts), counted by Cloudflare before any KV use. Without it
   // an isolate-local limiter stands in.
   "ratelimits": [{ "name": "ALERTS_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } }],
