@@ -14,7 +14,7 @@ vi.mock('../src/alerts/chain', () => ({
     health.onRead?.();
     return { byAddress: new Map(addresses.map((a) => [a, health.positions.get(a) ?? []])), errors: [] };
   },
-  readOpenPositions: async () => [],
+  readOpenPositions: async () => ({ positions: [], incomplete: false }),
 }));
 
 const { ALERTS_RUN_BUDGET_MS, alertsDue, MAX_SEND_FAILURES } = await import('../src/alerts/config');

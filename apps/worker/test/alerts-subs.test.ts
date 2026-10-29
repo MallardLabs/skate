@@ -12,12 +12,12 @@ const health = vi.hoisted(() => ({ positions: new Map<string, PositionHealth[]>(
 vi.mock('../src/alerts/chain', () => ({
   alertsChains: () => [{ chain: { id: 46630, kvPrefix: '' }, d: { chainId: 46630, markets: [] } }],
   alertsClient: () => ({}),
-  alertsReader: () => ({ getCode: async () => '0x' }),
+  alertsVerifier: () => ({ getCode: async () => '0x' }),
   readHealth: async (_client: unknown, _d: unknown, addresses: string[]) => ({
     byAddress: new Map(addresses.map((a) => [a, health.positions.get(a) ?? []])),
     errors: [],
   }),
-  readOpenPositions: async (_env: unknown, a: string) => (health.positions.get(a) ?? []).filter((p) => p.open),
+  readOpenPositions: async (_env: unknown, a: string) => ({ positions: (health.positions.get(a) ?? []).filter((p) => p.open), incomplete: false }),
 }));
 
 const { CHANGE_TTL_S, SUB_REFRESH_BEFORE_S, SUB_TTL_S } = await import('../src/alerts/config');
@@ -57,7 +57,7 @@ afterEach(() => {
 });
 
 const expiresIn = (chatId: number) => (kv.store.get(`sub:${chatId}`)!.expiresAt ?? Infinity) - now;
-const deps = () => ({ kv: asKv(kv), readPositions: async (a: string) => (health.positions.get(a) ?? []).filter((p) => p.open) });
+const deps = () => ({ kv: asKv(kv), readPositions: async (a: string) => ({ positions: (health.positions.get(a) ?? []).filter((p) => p.open), incomplete: false }) });
 const update = (message: object) => ({ update_id: 1, message: { chat: { id: 42 }, ...message } });
 
 describe('subscription lifetime', () => {

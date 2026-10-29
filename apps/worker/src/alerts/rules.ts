@@ -100,14 +100,17 @@ export function alertMessage(positions: readonly PositionHealth[]): string {
 
 export const shortAddress = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
 
-/** Reply to /status: the watched wallet, its levels, and each open position, least healthy first. */
-export function statusMessage(address: string, threshold: number, positions: readonly PositionHealth[]): string {
+/**
+ * Reply to /status: the watched wallet, its levels, and each open position, least healthy first. `incomplete`: some
+ * market couldn't be read, so the list may be short (and "No open positions." would be a guess).
+ */
+export function statusMessage(address: string, threshold: number, positions: readonly PositionHealth[], incomplete = false): string {
   const loops = positions.some((p) => isYieldMarket(p.symbol)) ? `, loops below ${yieldThreshold(threshold).toFixed(2)}` : '';
   const trims = positions.some((p) => p.trimsAt !== undefined) ? ', and before trims start' : '';
   const head = `${shortAddress(address)}, alerts below ${threshold.toFixed(2)}${loops}${trims}.`;
-  if (!positions.length) return `${head}\nNo open positions.`;
+  const tail = incomplete ? [MESSAGES.partlyRead] : positions.length ? [] : ['No open positions.'];
   const sorted = [...positions].sort((a, b) => a.healthFactor - b.healthFactor);
-  return [head, ...sorted.map(describePosition)].join('\n');
+  return [head, ...sorted.map(describePosition), ...tail].join('\n');
 }
 
 /** `replaced`: the wallet this chat watched until now, when it was another one (a chat watches one wallet). */
@@ -132,6 +135,7 @@ export const MESSAGES = {
   stopped: 'Alerts off.',
   notLinked: 'No wallet linked. Open Skate and turn on Telegram alerts.',
   readFailed: "Couldn't read positions right now. Try again in a minute.",
+  partlyRead: "Some markets couldn't be read. Try again in a minute.",
   failed: 'Something went wrong. Try again in a minute.',
   help: '/status shows your positions. /stop turns alerts off.',
 } as const;

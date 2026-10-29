@@ -5,7 +5,7 @@ import type { Env } from '../env';
 import { json } from '../http';
 import type { AlertsConfigResponse, AlertsLinkResponse, AlertThreshold } from '../types';
 import { keeperChain } from '../keeper/chains';
-import { alertsReader, readOpenPositions } from './chain';
+import { alertsVerifier, readOpenPositions } from './chain';
 import {
   ALERTS_CHAIN_ID,
   ALERTS_CHAIN_IDS,
@@ -17,7 +17,7 @@ import {
   THRESHOLDS,
   type AlertsConfig,
 } from './config';
-import { hasRateLimiter, readJsonBody, withinLimit } from './limits';
+import { clientKey, hasRateLimiter, readJsonBody, withinLimit } from './limits';
 import { alertsMessage, LINK_SIGNATURE_MAX_S, type AlertsAction, type AlertsNonceResponse } from './message';
 import { issueNonce, nonceId, nonceValid } from './nonce';
 import { MESSAGES } from './rules';
@@ -86,8 +86,7 @@ export async function linkTelegram(request: Request, env: Env, nowMs = Date.now(
 async function linkStatus(request: Request, env: Env, nowMs: number): Promise<Response> {
   const cfg = alertsConfig(env);
   if (!cfg) return notConfigured();
-  const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
-  if (!(await withinLimit(env, `status:${ip}`, nowMs, { limit: LINK_STATUS_RATE_LIMIT, isolateOnly: true }))) {
+  if (!(await withinLimit(env, `status:${clientKey(request)}`, nowMs, { limit: LINK_STATUS_RATE_LIMIT, isolateOnly: true }))) {
     return json({ error: 'Too many requests. Try again in a few minutes.' }, { status: 429 });
   }
   const token = new URL(request.url).searchParams.get('token') ?? '';
@@ -126,7 +125,7 @@ async function readSigned(
 ): Promise<{ address: Address; threshold?: AlertThreshold } | Response> {
   const read = await readJsonBody(request, SIGNED_BODY_MAX_BYTES, { needLength: true });
   if (!read.ok) return json({ error: read.error }, { status: read.status });
-  const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
+  const ip = clientKey(request);
   if (!(await withinLimit(env, `${action}:${ip}`, nowMs))) {
     return json({ error: 'Too many requests. Try again in a few minutes.' }, { status: 429 });
   }
@@ -190,8 +189,8 @@ async function readSigned(
 
 /**
  * Whether `signature` is `address`'s over `message`: an EOA (or an EIP-7702 account) by ecrecover, without any RPC
- * call; a contract wallet by ERC-1271 on the chain it signed for (`chainId`), or ERC-6492 when it isn't deployed yet.
- * Null when the chain couldn't be asked.
+ * call; a contract wallet by ERC-1271 on the chain it signed for (`chainId`), or ERC-6492 when it isn't deployed yet,
+ * asked of that chain's signing RPC (alertsVerifier). Null when it couldn't be asked.
  */
 async function signatureValid(env: Env, address: Address, message: string, signature: Hex, chainId = ALERTS_CHAIN_ID): Promise<boolean | null> {
   try {
@@ -201,7 +200,7 @@ async function signatureValid(env: Env, address: Address, message: string, signa
   }
   const chain = keeperChain(chainId);
   if (!chain) return null;
-  const client = alertsReader(env, chain);
+  const client = alertsVerifier(env, chain);
   let code: Hex | undefined;
   try {
     code = await client.getCode({ address });

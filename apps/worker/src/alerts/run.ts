@@ -4,6 +4,8 @@ import { alertsChains, alertsClient, readHealth } from './chain';
 import {
   ALERTS_CHAIN_IDS,
   ALERTS_MAX_SENDS,
+  ALERTS_READ_BUDGET_MS,
+  ALERTS_READ_SLICE,
   ALERTS_RUN_BUDGET_MS,
   alertsConfig,
   CHANGE_TTL_S,
@@ -21,6 +23,7 @@ import {
   moveSubscription,
   putRunState,
   putSubscription,
+  stillStored,
   type ListedSubscription,
   type RunState,
   type Subscription,
@@ -55,12 +58,14 @@ export interface RunLimits {
  * subscriber's positions there in batched multicalls, then messages the chats whose positions crossed below their
  * threshold. A chain that can't be read keeps its markets' alert state, as a market that can't be read does.
  *
- * Under pressure it stays bounded and fair: at most `maxSends` sends and `budgetMs` per run, private chats before
- * groups, and each kind starting where the last run left off (RunState in KV, written only when it changes). A send
- * that fails leaves the alert due: the chat waits SEND_BACKOFF_MS, doubling each time, and is dropped after
- * MAX_SEND_FAILURES in a row. A 429 stops all sends until its retry_after. A group that became a supergroup is followed.
+ * Under pressure it stays bounded and fair: reads of ALERTS_READ_SLICE wallets at a time for ALERTS_READ_BUDGET_MS, at
+ * most `maxSends` sends and `budgetMs` per run, private chats before groups, and the wallets and each kind of chat
+ * starting where the last run left off (RunState in KV, written only when it changes). A send that fails leaves the
+ * alert due: the chat waits SEND_BACKOFF_MS, doubling each time, and is dropped after MAX_SEND_FAILURES in a row. A
+ * 429 stops all sends until its retry_after. A group that became a supergroup is followed.
  * A subscription whose wallet holds a position is renewed when it nears its end (SUB_TTL_S), and one stored without a
- * TTL gets one. Logs name chats by chatTag, never by id.
+ * TTL gets one. Every write and send first checks the subscription is still as listed (stillStored), so a /stop or a
+ * signed change made while the run reads stands. Logs name chats by chatTag, never by id.
  */
 export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<RunLimits> = {}): Promise<AlertsRunSummary> {
   const { maxSends, budgetMs } = { maxSends: ALERTS_MAX_SENDS, budgetMs: ALERTS_RUN_BUDGET_MS, ...limits };
@@ -102,23 +107,34 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
   }
   if (!subs.length) return done();
 
-  const wallets = [...new Set(subs.map((x) => x.address))];
-  const reads = await Promise.all(
-    chains.map(({ chain, d }) =>
-      readHealth(alertsClient(env, chain), d, wallets, chain).catch((err: unknown) => ({
-        byAddress: new Map<string, never[]>(),
-        errors: [`chain ${chain.id}: ${errorMessage(err)}`],
-      })),
-    ),
-  );
+  const state = await getRunState(cfg.kv);
+  // The wallets in a fixed order, from where the last run's reads stopped, a slice at a time until the read budget is
+  // spent. A wallet left over has no reading this run, so its alert state is kept, and it is read first next run.
+  const wallets = [...new Set(subs.map((x) => x.address))].sort();
+  const from = state.walletStart % wallets.length;
+  const order = [...wallets.slice(from), ...wallets.slice(0, from)];
+  const clients = chains.map(({ chain }) => alertsClient(env, chain));
   // Each wallet's readings on every chain: symbols (and, off Robinhood Chain testnet, their keys) name the chain.
   const byAddress = new Map<string, PositionHealth[]>();
-  for (const r of reads) {
-    s.errors.push(...r.errors);
-    for (const [address, list] of r.byAddress) byAddress.set(address, [...(byAddress.get(address) ?? []), ...list]);
-  }
+  const readsFrom = Date.now();
+  let read = 0;
+  do {
+    const slice = order.slice(read, read + ALERTS_READ_SLICE);
+    const reads = await Promise.all(
+      chains.map(({ chain, d }, i) =>
+        readHealth(clients[i]!, d, slice, chain).catch((err: unknown) => ({
+          byAddress: new Map<string, never[]>(),
+          errors: [`chain ${chain.id}: ${errorMessage(err)}`],
+        })),
+      ),
+    );
+    for (const r of reads) {
+      s.errors.push(...r.errors);
+      for (const [address, list] of r.byAddress) byAddress.set(address, [...(byAddress.get(address) ?? []), ...list]);
+    }
+    read += slice.length;
+  } while (read < order.length && Date.now() - readsFrom < ALERTS_READ_BUDGET_MS);
 
-  const state = await getRunState(cfg.kv);
   let pauseUntil = state.pauseUntil !== undefined && state.pauseUntil > nowMs ? state.pauseUntil : undefined;
   let sends = 0;
   // The time budget counts from here: reads that ran slow (a hung RPC, then its fallback) still leave time to send.
@@ -131,12 +147,18 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
     const renew = sub.expiresAt === undefined || (positions.some((p) => p.open) && sub.expiresAt - nowMs < SUB_REFRESH_BEFORE_S * 1000);
     // No market read: keep every market's state.
     const check = positions.length ? checkSubscription(sub, positions, nowMs) : null;
+    // What this run writes is `sub` as listed, changed: only while that is still what's stored, so a /stop, an unlink
+    // or a level change that landed while the chain was read (or the message went out) stands.
+    let listed: Subscription = sub;
+    const write = async (next: Subscription) => {
+      if (await stillStored(cfg.kv, listed)) await putSubscription(cfg.kv, next);
+    };
     const keep = async () => {
-      if (renew) await putSubscription(cfg.kv, sub);
+      if (renew) await write(sub);
     };
 
     if (!check?.alerts.length) {
-      if (check?.changed || renew) await putSubscription(cfg.kv, { ...sub, below: check?.below ?? sub.below });
+      if (check?.changed || renew) await write({ ...sub, below: check?.below ?? sub.below });
       return false;
     }
     // An alert is due. Until it is sent, `below` stays as it was, so it is still due next run.
@@ -148,6 +170,8 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
       await keep();
       return true;
     }
+    // Not to a chat that has turned its alerts off since the list, nor at a level its wallet has changed since.
+    if (!(await stillStored(cfg.kv, sub))) return false;
 
     let chatId = sub.chatId;
     sends++;
@@ -155,6 +179,7 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
     if (!sent.ok && sent.migrateTo !== undefined) {
       await moveSubscription(cfg.kv, chatId, sent.migrateTo);
       chatId = sent.migrateTo;
+      listed = { ...sub, chatId };
       sends++;
       sent = await sendMessage(cfg.botToken, chatId, alertMessage(check.alerts));
     }
@@ -167,7 +192,7 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
         below: check.below,
         ...(sub.linkedAt !== undefined && { linkedAt: sub.linkedAt }),
       };
-      await putSubscription(cfg.kv, next);
+      await write(next);
       return false;
     }
     if (sent.gone) {
@@ -189,7 +214,7 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
       return false;
     }
     const retryAt = nowMs + Math.min(SEND_BACKOFF_MS * 2 ** (fails - 1), SEND_BACKOFF_MAX_MS);
-    await putSubscription(cfg.kv, { ...sub, chatId, fails, retryAt });
+    await write({ ...sub, chatId, fails, retryAt });
     return false;
   };
 
@@ -198,7 +223,7 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
     { key: 'privateStart', subs: subs.filter((x) => x.chatId > 0).sort(byId) },
     { key: 'groupStart', subs: subs.filter((x) => x.chatId < 0).sort(byId) },
   ] as const;
-  const next: RunState = { privateStart: 0, groupStart: 0 };
+  const next: RunState = { privateStart: 0, groupStart: 0, walletStart: read < order.length ? (from + read) % wallets.length : 0 };
   for (const pass of passes) {
     const n = pass.subs.length;
     const start = n ? state[pass.key] % n : 0;
@@ -217,7 +242,8 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
     next[pass.key] = firstDeferred ?? 0;
   }
   if (pauseUntil !== undefined) next.pauseUntil = pauseUntil;
-  if (next.privateStart !== state.privateStart || next.groupStart !== state.groupStart || next.pauseUntil !== state.pauseUntil) {
+  const moved = (['privateStart', 'groupStart', 'walletStart', 'pauseUntil'] as const).some((k) => next[k] !== state[k]);
+  if (moved) {
     await putRunState(cfg.kv, next).catch((err: unknown) => s.errors.push(`run state: ${errorMessage(err)}`));
   }
   return done();

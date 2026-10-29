@@ -227,7 +227,7 @@ describe('webhook auth', () => {
 
 describe('handleUpdate', () => {
   const update = (text: string | undefined, chatId = 42) => ({ update_id: 1, message: { chat: { id: chatId }, text } });
-  const deps = (kv: FakeKv, readPositions: UpdateDeps['readPositions'] = async () => []): UpdateDeps => ({
+  const deps = (kv: FakeKv, readPositions: UpdateDeps['readPositions'] = async () => ({ positions: [], incomplete: false })): UpdateDeps => ({
     kv: asKv(kv),
     readPositions,
   });
@@ -263,7 +263,7 @@ describe('handleUpdate', () => {
   it('/status reads the linked wallet', async () => {
     const kv = fakeKv();
     await putSubscription(asKv(kv), { chatId: 42, address: ADDRESS, threshold: 1.15, below: {} });
-    const read = vi.fn(async () => [pos('MSTR', 1.04)]);
+    const read = vi.fn(async () => ({ positions: [pos('MSTR', 1.04)], incomplete: false }));
     expect((await handleUpdate(update('/status'), deps(kv, read)))?.text).toBe(
       '0x48b8…9cF7, alerts below 1.15.\nMSTR 4.1× long: health 1.04. 4% from liquidation.',
     );

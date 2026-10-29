@@ -19,7 +19,7 @@ vi.mock('../src/alerts/chain', () => ({
     const positions = health.byChain.get(chain.id) ?? new Map();
     return { byAddress: new Map(addresses.map((a) => [a, positions.get(a) ?? []])), errors: [] };
   },
-  readOpenPositions: async () => [],
+  readOpenPositions: async () => ({ positions: [], incomplete: false }),
 }));
 
 const { runAlerts } = await import('../src/alerts/run');
