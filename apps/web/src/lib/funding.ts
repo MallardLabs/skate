@@ -160,7 +160,8 @@ function sampleForecast(venue: Venue, d30: number, asOf: number): FundingForecas
     const expected = h === 7 ? d30 * 1.02 : d30 + (0.08 - d30) * (1 - Math.exp(-h / 150));
     const width = (0.08 + 0.1 * Math.log10(h)) * Math.max(expected, 0.03);
     // Like fundstral's stock ranges past 90 days, which borrow other assets' errors.
-    horizons[h] = { expected, range: [expected - 0.85 * width, expected + 1.25 * width], ...(h > 90 ? { rough: true } : {}) };
+    const rough = h > 90 ? { rough: true, bandQuality: "pooled-crypto" } : { bandQuality: "series" };
+    horizons[h] = { expected, range: [expected - 0.85 * width, expected + 1.25 * width], ...rough };
   }
   return { asOf, model: "fixture", horizons };
 }

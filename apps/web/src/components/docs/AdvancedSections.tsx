@@ -441,15 +441,15 @@ export function YieldAndCaveat() {
 
 const FUNDING_METHOD = [
   ["What", "Each venue's average funding over 7, 30, 90, 180 or 365 days, per year. The same measure as a 30-day average."],
-  ["From", "Its funding history, earnings and dividends, rate decisions, market closures and the venue's base rate."],
-  ["Range", "The forecast's middle 80%, widened to hold the expected rate. Rough where a venue's history is short."],
+  ["From", "Its funding history, earnings and dividends, market closures and the venue's base rate."],
+  ["Range", "How far it could land, widened to hold the expected rate. Rough for stock holds over 90 days."],
   ["Dividends", "Binance pays them to longs, so its rates count them."],
   ["Refreshed", "Daily. A forecast counts for 3 days."],
   ["Fallback", "Without one, the 30-day average, or the 7-day one for a week."],
 ] as const;
 
 const FUNDING_LIMITS = [
-  "Stock perps are a year or two old, so long forecasts lean on crypto history.",
+  "Stock perps are under a year old, so long-hold ranges lean on crypto history.",
   "Venues change their formulas and caps.",
   "Squeezes and new listings come without warning.",
   "skate9's side uses today's borrow rate, not a forecast.",

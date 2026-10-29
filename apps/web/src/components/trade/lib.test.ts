@@ -107,11 +107,13 @@ describe("cost list copy", () => {
     const hl = { name: "Hyperliquid", source: "forecast", rough: true } as const;
     const li = { name: "Lighter", source: "forecast", rough: true } as const;
     const ar = { name: "Arcus", source: "forecast", rough: false } as const;
-    expect(fundingNote([hl, li], "1y")).toBe("Expected funding over 1y, rough 80% range.");
-    expect(fundingNote([ar, hl, li], "1y")).toBe("Expected funding over 1y, 80% range. Rough range on Hyperliquid, Lighter.");
+    expect(fundingNote([hl, li], "1y")).toBe("Expected funding over 1y. Range is rough.");
+    expect(fundingNote([ar, hl, li], "1y")).toBe("Expected funding over 1y, 80% range. Rough for Hyperliquid, Lighter.");
     expect(fundingNote([hl, { name: "Bitget", source: "30d", rough: false }], "1y")).toBe(
-      "Expected funding over 1y, rough 80% range. Others: 30-day average.",
+      "Expected funding over 1y. Range is rough. Others: 30-day average.",
     );
+    // Never "80%" for a range that is all rough.
+    expect(fundingNote([hl, li], "90d")).not.toMatch(/80%/);
   });
 
   it("never uses a middle dot", () => {

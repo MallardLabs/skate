@@ -275,7 +275,7 @@ const FAQ = [
   ["When is a perp cheaper?", "On short holds. Opening and closing each cost a swap and skate9's fee, so for a few days a perp can come out ahead."],
   [
     "How do you estimate funding?",
-    "From each venue's funding history and known events like earnings, dividends and market closures, we forecast its average over your hold. The range is the middle 80%. Without a fresh forecast, we use the 30-day average.",
+    "From each venue's funding history and known events like earnings, dividends and market closures, we forecast its average over your hold. For stock holds over 90 days the range is rough. Without a fresh forecast, we use the 30-day average.",
   ],
   [
     "What happens if I'm liquidated?",

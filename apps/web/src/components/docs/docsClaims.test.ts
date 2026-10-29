@@ -215,7 +215,13 @@ describe("in-app docs", () => {
 
   it("explains the funding forecasts, their fallback and their limits", () => {
     const a = flat(advanced);
-    for (const fact of ["middle 80%", "A forecast counts for 3 days", "the 30-day average", "today's borrow rate"]) expect(a).toContain(fact);
+    for (const fact of ["Rough for stock holds over 90 days", "A forecast counts for 3 days", "the 30-day average", "today's borrow rate"])
+      expect(a).toContain(fact);
+    // The model has no rate path, stock perps are under a year old, and no range is sold as a middle 80%.
+    for (const claim of ["rate decisions", "a year or two old", "middle 80%"]) {
+      expect(a).not.toContain(claim);
+      expect(flat(sections)).not.toContain(claim);
+    }
     expect(advancedRoute).toMatch(/id: "funding"/);
     expect(flat(sections)).toContain("How do you estimate funding?");
     for (const src of [advanced, advancedRoute, sections, docsRoute]) expect(src).not.toContain("·");

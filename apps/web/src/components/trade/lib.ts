@@ -86,10 +86,11 @@ export function fundingNote(venues: Pick<VenueCost, "name" | "source" | "rough">
       ? "30-day average"
       : "trailing average";
   if (!forecasts.length) return `${avg[0]!.toUpperCase()}${avg.slice(1)} funding.`;
+  // A rough range is never called an 80% range: it borrows other assets' errors.
   const rough = forecasts.filter((v) => v.rough);
   const all = rough.length === forecasts.length;
-  const parts = [`Expected funding over ${hold}, ${all ? "rough " : ""}80% range.`];
-  if (rough.length && !all) parts.push(`Rough range on ${rough.map((v) => v.name).join(", ")}.`);
+  const parts = all ? [`Expected funding over ${hold}.`, "Range is rough."] : [`Expected funding over ${hold}, 80% range.`];
+  if (rough.length && !all) parts.push(`Rough for ${rough.map((v) => v.name).join(", ")}.`);
   if (others.length) parts.push(`Others: ${avg}.`);
   return parts.join(" ");
 }
@@ -153,6 +154,8 @@ export function costCompare(
   const last = list[list.length - 1];
   if (!first || !last || !(first.pct > 0)) return null;
   const loopFees = oneOff(snapSwapBps(snap) + snap.tradeFeeBps);
+  // TODO: credit the dividends skate9's own stock tokens reinvest (Robinhood's uiMultiplier, Base's B20 multiplier), as
+  // Binance's are credited in its funding. How much passes through is unclear (fundstral docs/skate-integration.md, 8).
   const loopCarry = loopCarryOnEquity(borrowApr, lev);
   const loopPct = loopCarry + loopFees;
   return { loopPct, loopCarry, loopFees, perpMin: first.pct, perpMax: last.pct, save: 1 - loopPct / first.pct, venues: list };
