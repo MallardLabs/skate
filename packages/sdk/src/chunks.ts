@@ -12,8 +12,17 @@ import {
   type TxRequest,
 } from "./account";
 import type { SkateDeployment, SkateMarket } from "./deployments";
-import { BPS, collateralValue, leverageToBps, mulDivDown, ORACLE_PRICE_SCALE, WAD } from "./math";
-import { assertFreshPrice, feeRoundsUp, grossOfTradeFee, poolFeeBps, protectionInputs, tradeFee, TRIM_LINE_MARGIN } from "./plan";
+import { BPS, collateralValue, leverageToBps, mulDivDown, mulDivUp, ORACLE_PRICE_SCALE, WAD } from "./math";
+import {
+  assertFreshPrice,
+  feeRoundsUp,
+  grossOfTradeFee,
+  increaseSwapValue,
+  poolFeeBps,
+  protectionInputs,
+  tradeFee,
+  TRIM_LINE_MARGIN,
+} from "./plan";
 import { positionMetrics, type PositionMetrics } from "./position";
 import type { MarketSnapshot, UserPosition } from "./reads";
 import {
@@ -150,14 +159,16 @@ export async function planChunks(p: {
   const L = leverageToBps(p.targetLeverage);
   if (L <= BPS) return null;
 
-  // Same sizing as planIncrease: the USDG to swap so the whole position lands on L after pool fees.
+  // Same sizing as planIncrease: the USDG to swap so the whole position lands on L after pool fees. increaseSwapValue
+  // is the value the swaps must deliver, after the pool's fee; what goes in to deliver it is that over (1 − fee), as
+  // planIncrease asks the pool (quoteIn) for one trade. Chunks pay the fee but, the pool recovering between them, little
+  // impact (2026-10-29 S-07: sized on the value, a 3x order landed near 2.991x on a 30 bp pool).
   const baseCollateral = position.collateral + addC;
   const V0 = collateralValue(baseCollateral, snap.oraclePrice);
   const eq = V0 - position.debt + addU;
   if (eq <= 0n) return null;
-  const num = (L * eq) / BPS - V0;
-  if (num <= 0n) return null;
-  const totalIn = (num * (BPS - fee) * BPS) / ((BPS - fee) * BPS + L * fee);
+  const totalIn = mulDivUp(increaseSwapValue(L, eq, V0, fee), BPS, BPS - fee);
+  if (totalIn === 0n) return null;
   // Each chunk pays skate9's fee on what it puts in, so the order borrows it on top: the chunks still swap totalIn.
   const feeBps = BigInt(inputs.tradeFeeBps);
   const up = feeRoundsUp(p.accountVersion ?? snap.accountVersion);

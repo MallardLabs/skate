@@ -75,14 +75,14 @@ async function mined(hash: Hex) {
   expect(r.status).toBe("success");
 }
 
-/** A searcher's plain pool trade: mint `amountIn` of `tokenIn`, pay the router, sell its balance. */
+/** A searcher's plain pool trade: mint `amountIn` of `tokenIn`, pay the router, sell it. */
 async function searcherSwap(pool: Parameters<typeof encodeRouterSwap>[0], tokenIn: Address, amountIn: bigint) {
   await mined(await owner.writeContract({ address: tokenIn, abi: mintAbi, functionName: "mint", args: [searcher.address, amountIn] }));
   await mined(
     await attacker.writeContract({ address: tokenIn, abi: mintAbi, functionName: "transfer", args: [d!.uniswap.universalRouter, amountIn] }),
   );
   const { timestamp } = await publicClient.getBlock();
-  const data = encodeRouterSwap(pool, tokenIn, searcher.address, { minAmountOut: 0n, minPriceX36: 0n, deadline: timestamp + 600n });
+  const data = encodeRouterSwap(pool, tokenIn, searcher.address, { minAmountOut: 0n, minPriceX36: 0n, deadline: timestamp + 600n }, amountIn);
   await mined(await attacker.sendTransaction({ to: d!.uniswap.universalRouter, data }));
 }
 

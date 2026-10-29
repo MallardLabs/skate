@@ -75,6 +75,11 @@ export interface ActivityItem {
     parts: ChunkPart[];
     /** False while the order is still filling. */
     ended: boolean;
+    /**
+     * The unused deposit the account sent back when the order ended early (cancelled, expired, closed, delisted, or
+     * its market's pool replaced): OrderEnded's `refunded`.
+     */
+    refunded?: bigint;
     /** The later fills folded in, each at its own block, so a cost basis can price each at its own price. */
     fills: ChunkFill[];
   };
@@ -590,6 +595,8 @@ export interface ChunkEvent {
   chunk?: number;
   amountIn?: bigint;
   collateral?: bigint;
+  /** An ended order's refunded deposit. */
+  refunded?: bigint;
 }
 
 async function readChunkEvents(client: PublicClient, account: Address, from: bigint, to: bigint): Promise<ChunkEvent[]> {
@@ -603,7 +610,7 @@ async function readChunkEvents(client: PublicClient, account: Address, from: big
       return l.eventName === "OrderPlaced"
         ? { ...base, kind: "placed", chunks: Number(l.args.chunks) }
         : l.eventName === "OrderEnded"
-          ? { ...base, kind: "ended" }
+          ? { ...base, kind: "ended", refunded: l.args.refunded }
           : { ...base, kind: "filled", chunk: Number(l.args.chunk), amountIn: l.args.amountIn, collateral: l.args.collateralBought };
     })
     .sort(byPosition);
@@ -624,12 +631,14 @@ export function foldChunks(items: ActivityItem[], events: ChunkEvent[]): Activit
     // Fills of this order: from its own transaction up to the next order on the same market.
     const fills: ChunkEvent[] = [];
     let ended = false;
+    let refunded: bigint | undefined;
     for (const e of events.slice(k)) {
       if (e.id.toLowerCase() !== id || !sameAccount(e.account, placed.account)) continue;
       if (e.kind === "placed" && e !== placed) break;
       if (e.kind === "filled") fills.push(e);
       if (e.kind === "ended") {
         ended = true;
+        refunded = e.refunded;
         break;
       }
     }
@@ -656,7 +665,7 @@ export function foldChunks(items: ActivityItem[], events: ChunkEvent[]): Activit
       });
       drop.add(item);
     }
-    head.chunks = { total: placed.chunks!, parts, ended, fills: folded };
+    head.chunks = { total: placed.chunks!, parts, ended, fills: folded, ...(refunded && { refunded }) };
   }
   return out.filter((i) => !drop.has(i));
 }

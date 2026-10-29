@@ -173,3 +173,32 @@ describe("first chunk against the market's minimum (B:I-2)", () => {
     expect(tried).toBeGreaterThan(10);
   });
 });
+
+describe("chunked opens land at the chosen leverage (2026-10-29 S-07)", () => {
+  // A pool at the oracle less a 30 bp fee and no impact: what goes in must be the value bought over (1 − fee).
+  const fee30 = { ...snap, swapFeeBps: 30 } as MarketSnapshot;
+  const feeOnly: Quoter = {
+    quote: async (_p, _t, amountIn) => (amountIn * 9_970n * 10n ** 36n) / 10_000n / oraclePrice,
+    quoteIn: async () => {
+      throw new Error("unused");
+    },
+  };
+
+  it("swaps enough that 3x lands on 3x, and the order's ceiling stays where the account accepts it", async () => {
+    const plan = (await planChunks({ snap: fee30, position, addLoan: 10_000n * 10n ** 6n, targetLeverage: 3, quoter: feeOnly }))!;
+    // Sized on the value delivered (the old totalIn), it landed at 2.991x.
+    expect(plan.preview.metrics.leverage).toBeCloseTo(3, 3);
+    // In: I = (L·eq − V0) / (1 − f + L·f), all 10k of equity swapped too.
+    expect(Number(plan.totalIn) / 1e6).toBeCloseTo(30_000 / (1 - 0.003 + 3 * 0.003), 0);
+
+    // SkateAccountFactory.checkOrderFits, with the first chunk on its minimum and every later chunk at the worst price
+    // its tolerance allows: under the order's ceiling, and the ceiling under the liquidation line.
+    const value = (c: bigint) => (c * oraclePrice) / 10n ** 36n;
+    const firstValue = value(plan.first.minCollateralOut);
+    const spend = plan.rest.depositLoan + plan.rest.borrowAssets;
+    const bought = (spend * BigInt(10_000 - plan.rest.maxOracleDeviationBps)) / 10_000n;
+    const debt = plan.first.borrowAssets + plan.rest.borrowAssets;
+    expect(debt * 10n ** 18n).toBeLessThanOrEqual((firstValue + bought) * plan.rest.maxLtv);
+    expect(plan.rest.maxLtv).toBeLessThan(market.params.lltv);
+  });
+});

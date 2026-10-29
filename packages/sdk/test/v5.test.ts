@@ -155,7 +155,7 @@ describe("repaying everything from the wallet", () => {
 
 describe("swap tolerances stay within what the account accepts", () => {
   const ctx: AccountContext = { deployment, market, account: { kind: "account", address: ACCOUNT, deployed: true } };
-  const openArgs = { equityCollateral: WAD, equityLoan: 0n, borrowAssets: 100n * 10n ** 6n, minCollateralOut: WAD / 2n, minPriceX36: 1n, deadline: NOW + 600n };
+  const openArgs = { equityCollateral: WAD, equityLoan: 0n, borrowAssets: 100n * 10n ** 6n, minCollateralOut: WAD / 2n, minPriceX36: 1n, deadline: NOW + 600n, routeIn: 100n * 10n ** 6n };
   const reduceArgs = { repayShares: 1n, collateralToSell: WAD, minLoanOut: 1n, minPriceX36: 1n, deadline: NOW + 600n, withdrawRest: false };
 
   it("buys at most 5% under the oracle", () => {

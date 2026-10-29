@@ -224,6 +224,8 @@ const FACTORY_ERRORS = [
   "error NotKeeper()",
   "error SessionClosed()",
   "error BadDelay()",
+  // v11: a market whose loan and collateral token are the same can't be listed.
+  "error BadMarket()",
 ] as const;
 
 /** A chunk order's later chunks (SkateAccount ChunkParams). */
@@ -400,6 +402,11 @@ export const accountFactoryAbi = parseAbi([
   "function calendarEnd() view returns (uint256)",
   "function SESSION_PRICE_AGE() view returns (uint256)",
   "function checkFiller(bytes32 id, address filler) view returns (bool listed)",
+  // v11: whether the order on `id` may still fill (checkFiller, and its guard names no other pool than the one it was
+  // placed under: a pool change ends older orders at their next fill, deposit refunded), and setClosures' bounds.
+  "function checkFill(bytes32 id, address filler, uint256 order) view returns (bool live)",
+  "function MAX_CLOSURE_LENGTH() view returns (uint256)",
+  "function MAX_CALENDAR_AHEAD() view returns (uint256)",
   `function moveTerms(${MP} mp, address source, address owner) view returns (uint256 fee, bool trimsOff)`,
   `function saleTerms(${MP} mp, uint256 amount) view returns (uint256 fair, uint256 bps)`,
   "function feeTerms(bytes32 id) view returns (uint256 bps, address recipient)",

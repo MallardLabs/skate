@@ -68,14 +68,28 @@ const ga1 = (functionName: string, args: readonly unknown[]): Hex =>
 
 const mp = (m: MarketParams) => m;
 
-/** The swap inside a bundle: always the market's own pool, always with a minimum, an oracle floor and a deadline. */
-function swapCall(d: SkateDeployment, m: SkateMarket, tokenIn: Address, minOut: bigint, minPriceX36: bigint, deadline: bigint): Call {
+/**
+ * The swap inside a bundle: always the market's own pool, always with a minimum, an oracle floor and a deadline. A buy
+ * settles `amountIn`, exactly what the bundle sent the router, and sweeps any USDG left there to `user`'s wallet, not
+ * to the adapter, whose balance the next bundle anyone runs could take. A sale (`amountIn` maxUint256) settles the
+ * router's balance.
+ */
+function swapCall(
+  d: SkateDeployment,
+  m: SkateMarket,
+  user: Address,
+  tokenIn: Address,
+  minOut: bigint,
+  minPriceX36: bigint,
+  deadline: bigint,
+  amountIn: bigint,
+): Call {
   assertSkatePool(m);
   if (minOut <= 0n || minPriceX36 <= 0n) throw new Error("Swap has no price floor");
   if (deadline <= 0n) throw new Error("Swap has no deadline");
   return call(
     d.uniswap.universalRouter,
-    encodeRouterSwap(m.pool, tokenIn, d.generalAdapter1, { minAmountOut: minOut, minPriceX36, deadline }),
+    encodeRouterSwap(m.pool, tokenIn, d.generalAdapter1, { minAmountOut: minOut, minPriceX36, deadline }, amountIn, user),
   );
 }
 
@@ -131,9 +145,9 @@ export interface OpenArgs {
  * Open or increase a leveraged long in one transaction:
  *   pull equity -> supplyCollateral(equity + minOut) { borrow USDG -> swap to collateral } -> re-supply surplus -> sweep.
  * Morpho credits the collateral before the callback, so the borrow inside it is already backed. The swap pays the
- * UniversalRouter and sells its balance in the market's v4 pool (see swap.ts); a fill below the minimum, below the
- * oracle floor, or after the deadline reverts the whole bundle. Legacy wallet positions only (see the top of this file):
- * new positions open in the wallet's skate9 account.
+ * UniversalRouter and sells exactly the borrow and the USDG equity in the market's v4 pool (see swap.ts); a fill below
+ * the minimum, below the oracle floor, or after the deadline reverts the whole bundle. Legacy wallet positions only (see
+ * the top of this file): new positions open in the wallet's skate9 account.
  */
 export function buildOpenBundle(ctx: BundleContext, a: OpenArgs): Call[] {
   const { deployment: d, market: m, user } = ctx;
@@ -146,7 +160,7 @@ export function buildOpenBundle(ctx: BundleContext, a: OpenArgs): Call[] {
   const inner: Call[] = [
     // Morpho rejects zero borrows, so a USDG-equity-only 1x open skips it.
     ...(a.borrowAssets > 0n ? [call(adapter, ga1("morphoBorrow", [mp(m.params), a.borrowAssets, 0n, 0n, router]))] : []),
-    swapCall(d, m, loanToken, a.minCollateralOut, a.minPriceX36, a.deadline),
+    swapCall(d, m, user, loanToken, a.minCollateralOut, a.minPriceX36, a.deadline, a.borrowAssets + a.equityLoan),
   ];
 
   const bundle: Call[] = [];
@@ -211,7 +225,7 @@ export function buildDeleverageBundle(ctx: BundleContext, a: DeleverageArgs): Ca
 
   const inner: Call[] = [
     call(adapter, ga1("morphoWithdrawCollateral", [mp(m.params), a.collateralToSell, router])),
-    swapCall(d, m, m.collateral.address, a.minLoanOut, a.minPriceX36, a.deadline),
+    swapCall(d, m, user, m.collateral.address, a.minLoanOut, a.minPriceX36, a.deadline, maxUint256),
   ];
 
   const bundle: Call[] = [];

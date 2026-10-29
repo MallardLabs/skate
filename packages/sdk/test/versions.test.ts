@@ -68,6 +68,8 @@ const openArgs = {
   deadline: 1_790_000_600n,
   maxFeeBps: 10,
   maxLtv: 680_000_000_000_000_000n,
+  // 3,000 USDG put in, less the 10 bps fee.
+  routeIn: 2_997_000_000n,
 };
 
 describe("account ABIs by version", () => {

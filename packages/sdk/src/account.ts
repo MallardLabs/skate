@@ -96,14 +96,34 @@ export interface SwapLeg {
 const ZERO_ADDRESS: Address = "0x0000000000000000000000000000000000000000";
 
 /**
- * The market's own Uniswap v4 pool through UniversalRouter, paying `recipient` (the account). The router's own
- * minimum, per-hop oracle floor and deadline still apply, on top of the account's check.
+ * The market's own Uniswap v4 pool through UniversalRouter, paying `recipient` (the account). A buy settles exactly
+ * `amountIn`, the plan's `routeIn`, so nothing else parked in the router joins it, and sweeps any loan token the router
+ * still holds back to the account (encodeRouterSwap). A sale settles whatever the router holds: the account's own
+ * amount, which it may decide only when the sale lands (a whole position after a trim, or less its fee in collateral
+ * when the oracle can't price it), and nothing caps what a sale receives. The router's own minimum, per-hop oracle floor
+ * and deadline still apply, on top of the account's check.
  */
-export function uniswapLeg(d: SkateDeployment, m: SkateMarket, tokenIn: Address, recipient: Address, b: SwapBounds): SwapLeg {
+export function uniswapLeg(
+  d: SkateDeployment,
+  m: SkateMarket,
+  tokenIn: Address,
+  recipient: Address,
+  b: SwapBounds,
+  amountIn: bigint,
+): SwapLeg {
   assertSkatePool(m);
   if (b.minAmountOut <= 0n || b.minPriceX36 <= 0n) throw new Error("Swap has no price floor");
   if (b.deadline <= 0n) throw new Error("Swap has no deadline");
-  return { target: d.uniswap.universalRouter, spender: ZERO_ADDRESS, prefund: true, data: encodeRouterSwap(m.pool, tokenIn, recipient, b) };
+  const selling = tokenIn.toLowerCase() === m.collateral.address.toLowerCase();
+  // A buy's amount is always known: the account checks what it gets against the oracle value of what it put in, which
+  // a whole-balance settle could inflate with someone else's tokens.
+  if (!selling && amountIn === maxUint256) throw new Error("A buy needs the exact amount it swaps");
+  return {
+    target: d.uniswap.universalRouter,
+    spender: ZERO_ADDRESS,
+    prefund: true,
+    data: encodeRouterSwap(m.pool, tokenIn, recipient, b, selling ? maxUint256 : amountIn),
+  };
 }
 
 /**
@@ -166,7 +186,7 @@ export function mirrorRouterLeg(
 
 /**
  * The route for any market: its vault (vaultLeg), the mirror router on a mirror deployment (mirrorRouterLeg), or its
- * Uniswap pool (uniswapLeg). The vault and the mirror router need `amountIn`, the plan's `routeIn`.
+ * Uniswap pool (uniswapLeg). Each needs `amountIn`, the plan's `routeIn`: exactly what the account sends the route.
  */
 export function marketLeg(
   d: SkateDeployment,
@@ -176,8 +196,8 @@ export function marketLeg(
   b: SwapBounds,
   amountIn?: bigint,
 ): SwapLeg {
-  if (!m.vault && !d.mirrorRouter) return uniswapLeg(d, m, tokenIn, recipient, b);
   if (amountIn === undefined) throw new Error(`${m.symbol} needs the amount the account sends its route`);
+  if (!m.vault && !d.mirrorRouter) return uniswapLeg(d, m, tokenIn, recipient, b, amountIn);
   if (!m.vault) return mirrorRouterLeg(d, m, tokenIn, recipient, amountIn, b);
   return vaultLeg(d, m, tokenIn, recipient, amountIn, b.minAmountOut);
 }
@@ -338,10 +358,11 @@ export function accountReduceTx(ctx: AccountContext, a: DeleverageArgs, maxLossB
   // can shrink (DOS-4, A:F-08). The absolute minimum, sized on the balance at planning, would then refuse the close,
   // so it drops to 1 (routers refuse 0) and the bound goes per unit instead: on a pool, the planned minimum over the
   // planned amount, as the router's per-hop price floor (never under the plan's oracle floor); on a vault, which sells
-  // at the rate its oracle reads, the account's own floor at the oracle price on what it actually sells. The vault
-  // router takes the whole balance (maxUint256). The account still needs the proceeds to cover the debt.
+  // at the rate its oracle reads, the account's own floor at the oracle price on what it actually sells. The routes
+  // take whatever the account sends (maxUint256): the vault router its whole balance, UniversalRouter its own whole
+  // balance, which can only add to a sale. The account still needs the proceeds to cover the debt.
   const whole = a.collateralToSell === maxUint256;
-  const routeIn = whole ? maxUint256 : a.routeIn;
+  const routeIn = whole ? maxUint256 : (a.routeIn ?? a.collateralToSell);
   const minLoanOut = whole ? 1n : a.minLoanOut;
   let minPriceX36 = a.minPriceX36;
   if (whole && !m.vault) {
