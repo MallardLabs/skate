@@ -228,11 +228,12 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   const savedFrom = await store.get<number>(KNOWN_START_KEY).catch(() => null);
   const from = rotateStart(savedFrom, known.length);
   const walk = [...known.slice(from), ...known.slice(0, from)];
-  let nextFrom = from;
+  /** The first borrower the budget left unread: next run starts at it (by address, as paid-off ones leave the index). */
+  let resume: Address | undefined;
   for (let i = 0; i < walk.length; i += PAGE) {
     if (Date.now() > scanEnd) {
       console.warn(`${tag} budget spent after ${i}/${known.length} known borrowers`);
-      nextFrom = (from + i) % known.length;
+      resume = walk[i];
       break;
     }
     const accounts = walk.slice(i, i + PAGE);
@@ -253,6 +254,7 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
       console.error(`${tag} borrowers unreadable:`, shortError(err));
     }
   }
+  const nextFrom = resume === undefined ? from : Math.max(0, Object.keys(index.accounts).indexOf(resume));
 
   // Then every account, a few pages a run, from where the last run stopped. A page that can't be read in full stops the
   // rotation there, to be read again next run.

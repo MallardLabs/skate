@@ -94,6 +94,16 @@ describe('known borrowers past the budget (2026-10-24 #25)', { timeout: 60_000 }
     expect(sends(s).filter((t) => t.fn === 'preLiquidate')).toHaveLength(2);
   });
 
+  it('resumes at the first borrower it never read when the ones it read paid off and left the index', async () => {
+    const { s, kv, known } = crowdedIndex();
+    // A hundred of the first page owe nothing any more: the run drops them from the index as it reads them.
+    for (const a of known.slice(100, 200)) setPosition(s, 'NVDA', a, 100n * 10n ** 18n, 0n);
+    const first = await runOnce(s, kv, known, true);
+    expect(first.trimmed).toEqual([lc(known[0]!)]);
+    const second = await runOnce(s, kv, known, true);
+    expect(second.trimmed).toEqual([lc(known[250]!)]);
+  });
+
   it('moves the rotation past a first page that failed, but not past one it never got to', () => {
     expect(nextStart(1, 1, 5)).toBe(2);
     expect(nextStart(1, 1, 5, true)).toBe(1);
