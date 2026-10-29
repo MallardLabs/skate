@@ -95,6 +95,13 @@ describe("an older account's trims act through its own factory (B:L-4)", () => {
     expect(cur.asked.some((a) => a.startsWith("trimmerFor"))).toBe(false);
   });
 
+  it("reads the contract the account still authorizes when its factory lists another (2026-10-24 #17)", async () => {
+    const s = await readTrimState(chain(theirs, pinned).client, account.address, nvda, prevFactory);
+    expect(s).toEqual({ trimmer: theirs, off: false, held: ownTrims });
+    expect(withOwnTrims({ snap }, s)).toEqual({ snap, heldTrims: ownTrims });
+    expect((await readTrimState(chain(theirs, pinned).client, account.address, nvda)).held).toEqual(ownTrims);
+  });
+
   it("counts trims off where its factory names none", async () => {
     const s = await readTrimState(chain(pinned, "0x0000000000000000000000000000000000000000").client, account.address, nvda, prevFactory);
     expect(s.own).toBeNull();

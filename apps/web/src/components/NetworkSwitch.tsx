@@ -2,7 +2,7 @@ import { Check, ChevronDown, Eye, FlaskConical, Layers, Server } from "lucide-re
 import { useId, useState, type FormEvent } from "react";
 import { useAccount, useSwitchChain } from "wagmi";
 import { cn } from "../lib/cn";
-import { customRpc, isRpcUrl, setCustomRpc, setViewNetwork, useViewNetwork, type ViewNetwork } from "../lib/network";
+import { customRpc, saveCustomRpc, setViewNetwork, useViewNetwork, type RpcRefusal, type ViewNetwork } from "../lib/network";
 import { chainName, viewChainId } from "../lib/wagmi";
 import { buttonClass, MenuItem, Popover } from "./ui";
 
@@ -69,19 +69,32 @@ export function NetworkSwitch() {
   );
 }
 
-/** This browser's RPC for the chain in view. Saving reloads, since the clients are built at load. */
+const REFUSED: Record<RpcRefusal, string> = {
+  url: "Use an https URL.",
+  unreachable: "That RPC didn't answer.",
+  chain: "That RPC is on another chain.",
+  storage: "This browser won't save it.",
+};
+
+/**
+ * This browser's RPC for the chain in view, saved once it answers on that chain. Saving reloads, since the clients are
+ * built at load.
+ */
 function RpcForm({ chainId, current }: { chainId: number; current: string | null }) {
   const id = useId();
   const [url, setUrl] = useState(current ?? "");
   const [error, setError] = useState<string | null>(null);
-  const save = (next: string | null) => {
-    if (next !== null && !isRpcUrl(next)) return setError("Use an https URL.");
-    if (!setCustomRpc(chainId, next)) return setError("This browser won't save it.");
+  const [checking, setChecking] = useState(false);
+  const save = async (next: string | null) => {
+    setChecking(true);
+    const refused = await saveCustomRpc(chainId, next);
+    setChecking(false);
+    if (refused) return setError(REFUSED[refused]);
     window.location.reload();
   };
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    save(url.trim() || null);
+    void save(url.trim() || null);
   };
   return (
     <form onSubmit={submit} className="px-3 pt-2 pb-2.5">
@@ -105,15 +118,15 @@ function RpcForm({ chainId, current }: { chainId: number; current: string | null
         className="mt-1.5 h-9 w-full rounded-xl border border-line bg-raised px-3 text-sm text-ink outline-none placeholder:text-ink-3 focus:border-line-strong"
       />
       <p id={`${id}-hint`} role={error ? "alert" : undefined} className={cn("mt-1.5 text-xs", error ? "text-down" : "text-ink-3")}>
-        {error ?? "Saving reloads skate9."}
+        {error ?? (checking ? "Checking the RPC…" : "Saving reloads skate9.")}
       </p>
       <div className="mt-2.5 flex justify-end gap-2">
         {current && (
-          <button type="button" onClick={() => save(null)} className={buttonClass("ghost", "sm")}>
+          <button type="button" onClick={() => void save(null)} disabled={checking} className={buttonClass("ghost", "sm")}>
             Use default
           </button>
         )}
-        <button type="submit" className={buttonClass("primary", "sm")}>
+        <button type="submit" disabled={checking} className={buttonClass("primary", "sm")}>
           Save
         </button>
       </div>

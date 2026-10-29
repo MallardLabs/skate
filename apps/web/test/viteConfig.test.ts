@@ -1,9 +1,9 @@
 // The dev server (A:H673): it inlines the throwaway dev-wallet key, so it must stay on this machine.
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import type { Plugin, ResolvedConfig } from "vite";
 import { afterEach, describe, expect, it } from "vitest";
-import config, { checkPublicUrl, checkReleaseStamp, gitCommit, isLoopbackHost } from "../vite.config";
+import config, { checkPublicUrl, checkReleaseStamp, gitCommit, isLoopbackHost, unstamped } from "../vite.config";
 
 const KEY = `0x${"11".repeat(32)}`;
 const serve = () => config({ command: "serve", mode: "development", isSsrBuild: false, isPreview: false });
@@ -64,6 +64,33 @@ describe("vite build (B:L-43)", () => {
         throw new Error("not a git repository");
       }),
     ).toBe("unknown");
+  });
+
+  it("stamps -dirty when a file the bundle takes from outside the app changed (2026-10-24 #20)", () => {
+    // `git status -- <pathspec>...`: a pathspec covers a file at or under it ("." is the app itself).
+    const covers = (spec: string, file: string) => (spec === "." ? !file.startsWith("../") : file === spec || file.startsWith(`${spec}/`));
+    for (const file of ["../../docs/legal/terms.md", "../../docs/legal/privacy.md", "../../contracts/deployments/46630.json"]) {
+      const git = (...args: string[]) =>
+        args[0] === "rev-parse" ? SHA : args.slice(args.indexOf("--") + 1).some((s) => covers(s, file)) ? ` M ${file.slice(6)}` : "";
+      expect(gitCommit(git), file).toBe(`${SHA}-dirty`);
+    }
+  });
+
+  it("fails a build that bundles a file the stamp doesn't cover (2026-10-24 #20)", () => {
+    const app = join(__dirname, "..");
+    const at = (p: string) => join(app, p).split(sep).join("/");
+    const covered = [
+      at("src/main.tsx"),
+      `${at("../../docs/legal/terms.md")}?raw`,
+      at("../../contracts/deployments/46630.json"),
+      at("../../packages/sdk/src/index.ts"),
+      at("../worker/src/client.ts"),
+      at("node_modules/react/index.js"),
+      `${String.fromCharCode(0)}vite/modulepreload-polyfill.js`,
+    ];
+    expect(unstamped(covered, app)).toEqual([]);
+    const strays = [`${at("../../docs/fees.md")}?raw`, at("../../contracts/deployments/84532.json"), at("../worker/wrangler.jsonc")];
+    expect(unstamped([...covered, ...strays], app)).toEqual(["../../contracts/deployments/84532.json", "../../docs/fees.md", "../worker/wrangler.jsonc"]);
   });
 
   it("builds a release only from a clean commit", () => {

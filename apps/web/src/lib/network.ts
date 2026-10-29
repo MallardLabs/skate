@@ -83,9 +83,32 @@ export function setCustomRpc(chainId: number, url: string | null): boolean {
   }
 }
 
+/** Why saveCustomRpc didn't save: a URL isRpcUrl refuses, no answer, another chain's RPC, or no storage. */
+export type RpcRefusal = "url" | "unreachable" | "chain" | "storage";
+
+/**
+ * setCustomRpc, once the URL answers eth_chainId with that chain: one meant for another network would read the wrong
+ * chain everywhere (2026-10-24 #14, #21). Clearing (null) needs no check. Null when saved.
+ */
+export async function saveCustomRpc(chainId: number, url: string | null): Promise<RpcRefusal | null> {
+  if (url !== null) {
+    if (!isRpcUrl(url)) return "url";
+    let id: number;
+    try {
+      id = Number(await http(url, { retryCount: 0, timeout: 8_000 })({}).request({ method: "eth_chainId" }));
+    } catch {
+      return "unreachable";
+    }
+    if (id !== chainId) return "chain";
+  }
+  return setCustomRpc(chainId, url) ? null : "storage";
+}
+
 /**
  * How the app reaches a chain: this browser's RPC first, then the build's (VITE_ROBINHOOD_RPC_URL), then the chain's
- * own, each taking over when the one before fails.
+ * own, each taking over when the one before fails. What the browser's RPC answers is trusted like a wallet's own
+ * network setting, for every wallet on this browser: the user chose it, saveCustomRpc checked its chain, and saving
+ * reloads, so the page's caches (prices by block, the mainnet view) start over.
  */
 export function rpcTransport(chain: Chain, buildUrl?: string, config?: HttpTransportConfig) {
   const urls = [customRpc(chain.id), buildUrl, ...chain.rpcUrls.default.http].filter((u): u is string => !!u);

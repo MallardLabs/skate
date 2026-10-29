@@ -594,7 +594,7 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
   // Past the widest limit nothing sells through the account: take collateral out with no sale, sell it anywhere, and
   // repay what the wallet holds, again (B:M-2).
   const withdrawal = useMemo(
-    () => (refused && wide ? exitWithdraw(snap, position, feeOptions(view, tradeFeeBps)) : null),
+    () => (refused && wide ? exitWithdraw(snap, position, feeOptions(view, tradeFeeBps), view.heldTrims) : null),
     [refused, wide, snap, position, view, tradeFeeBps],
   );
   const part = short && usdgBalance ? partialRepay(snap, position, usdgBalance) : null;
@@ -617,9 +617,9 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
   const withdraw = () => {
     if (!ctx.client || !ctx.deployment || !ctx.wallet || !ctx.address || !ctx.mine || !withdrawal) return;
     const d = ctx.deployment;
-    const amount = `${fmtAmount(withdrawal.returned, market.collateral.decimals)} ${sym}`;
+    const sent = (amount: bigint) => `${fmtAmount(amount, market.collateral.decimals)} ${sym} sent to your wallet.`;
     setTitle(`Withdraw ${sym}`);
-    setResult(`${amount} sent to your wallet.`);
+    setResult(sent(withdrawal.returned));
     void runner.run({
       deployment: d,
       chainId: ctx.chainId,
@@ -630,8 +630,10 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
       errorContext: { symbol: sym, exit: true },
       build: async (authorization) => {
         const f = await freshState(ctx, { exit: true });
-        const fp = exitWithdraw(f.snap, f.position, f);
+        const fp = exitWithdraw(f.snap, f.position, f, ctx.view.heldTrims);
         if (!fp) throw new Error("Nothing to withdraw now.");
+        // Sized on the fresh read, which can differ from the preview's: say what this one sends.
+        setResult(sent(fp.returned));
         return repayTx(d, market, ctx.holder, fp.args, authorization);
       },
     });

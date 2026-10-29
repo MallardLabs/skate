@@ -50,6 +50,44 @@ describe("custom RPC per chain (B:L-44)", () => {
     expect(customRpc(robinhoodTestnet.id)).toBeNull();
   });
 
+  describe("saves only an RPC on that chain (2026-10-24 #14, #21)", () => {
+    /** An RPC that answers eth_chainId with `chainId` (or fails), counting the calls. */
+    const rpc = (chainId: number | null) => {
+      const calls: string[] = [];
+      vi.stubGlobal("fetch", async (url: string, init: { body: string }) => {
+        calls.push(`${url} ${(JSON.parse(init.body) as { method: string }).method}`);
+        if (chainId === null) throw new TypeError("Failed to fetch");
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: JSON.parse(init.body).id, result: `0x${chainId.toString(16)}` }), {
+          headers: { "content-type": "application/json" },
+        });
+      });
+      return calls;
+    };
+
+    it("refuses another chain's RPC, and one that doesn't answer", async () => {
+      const m = stubStorage();
+      const { saveCustomRpc } = await import("./network");
+      rpc(robinhoodMainnet.id);
+      expect(await saveCustomRpc(robinhoodTestnet.id, "https://mainnet-node.example")).toBe("chain");
+      rpc(null);
+      expect(await saveCustomRpc(robinhoodTestnet.id, "https://down.example")).toBe("unreachable");
+      expect(m.has(`skate9:rpc:${robinhoodTestnet.id}`)).toBe(false);
+    });
+
+    it("saves one on the chain, and clears without asking", async () => {
+      const m = stubStorage();
+      const { customRpc, saveCustomRpc } = await import("./network");
+      const calls = rpc(robinhoodTestnet.id);
+      expect(await saveCustomRpc(robinhoodTestnet.id, "https://my-node.example")).toBeNull();
+      expect(customRpc(robinhoodTestnet.id)).toBe("https://my-node.example");
+      expect(calls).toEqual(["https://my-node.example/ eth_chainId"]);
+      expect(await saveCustomRpc(robinhoodTestnet.id, null)).toBeNull();
+      expect(m.size).toBe(0);
+      expect(calls).toHaveLength(1);
+      expect(await saveCustomRpc(robinhoodTestnet.id, "http://rpc.example")).toBe("url");
+    });
+  });
+
   it("works without storage", async () => {
     stubStorage(true);
     const { customRpc, setCustomRpc } = await import("./network");

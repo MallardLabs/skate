@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { baseSepolia, robinhoodMainnet, robinhoodTestnet } from "@skate/sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const root = join(__dirname, "..");
@@ -79,8 +80,8 @@ describe("_headers (B:L-42, A:H666)", () => {
     expect(directive("frame-ancestors")).toBe("frame-ancestors 'none'");
     expect(directive("object-src")).toBe("object-src 'none'");
     for (const host of [
-      "https://rpc.testnet.chain.robinhood.com",
-      "https://rpc.mainnet.chain.robinhood.com",
+      // Each view's chain's own RPCs, which every browser without its own RPC reads through.
+      ...[robinhoodTestnet, robinhoodMainnet, baseSepolia].flatMap((c) => c.rpcUrls.default.http),
       "https://skate-worker.mallard.workers.dev",
       "https://fapi.binance.com",
       "https://api.bitget.com",

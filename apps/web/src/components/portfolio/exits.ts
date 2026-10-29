@@ -1,4 +1,4 @@
-import { planRepay, planWithdraw, widestExitDeviationBps, type MarketSnapshot, type RepayPlan, type UserPosition } from "@skate/sdk";
+import { planRepay, planWithdraw, widestExitDeviationBps, type MarketSnapshot, type RepayPlan, type TrimParams, type UserPosition } from "@skate/sdk";
 
 /*
  * Exits when the oracle sits far above the pool (a frozen price, or a stock's issuer pausing it): the SDK's default
@@ -15,9 +15,15 @@ export const wideExit = (wide: boolean): { maxOracleDeviationBps?: number } =>
 /** How far under the trim line (or the LLTV, without trims) a no-sale withdrawal leaves the position, in WAD. */
 export const WITHDRAW_HEADROOM = 5n * 10n ** 16n; // 5 LTV points
 
-/** The LTV a no-sale withdrawal aims for: WITHDRAW_HEADROOM under the trim line, or under the LLTV without trims. */
-export const withdrawTarget = (snap: Pick<MarketSnapshot, "trims" | "market">): bigint =>
-  (snap.trims ? snap.trims.preLltv : snap.market.params.lltv) - WITHDRAW_HEADROOM;
+/**
+ * The LTV a no-sale withdrawal aims for: WITHDRAW_HEADROOM under the trim line, or under the LLTV without trims. Under
+ * `held` too when its line is lower: a contract the account still authorizes trims there until someone syncs, and an
+ * older factory may have listed one up to 10 points before liquidation.
+ */
+export const withdrawTarget = (snap: Pick<MarketSnapshot, "trims" | "market">, held?: Pick<TrimParams, "preLltv">): bigint => {
+  const line = snap.trims ? snap.trims.preLltv : snap.market.params.lltv;
+  return (held && held.preLltv < line ? held.preLltv : line) - WITHDRAW_HEADROOM;
+};
 
 /**
  * One round's withdrawal: the most collateral that keeps the position at withdrawTarget at the oracle price (or all of
@@ -27,9 +33,10 @@ export function exitWithdraw(
   snap: MarketSnapshot,
   position: UserPosition,
   fees: { tradeFeeBps: number; accountVersion?: number },
+  held?: TrimParams,
 ): RepayPlan | null {
   try {
-    return planWithdraw({ snap, position, targetLtv: withdrawTarget(snap), ...fees });
+    return planWithdraw({ snap, position, targetLtv: withdrawTarget(snap, held), ...fees });
   } catch {
     return null;
   }

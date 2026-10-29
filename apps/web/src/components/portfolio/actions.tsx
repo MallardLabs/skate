@@ -39,6 +39,11 @@ export type ActionContext = ReturnType<typeof useActionContext>;
  * skate9's fee on each trade as the holder's own factory charges it now, and its account version. An `exit` (no fee
  * cap) is sized for a rise that factory has scheduled before the plan's deadline (B:L-14). An older account's trim
  * line is its own factory's contract's, as the preview showed.
+ *
+ * Exits have no preview check like an add's (assertMatchesPreview), by choice (2026-10-24 #19): they plan again for the
+ * end the user picked (a leverage, a close, an LTV under the trims), so a price or debt that moved since the preview
+ * changes how much they sell or take out, not where the position lands. The account holds each sale to the live
+ * oracle (swapBounds), and refusing a moved plan would block exits when prices move fastest.
  */
 export async function freshState(ctx: ActionContext, o: { exit?: boolean } = {}) {
   const snap = await readMarketSnapshot(ctx.client!, ctx.deployment!, ctx.view.market);
