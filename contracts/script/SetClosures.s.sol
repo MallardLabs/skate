@@ -79,11 +79,15 @@ contract SetClosures is Script, SkateSystem {
         return SkateAccountFactory.Closure(uint40(from), uint40(day + 1 days + 2 hours));
     }
 
-    /// @dev A 13:00 close. Late trading, and the 24/5 session with it, ends at 17:00 New York time, so the closure runs
-    /// from 21:00 UTC (17:00 in summer, an hour early in winter) to 02:00 UTC the next day.
+    /// @dev A 13:00 close. Late trading, and Robinhood's 24/5 session, run to 17:00 New York time, but when the stock
+    /// feeds stop on such a day isn't known, so the closure starts at the earliest they might: the 13:00 close, 18:00
+    /// UTC in winter and 17:00 in summer. Early closes fall on 3 July (summer) and in late November and December
+    /// (winter). It runs to 02:00 UTC the next day. A fill held back for a few hours costs little; one at a frozen
+    /// price doesn't.
     function earlyClose(uint256 y, uint256 m, uint256 d) internal pure returns (SkateAccountFactory.Closure memory) {
         uint256 day = utc(y, m, d);
-        return SkateAccountFactory.Closure(uint40(day + 21 hours), uint40(day + 1 days + 2 hours));
+        uint256 close = m >= 4 && m <= 10 ? 17 hours : 18 hours;
+        return SkateAccountFactory.Closure(uint40(day + close), uint40(day + 1 days + 2 hours));
     }
 
     /// @dev 00:00 UTC on `y`-`m`-`d` (Gregorian, year 1970 on), as a unix time: days from 1 March of year 0, less those

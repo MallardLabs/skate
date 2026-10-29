@@ -27,12 +27,13 @@ contract ContractsClosuresTest is Test {
     }
 
     /// @dev When the session stops and when it opens again, in UTC: 20:00 New York time the evening before a holiday
-    /// (17:00 after a 13:00 close) to 20:00 the evening the next trading day starts.
+    /// (from the 13:00 close on an early-close day: when the feeds stop then isn't known) to 20:00 the evening the
+    /// next trading day starts.
     function _gaps() internal pure returns (uint256[2][14] memory) {
         return [
             [uint256(1_795_654_800), 1_795_741_200], // Thanksgiving 2026: Wed 20:00 EST to Thu 20:00 EST
-            [uint256(1_795_816_800), 1_796_000_400], // Fri 27 Nov 2026, 13:00 close: 17:00 EST to Sun 20:00 EST
-            [uint256(1_798_149_600), 1_798_419_600], // Thu 24 Dec 2026, 13:00 close, then Christmas: to Sun 27 Dec
+            [uint256(1_795_802_400), 1_796_000_400], // Fri 27 Nov 2026: the 13:00 EST close to Sun 20:00 EST
+            [uint256(1_798_135_200), 1_798_419_600], // Thu 24 Dec 2026: 13:00 EST close, then Christmas, to Sun 27 Dec
             [uint256(1_798_765_200), 1_799_024_400], // New Year's Day 2027 (Fri)
             [uint256(1_800_061_200), 1_800_320_400], // Martin Luther King, Jr. Day (Mon 18 Jan)
             [uint256(1_802_480_400), 1_802_739_600], // Washington's Birthday (Mon 15 Feb)
@@ -42,7 +43,7 @@ contract ContractsClosuresTest is Test {
             [uint256(1_814_572_800), 1_814_832_000], // Independence Day, observed Mon 5 Jul
             [uint256(1_820_016_000), 1_820_275_200], // Labor Day (Mon 6 Sep)
             [uint256(1_827_104_400), 1_827_190_800], // Thanksgiving 2027
-            [uint256(1_827_266_400), 1_827_450_000], // Fri 26 Nov 2027, 13:00 close
+            [uint256(1_827_252_000), 1_827_450_000], // Fri 26 Nov 2027: the 13:00 EST close
             [uint256(1_829_610_000), 1_829_869_200] // Christmas, observed Fri 24 Dec 2027: Thu 20:00 EST to Sun
         ];
     }
@@ -106,13 +107,13 @@ contract ContractsClosuresTest is Test {
     }
 
     // What the release list leaves open: Christmas 2027 (a whole Friday with the feeds frozen, the Thanksgiving case of
-    // Review_t1_guard) and the evening after each 13:00 close (the session ends at 17:00 EST, the gate at 19:00).
+    // Review_t1_guard) and the six hours after each 13:00 close, until the gate's 19:00 EST.
     function test_18_releaseListLeavesGaps() public {
         factory.setClosures(_releaseList());
         assertFalse(_closedAt(1_829_660_400), "Fri 24 Dec 2027 10:00 EST");
-        assertFalse(_closedAt(1_795_820_400), "Fri 27 Nov 2026 18:00 EST");
-        assertFalse(_closedAt(1_798_153_200), "Thu 24 Dec 2026 18:00 EST");
-        assertFalse(_closedAt(1_827_270_000), "Fri 26 Nov 2027 18:00 EST");
+        assertFalse(_closedAt(1_795_802_400), "Fri 27 Nov 2026 13:00 EST");
+        assertFalse(_closedAt(1_798_135_200), "Thu 24 Dec 2026 13:00 EST");
+        assertFalse(_closedAt(1_827_252_000), "Fri 26 Nov 2027 13:00 EST");
     }
 
     // The script sends only closures that haven't ended, within what the factory holds, and nothing once 2027 is over.
