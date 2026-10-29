@@ -1,6 +1,6 @@
 import { defaultFees, compareVenues, loopCarryOnEquity, perpCarryOnEquity, referenceLeverage, snapBorrowApr, snapSwapBps, type RateInputs } from "../../lib/compare";
 import { usableVenues } from "../../lib/funding";
-import { leverageLimits, type FundingSource, type SkateMarket, type Venue, type VenueFunding } from "@skate/sdk";
+import { fundingFor, leverageLimits, type FundingSource, type SkateMarket, type Venue, type VenueFunding } from "@skate/sdk";
 import { useSyncExternalStore } from "react";
 
 /** Slower-in, soft-landing curve shared by the trade page's motion. */
@@ -35,6 +35,8 @@ export interface VenueCost {
   rate: number;
   /** The forecast's 80% range, or null for a trailing average. */
   range: [low: number, high: number] | null;
+  /** The range borrows other assets' errors: rough. */
+  rough: boolean;
   source: FundingSource;
   /** Yearly cost as a share of equity at the chosen leverage: funding, plus taker fees on opening and closing. */
   pct: number;
@@ -71,17 +73,25 @@ export function fmtVenueFunding(v: Pick<VenueCost, "rate" | "range" | "source">)
   return `${rate} (${Number((low * 100).toFixed(1))}–${pct(high)})`;
 }
 
-/** The line under the cost list, saying what the rates are for a hold labelled `hold` ("1y"). */
-export function fundingNote(venues: Pick<VenueCost, "source">[], hold: string): string {
+/**
+ * The line under the cost list, saying what the rates are for a hold labelled `hold` ("1y"): forecasts or trailing
+ * averages, and which ranges are rough.
+ */
+export function fundingNote(venues: Pick<VenueCost, "name" | "source" | "rough">[], hold: string): string {
+  const forecasts = venues.filter((v) => v.source === "forecast");
   const others = venues.filter((v) => v.source !== "forecast");
   const avg = others.every((v) => v.source === "7d")
     ? "7-day average"
     : others.every((v) => v.source === "30d")
       ? "30-day average"
       : "trailing average";
-  if (others.length === venues.length) return `${avg[0]!.toUpperCase()}${avg.slice(1)} funding.`;
-  const head = `Expected funding over ${hold}, 80% range.`;
-  return others.length ? `${head} Others: ${avg}.` : head;
+  if (!forecasts.length) return `${avg[0]!.toUpperCase()}${avg.slice(1)} funding.`;
+  const rough = forecasts.filter((v) => v.rough);
+  const all = rough.length === forecasts.length;
+  const parts = [`Expected funding over ${hold}, ${all ? "rough " : ""}80% range.`];
+  if (rough.length && !all) parts.push(`Rough range on ${rough.map((v) => v.name).join(", ")}.`);
+  if (others.length) parts.push(`Others: ${avg}.`);
+  return parts.join(" ");
 }
 
 /**
@@ -125,12 +135,18 @@ export function costCompare(
   // Fees paid once, on opening and closing, as a share of equity: on the whole position each way.
   const oneOff = (bps: number) => (2 * lev * bps) / 10_000;
   const list = venues
-    .flatMap(({ funding, name, basis }): VenueCost[] => {
-      if (!basis) return [];
+    .flatMap(({ funding, name, basis: forecastOrTrailing }): VenueCost[] => {
+      if (!forecastOrTrailing) return [];
       const taker = oneOff(fees[funding.venue] ?? 0);
+      // A forecast that puts a venue's cost at or below zero (dividends, or a model's floor near zero) would leave
+      // nothing to compare against, so that venue quotes its trailing average instead.
+      let basis = forecastOrTrailing;
+      if (basis.source === "forecast" && perpCarryOnEquity(basis.rate, lev) + taker <= 0) {
+        basis = fundingFor({ ...funding, forecast: undefined }, holdDays) ?? basis;
+      }
       const carry = perpCarryOnEquity(basis.rate, lev);
-      const { rate, range, source } = basis;
-      return [{ venue: funding.venue, name, url: funding.marketUrl, rate, range, source, pct: carry + taker, carry, fees: taker }];
+      const { rate, range, rough, source } = basis;
+      return [{ venue: funding.venue, name, url: funding.marketUrl, rate, range, rough, source, pct: carry + taker, carry, fees: taker }];
     })
     .sort((a, b) => a.pct - b.pct);
   const first = list[0];

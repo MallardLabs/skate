@@ -64,6 +64,21 @@ describe("costCompare with forecasts", () => {
     expect(holdCost(year, 7, 1_000).venues[0]!.usd).toBeGreaterThan(holdCost(week, 7, 1_000).venues[0]!.usd);
   });
 
+  it("quotes a venue's trailing average when its forecast puts the cost at or below zero, so the comparison stays", () => {
+    // Binance's floor less a dividend: -0.5% a year expected, against 6.3% over the last 30 days.
+    const rows = [venue("binance", 0.063, forecast(-0.005)), venue("hyperliquid", 0.0578, forecast(0.0547))];
+    const cmp = costCompare(snap, rows, 3);
+    expect(cmp).not.toBeNull();
+    expect(cmp!.venues.map((v) => [v.venue, v.rate, v.source])).toEqual([
+      ["hyperliquid", 0.0547, "forecast"],
+      ["binance", 0.063, "30d"],
+    ]);
+    expect(cmp!.save).toBeCloseTo(1 - 0.1312 / (0.0547 * 3 + 0.0027), 3);
+    // Only when the trailing average is no better does the comparison step aside, as before.
+    const paying = { ...venue("binance", -0.02, forecast(-0.005)), apr7d: -0.02 };
+    expect(costCompare(snap, [paying], 3)).toBeNull();
+  });
+
   it("prices a venue whose history failed to load from its forecast alone", () => {
     const blind = { ...venue("arcus", 0, forecast(0.15)), currentApr: null, apr7d: null, apr30d: null };
     expect(costCompare(snap, [blind], 3)!.venues[0]).toMatchObject({ venue: "arcus", rate: 0.15, source: "forecast" });
@@ -80,18 +95,29 @@ describe("cost list copy", () => {
   });
 
   it("says what the rates are, in one short line", () => {
-    const f = { source: "forecast" } as const;
-    const t30 = { source: "30d" } as const;
+    const f = { name: "Hyperliquid", source: "forecast", rough: false } as const;
+    const t30 = { name: "Bitget", source: "30d", rough: false } as const;
     expect(fundingNote([f, f], "1y")).toBe("Expected funding over 1y, 80% range.");
     expect(fundingNote([f, t30], "1y")).toBe("Expected funding over 1y, 80% range. Others: 30-day average.");
     expect(fundingNote([t30, t30], "1y")).toBe("30-day average funding.");
-    expect(fundingNote([f, { source: "7d" }], "7d")).toBe("Expected funding over 7d, 80% range. Others: 7-day average.");
+    expect(fundingNote([f, { ...t30, source: "7d" }], "7d")).toBe("Expected funding over 7d, 80% range. Others: 7-day average.");
+  });
+
+  it("calls a range rough where it borrows other assets' errors", () => {
+    const hl = { name: "Hyperliquid", source: "forecast", rough: true } as const;
+    const li = { name: "Lighter", source: "forecast", rough: true } as const;
+    const ar = { name: "Arcus", source: "forecast", rough: false } as const;
+    expect(fundingNote([hl, li], "1y")).toBe("Expected funding over 1y, rough 80% range.");
+    expect(fundingNote([ar, hl, li], "1y")).toBe("Expected funding over 1y, 80% range. Rough range on Hyperliquid, Lighter.");
+    expect(fundingNote([hl, { name: "Bitget", source: "30d", rough: false }], "1y")).toBe(
+      "Expected funding over 1y, rough 80% range. Others: 30-day average.",
+    );
   });
 
   it("never uses a middle dot", () => {
     const lines = [
       fmtVenueFunding({ rate: 0.079, range: [0.051, 0.114], source: "forecast" }),
-      fundingNote([{ source: "forecast" }, { source: "30d" }], "1y"),
+      fundingNote([{ name: "Arcus", source: "forecast", rough: false }, { name: "Lighter", source: "forecast", rough: true }], "1y"),
     ];
     for (const l of lines) expect(l).not.toContain("·");
   });
