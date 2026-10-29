@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { breakEvenDays, breakEvenFundingApr, loopCost, perpCost, representativeFunding, type VenueFunding } from "../src/compare";
+import {
+  breakEvenDays,
+  breakEvenFundingApr,
+  forecastHorizon,
+  fundingFor,
+  loopCost,
+  perpCost,
+  representativeFunding,
+  type FundingForecast,
+  type VenueFunding,
+} from "../src/compare";
 import { accrue, maxLeverage, rateToApr, toAssetsUp, toSharesDown, wTaylorCompounded, WAD } from "../src/math";
 import { leverageLimits } from "../src/plan";
 
@@ -30,6 +40,53 @@ describe("compare", () => {
     expect(representativeFunding(venue(0.04, 0.06, null), 365)).toBe(0.06);
     expect(representativeFunding(venue(0.04, 0.06, 0.08), 7)).toBe(0.06);
     expect(representativeFunding(venue(0.04, 0.06, 0.08), 365)).toBe(0.08);
+  });
+
+  it("maps a hold to the shortest forecast horizon at or above it", () => {
+    expect([3, 7, 8, 30, 31, 90, 120, 180, 181, 365, 1000].map(forecastHorizon)).toEqual([7, 7, 30, 30, 90, 90, 180, 180, 365, 365, 365]);
+  });
+
+  describe("forecasts", () => {
+    const forecast = (horizons: FundingForecast["horizons"]): FundingForecast => ({ asOf: 0, model: "test", horizons });
+    const venue = (fc: FundingForecast | undefined, apr7d: number | null = 0.06, apr30d: number | null = 0.08) =>
+      ({ currentApr: 0.04, apr7d, apr30d, forecast: fc }) as VenueFunding;
+    const fc = forecast({
+      7: { expected: 0.061, range: [0.055, 0.071] },
+      30: { expected: 0.07, range: [0.06, 0.082] },
+      90: { expected: 0.074, range: [0.058, 0.093] },
+      365: { expected: 0.079, range: [0.051, 0.114] },
+    });
+
+    it("uses the expected rate for the hold's own horizon, with its range", () => {
+      expect(fundingFor(venue(fc), 7)).toEqual({ rate: 0.061, range: [0.055, 0.071], source: "forecast" });
+      expect(fundingFor(venue(fc), 30)?.rate).toBe(0.07);
+      expect(fundingFor(venue(fc), 60)?.rate).toBe(0.074);
+      expect(fundingFor(venue(fc), 365)).toEqual({ rate: 0.079, range: [0.051, 0.114], source: "forecast" });
+      expect(representativeFunding(venue(fc), 365)).toBe(0.079);
+    });
+
+    it("keeps the live rate for holds of two days or less", () => {
+      expect(fundingFor(venue(fc), 1)).toEqual({ rate: 0.04, range: null, source: "now" });
+    });
+
+    it("falls back to the trailing average when the horizon or the forecast is missing", () => {
+      // No 180-day horizon in this forecast: a 120-day hold takes the 30-day average, not another horizon.
+      expect(fundingFor(venue(fc), 120)).toEqual({ rate: 0.08, range: null, source: "30d" });
+      expect(fundingFor(venue(undefined), 365)).toEqual({ rate: 0.08, range: null, source: "30d" });
+      expect(fundingFor(venue(undefined), 7)).toEqual({ rate: 0.06, range: null, source: "7d" });
+      expect(fundingFor(venue(undefined, null, null), 365)).toBeNull();
+      // A forecast stands in even when the venue's history failed to load.
+      expect(fundingFor(venue(fc, null, null), 365)?.rate).toBe(0.079);
+    });
+
+    it("ignores a horizon whose expected rate isn't a number, and a malformed range", () => {
+      const bad = forecast({
+        30: { expected: Number.NaN, range: [0, 1] },
+        365: { expected: 0.09, range: [0.12, 0.05] },
+      });
+      expect(fundingFor(venue(bad), 30)?.source).toBe("30d");
+      expect(fundingFor(venue(bad), 365)).toEqual({ rate: 0.09, range: null, source: "forecast" });
+    });
   });
 
   it("finds the holding period after which the loop wins", () => {

@@ -22,11 +22,69 @@ export interface VenueFunding {
   markPrice: number | null;
   notes?: string[];
   error?: string;
+  /** Forecast average funding by holding period. Absent when none is published, it is stale or it failed checks. */
+  forecast?: FundingForecast;
 }
 
 export interface FundingResponse {
   updatedAt: number;
   assets: Record<string, VenueFunding[]>;
+  /** Unix ms: the origin of the forecasts merged into the rows, when there are any. */
+  forecastAsOf?: number;
+}
+
+/** Holding periods a funding forecast covers, in days. */
+export const FORECAST_HORIZONS = [7, 30, 90, 180, 365] as const;
+export type ForecastHorizon = (typeof FORECAST_HORIZONS)[number];
+
+export interface HorizonFunding {
+  /**
+   * Expected average funding over the horizon, per year: the mean, since a perp's funding bill is linear in it. The same
+   * measure as `apr30d`: total funding paid over the period × 365 / days.
+   */
+  expected: number;
+  /** The 80% range: the 10th and 90th percentiles. */
+  range: [low: number, high: number];
+}
+
+export interface FundingForecast {
+  /** Unix ms: the forecast's origin. It uses funding settled before this. */
+  asOf: number;
+  model: string;
+  horizons: Partial<Record<ForecastHorizon, HorizonFunding>>;
+}
+
+/**
+ * The file the forecast engine publishes (R2 `funding/v1/latest.json`). The worker checks it and merges it into
+ * /v1/funding rows. Mirrored for the engine in fundstral's docs/forecast-schema.md; unknown keys are ignored.
+ */
+export interface FundingForecastFile {
+  version: 1;
+  /** Model id, at most 64 characters, e.g. "fundstral-ens-1". */
+  model: string;
+  /** UTC date, "YYYY-MM-DD": the forecast uses funding settled before 00:00 UTC that day. */
+  origin: string;
+  /** ISO 8601 time the file was written. */
+  generatedAt: string;
+  /** Free text, e.g. "Fixture: sample numbers, not a forecast". */
+  note?: string;
+  rows: ForecastFileRow[];
+}
+
+export interface ForecastFileRow {
+  /** Skate asset key, as in /v1/funding (e.g. "NVDA", "SP500"). */
+  asset: string;
+  venue: Venue;
+  /** Keyed by horizon in days: "7", "30", "90", "180", "365". A missing horizon falls back to the trailing average. */
+  horizons: Partial<Record<`${ForecastHorizon}`, ForecastQuantiles>>;
+}
+
+/** Average funding APR over the horizon (decimals, positive = longs pay): its mean and three quantiles. */
+export interface ForecastQuantiles {
+  mean: number;
+  q10: number;
+  q50: number;
+  q90: number;
 }
 
 export interface VenueInfo {
@@ -116,12 +174,43 @@ export function breakEvenDays(loop: Omit<LoopCostInput, "holdDays">, perp: Omit<
   return Math.max(fixedGap / dailyEdge, 0);
 }
 
+/** The forecast horizon for a hold: the shortest one at or above it, and the longest for holds past a year. */
+export function forecastHorizon(holdDays: number): ForecastHorizon {
+  return FORECAST_HORIZONS.find((h) => h >= holdDays) ?? 365;
+}
+
+/** Where a hold's funding rate came from: a forecast, a trailing average, or the live rate. */
+export type FundingSource = "forecast" | "7d" | "30d" | "now";
+
+export interface FundingBasis {
+  /** Funding per year. */
+  rate: number;
+  /** The forecast's 80% range; null for a trailing or live rate. */
+  range: [low: number, high: number] | null;
+  source: FundingSource;
+}
+
+const finite = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
+
 /**
- * Pick the rate to compare against for a holding period: short holds use the live rate, longer holds averages. A venue
- * without history has no rate for a longer hold: one hour's funding swings too much to stand in for a month's.
+ * The rate to compare against for a holding period. Short holds (2 days or less) use the live rate. Longer ones use the
+ * venue's forecast for the hold's horizon, else a trailing average: 7 days for holds up to two weeks, 30 days beyond.
+ * A venue without history has no rate for a longer hold: one hour's funding swings too much to stand in for a month's.
  */
+export function fundingFor(f: VenueFunding, holdDays: number): FundingBasis | null {
+  const trailing = (source: FundingSource, rate: number | null): FundingBasis | null =>
+    rate === null ? null : { rate, range: null, source };
+  if (holdDays <= 2) return trailing("now", f.currentApr) ?? trailing("7d", f.apr7d) ?? trailing("30d", f.apr30d);
+  const fc = f.forecast?.horizons[forecastHorizon(holdDays)];
+  if (fc && finite(fc.expected)) {
+    const [low, high] = Array.isArray(fc.range) ? fc.range : [];
+    return { rate: fc.expected, range: finite(low) && finite(high) && low <= high ? [low, high] : null, source: "forecast" };
+  }
+  if (holdDays <= 14) return trailing("7d", f.apr7d) ?? trailing("30d", f.apr30d);
+  return trailing("30d", f.apr30d) ?? trailing("7d", f.apr7d);
+}
+
+/** The rate alone (see fundingFor). */
 export function representativeFunding(f: VenueFunding, holdDays: number): number | null {
-  if (holdDays <= 2) return f.currentApr ?? f.apr7d ?? f.apr30d;
-  if (holdDays <= 14) return f.apr7d ?? f.apr30d;
-  return f.apr30d ?? f.apr7d;
+  return fundingFor(f, holdDays)?.rate ?? null;
 }
