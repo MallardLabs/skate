@@ -3,7 +3,7 @@ pragma solidity 0.8.28;
 
 import {Script, console2} from "forge-std/Script.sol";
 import {Id} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IMorpho.sol";
-import {SkateSystem} from "./SkateSystem.sol";
+import {BaseMirror} from "./BaseMirror.sol";
 import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
 
 /// @notice Adds skate9 accounts to an existing deployment, or replaces them with a new version: deploys
@@ -23,6 +23,9 @@ import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
 /// back move straight in. With RETIRE_PREVIOUS=true it also retires the old factory (see retireFactory): positions
 /// there can still be reduced, closed and moved in, but no longer opened or added to.
 ///
+/// On Base Sepolia (deployments/84532.json) the new factory also allows the mirror router, and the file keeps its
+/// mirror fields.
+///
 /// PREVIOUS=<factory> (with PREVIOUS_VERSION) names an older version for users to move from instead of the one being
 /// replaced, for when the replaced version is abandoned before anyone used it (one that shipped with a bug).
 /// @dev Usage: forge script script/DeployAccounts.s.sol --rpc-url $RH_TESTNET_RPC_URL --broadcast --account <keystore>
@@ -33,7 +36,7 @@ import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
 /// least a chunk order's lifetime, so owners can cancel before any change lands), FEE_RECIPIENT and GUARDIAN are
 /// required: the broadcaster sets the factory up, then hands it over (the new owner accepts). Then run the SDK's
 /// `pnpm sync-deployments`.
-contract DeployAccounts is Script, SkateSystem {
+contract DeployAccounts is Script, BaseMirror {
     function run() external {
         string memory path = string.concat("deployments/", vm.toString(block.chainid), ".json");
         string memory json = vm.readFile(path);
@@ -98,6 +101,13 @@ contract DeployAccounts is Script, SkateSystem {
         } else {
             deployAccountFactory(d, msg.sender, feeRecipient, keeper);
         }
+        // The Base mirror's markets trade through its mirror router, which the new factory allows as the first did.
+        bool mirror = vm.keyExistsJson(json, ".mirrorRouter");
+        if (mirror) {
+            address router = vm.parseJsonAddress(json, ".mirrorRouter");
+            d.accountFactory.setRouter(router, true);
+            d.accountFactory.setSpender(router, true);
+        }
         d.accountVersion = ACCOUNT_VERSION;
         if (guardian != address(0)) d.accountFactory.setGuardian(guardian);
         if (finalOwner != address(0)) d.accountFactory.transferOwnership(finalOwner);
@@ -109,6 +119,7 @@ contract DeployAccounts is Script, SkateSystem {
         if (address(old) != address(0)) console2.log("Replaces", address(old));
         if (prev != old) console2.log("Moves from", address(prev));
         if (!listMarkets) console2.log("Markets set up unlisted: run ListAccountMarkets after FEE_DELAY");
+        if (mirror) keepBaseFields(json, d.markets);
         writeDeployment(d, vm.parseJsonUint(json, ".deployedAtBlock"), vm.parseJsonAddress(json, ".deployer"), keeper);
     }
 

@@ -106,14 +106,16 @@ contract ContractsClosuresTest is Test {
         }
     }
 
-    // What the release list leaves open: Christmas 2027 (a whole Friday with the feeds frozen, the Thanksgiving case of
-    // Review_t1_guard) and the six hours after each 13:00 close, until the gate's 19:00 EST.
+    // What the release list leaves open: the six hours after each 13:00 close, until the gate's 19:00 EST, and, on v9,
+    // Christmas 2027 (a whole Friday with the feeds frozen, the Thanksgiving case of Review_t1_guard). From v10 the
+    // calendar runs out with the list's last closure (Thanksgiving 2027, to Friday 02:00 UTC), so from then fills stop.
     function test_18_releaseListLeavesGaps() public {
         factory.setClosures(_releaseList());
-        assertFalse(_closedAt(1_829_660_400), "Fri 24 Dec 2027 10:00 EST");
+        assertEq(factory.calendarEnd(), 1_827_194_400);
+        assertTrue(_closedAt(1_829_660_400), "Fri 24 Dec 2027 10:00 EST: the calendar ran out");
         assertFalse(_closedAt(1_795_802_400), "Fri 27 Nov 2026 13:00 EST");
         assertFalse(_closedAt(1_798_135_200), "Thu 24 Dec 2026 13:00 EST");
-        assertFalse(_closedAt(1_827_252_000), "Fri 26 Nov 2027 13:00 EST");
+        assertTrue(_closedAt(1_827_252_000), "Fri 26 Nov 2027 13:00 EST: the calendar ran out");
     }
 
     // The script sends only closures that haven't ended, within what the factory holds, and nothing once 2027 is over.

@@ -775,9 +775,10 @@ contract V9GuardConfigTest is V9PoolGuardBase {
         _openReverts(stale);
     }
 
-    // A:F-01 (holiday closures): a Monday holiday's closure starts with the weekend, Saturday 00:00 UTC, so on the
-    // holiday the owner's check still takes Friday's last price while the keeper is refused. One that starts on the
-    // Monday itself judges that price from Monday and refuses the owner too (it fails closed).
+    // A:F-01 (holiday closures): on a Monday holiday the owner's check still takes Friday's last price, judged from the
+    // weekend's start, while the keeper is refused. v9 needed the closure to start with the weekend, Saturday 00:00 UTC
+    // (one from the Monday itself judged that price from Monday and refused the owner too); v10 walks back through the
+    // weekend either way.
     function test_AF01_mondayHolidayClosureStartsWithTheWeekend() public {
         _warpTo(FRI + 23 hours);
         _fresh();
@@ -794,13 +795,12 @@ contract V9GuardConfigTest is V9PoolGuardBase {
 
         SkateAccountFactory.Closure[] memory list = new SkateAccountFactory.Closure[](1);
         list[0] = SkateAccountFactory.Closure({from: uint40(sat + 2 days), until: uint40(sat + 3 days + 2 hours)});
-        factory.setClosures(list);
+        factory.setClosures(_withCalendar(list));
         assertTrue(factory.sessionClosed());
-        vm.expectRevert(abi.encodeWithSelector(SkateAccountFactory.StalePrice.selector, _nvdaFeed()));
-        factory.checkOpen(mp());
+        assertEq(uint256(factory.checkOpen(mp())), 300, "a Monday closure runs on from the weekend");
 
         list[0].from = uint40(sat);
-        factory.setClosures(list);
+        factory.setClosures(_withCalendar(list));
         assertEq(uint256(factory.checkOpen(mp())), 300, "Friday's last price, judged from the weekend");
         _honestFillReverts(keeper, abi.encodeWithSelector(SkateAccountFactory.SessionClosed.selector));
         vm.clearMockedCalls();

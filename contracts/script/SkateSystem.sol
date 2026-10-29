@@ -34,6 +34,7 @@ import {SkateMockSparkVault} from "../src/mocks/SkateMockSparkVault.sol";
 import {SkateAccountFactory, IChainlinkOracleLike} from "../src/SkateAccountFactory.sol";
 import {PreLiquidationParams} from "../src/SkateAccount.sol";
 import {SkateVaultRouter} from "../src/SkateVaultRouter.sol";
+import {NyseCalendar} from "./NyseCalendar.sol";
 
 /// @dev Minimal view of Morpho's audited PreLiquidationFactory (its own interface pins solc 0.8.27).
 interface IPreLiquidationFactory {
@@ -61,7 +62,7 @@ interface IMorphoChainlinkOracleV2Factory {
 /// MorphoChainlinkOracleV2 per market, a Uniswap v4 USDG pool per market, plus mock tokens, mock feeds and the market
 /// maker that seeds the pools and arbitrages them back to the oracle.
 /// Shared by the deploy scripts and the test suite so both exercise the same system.
-abstract contract SkateSystem {
+abstract contract SkateSystem is NyseCalendar {
     using MarketParamsLib for MarketParams;
 
     Vm private constant VM = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
@@ -93,7 +94,7 @@ abstract contract SkateSystem {
     address internal constant BASE_SEPOLIA_POOL_MANAGER = 0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408;
     address internal constant BASE_SEPOLIA_V4_QUOTER = 0x4A6513c898fe1B2d0E78d3b0e0A4a151589B1cBa;
     /// @dev The account version this source deploys, recorded in the deployment file for the SDK.
-    uint256 internal constant ACCOUNT_VERSION = 9;
+    uint256 internal constant ACCOUNT_VERSION = 10;
 
     function isTestnet() internal view returns (bool) {
         return block.chainid == TESTNET_CHAIN_ID || block.chainid == BASE_SEPOLIA_CHAIN_ID
@@ -293,6 +294,8 @@ abstract contract SkateSystem {
 
         );
         d.accountFactory.setKeeper(keeper);
+        // Keeper fills on stock markets stop on holidays and once the calendar runs out (v10), so it starts with one.
+        d.accountFactory.setClosures(upcoming(nyseClosures(), block.timestamp));
         for (uint256 i; i < d.markets.length; ++i) {
             listAccountMarket(d, d.markets[i]);
         }
