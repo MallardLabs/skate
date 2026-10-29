@@ -7,6 +7,7 @@
     "dev": "wrangler dev --test-scheduled",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "check-forecast": "vitest run test/forecast-file.test.ts",
     "build": "wrangler deploy --dry-run --outdir dist"
   },
   "dependencies": {
