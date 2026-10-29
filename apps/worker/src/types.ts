@@ -103,21 +103,17 @@ export interface KeeperFeedStatus {
   /**
    * Underlying market is trading: Robinhood's 24/5 session (Sun 20:00 → Fri 20:00 ET) for stock feeds, always true
    * for CBBTC/SYRUPUSDG/USDG. Mainnet staleness can't tell this: the feeds are deviation-triggered (0.5%) with a 24h heartbeat,
-   * so multi-hour gaps between rounds are normal while open.
-   *
-   * The keeper turns this into testnet feed freshness: while open it re-stamps each testnet feed with the testnet
-   * block time every KEEPER_REFRESH_SECONDS (default 300) or on any answer change, so it stays < 30 min old.
-   * While closed it only pushes changed answers, stamped with mainnet's publish time, so the testnet feed goes stale
-   * ~30 min after the close and the SDK's `priceStale` ("market closed" UI) kicks in.
+   * so multi-hour gaps between rounds are normal while open. Informational: the keeper copies each mainnet round with
+   * its own publish time whatever the hours, so the testnet feed ages as mainnet's does.
    */
   marketOpen: boolean;
   /** Seconds since the mainnet round was published. Informational only. */
   mainnetAgeSeconds: number | null;
   /** Latest testnet block timestamp minus the testnet round's updatedAt. */
   testnetAgeSeconds: number | null;
-  /** Testnet round older than 30 min, i.e. what the SDK reports as `priceStale` (null when not configured). */
+  /** Testnet round past the 24h heartbeat and grace (26 h), i.e. what the SDK reports as `priceStale` (null when not configured). */
   testnetStale: boolean | null;
-  /** Testnet carries the same answer as mainnet. Timestamps intentionally differ (see marketOpen). */
+  /** Testnet carries the same answer as mainnet. */
   inSync: boolean;
   error?: string;
 }
@@ -126,8 +122,8 @@ export type KeeperAction =
   | {
       feed: FeedKey;
       action: 'updated';
-      /** 'refresh' = same answer re-stamped to keep an open market's feed fresh. */
-      reason: 'answer changed' | 'refresh';
+      /** 'new round' = mainnet published the same answer again (its heartbeat), copied with its time. */
+      reason: 'answer changed' | 'new round';
       txHash: string;
       answer: string;
       publishedAt: number;

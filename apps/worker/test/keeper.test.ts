@@ -6,7 +6,6 @@ import {
   feedMarketOpen,
   MAINNET_FEEDS,
   marketMaker,
-  refreshSeconds,
   syrupApy,
   testnetFeeds,
 } from '../src/keeper/config';
@@ -18,7 +17,7 @@ import {
   isStale,
   isUsEquity24x5Open,
   jumpBps,
-  MAINNET_MAX_AGE_S,
+  MAINNET_HEARTBEAT_S,
   MAX_JUMP_BPS,
   MAX_WINDOW_MOVE_BPS,
   nextUsEquityOpen,
@@ -41,63 +40,36 @@ describe('clampPublishedAt', () => {
 });
 
 describe('decideUpdate', () => {
-  const REFRESH = 300n;
-  const decide = (mainnet: RoundData, testnet: RoundData, marketOpen: boolean, block = BLOCK) =>
-    decideUpdate({ mainnet, testnet, testnetBlockTimestamp: block, marketOpen, refreshSeconds: REFRESH });
+  const decide = (mainnet: RoundData, testnet: RoundData, block = BLOCK) => decideUpdate({ mainnet, testnet, testnetBlockTimestamp: block });
 
-  describe('market open: keep the testnet feed fresh', () => {
-    it('skips when the answer is unchanged and the testnet round is fresh', () => {
-      expect(decide(round(5n, BLOCK - 7200n), round(5n, BLOCK - 299n), true)).toEqual({ update: false, reason: 'fresh' });
-    });
-
-    it('re-stamps an unchanged answer with the testnet block time once the round is older than the refresh interval', () => {
-      // Mainnet hasn't published for 2h (deviation-triggered feed) but the market is open.
-      expect(decide(round(5n, BLOCK - 7200n), round(5n, BLOCK - 300n), true)).toEqual({
-        update: true,
-        answer: 5n,
-        publishedAt: BLOCK,
-        clamped: false,
-        reason: 'refresh',
-      });
-    });
-
-    it('pushes a changed answer immediately, stamped with the testnet block time', () => {
-      expect(decide(round(23_500_000_000n, BLOCK - 10n), round(23_400_000_000n, BLOCK - 20n), true)).toEqual({
+  describe("copies each mainnet round with mainnet's own publish time (2026-10-24 lead 13)", () => {
+    it('pushes a changed answer stamped when mainnet published it', () => {
+      expect(decide(round(23_500_000_000n, BLOCK - 7_200n), round(23_400_000_000n, BLOCK - 20_000n))).toEqual({
         update: true,
         answer: 23_500_000_000n,
-        publishedAt: BLOCK,
+        publishedAt: BLOCK - 7_200n,
         clamped: false,
         reason: 'answer changed',
       });
     });
 
-    it('never stamps ahead of the testnet block, even if mainnet is ahead', () => {
-      expect(decide(round(6n, BLOCK + 5n), round(5n, BLOCK - 20n), true)).toMatchObject({ update: true, publishedAt: BLOCK });
-    });
-  });
-
-  describe('market closed: let the testnet feed go stale', () => {
-    it('skips an unchanged answer even when the testnet round is hours old', () => {
-      expect(decide(round(5n, BLOCK - 7200n), round(5n, BLOCK - 7200n), false)).toEqual({
-        update: false,
-        reason: 'market closed, answer unchanged',
-      });
-      expect(decide(round(5n, BLOCK - 60n), round(5n, BLOCK - 86_400n), false).update).toBe(false);
-    });
-
-    it("pushes a changed answer with mainnet's own publish time", () => {
-      // e.g. a last mainnet round just after the Friday close.
-      expect(decide(round(6n, BLOCK - 600n), round(5n, BLOCK - 1200n), false)).toEqual({
+    it("copies mainnet's heartbeat (the same answer, a newer round) with its time", () => {
+      expect(decide(round(5n, BLOCK - 60n), round(5n, BLOCK - 86_400n))).toEqual({
         update: true,
-        answer: 6n,
-        publishedAt: BLOCK - 600n,
+        answer: 5n,
+        publishedAt: BLOCK - 60n,
         clamped: false,
-        reason: 'answer changed',
+        reason: 'new round',
       });
+    });
+
+    it('never re-stamps: the round the feed already has stays as old as it is on mainnet', () => {
+      // Mainnet hasn't published for 20 h (a quiet stock in session): nothing to write.
+      expect(decide(round(5n, BLOCK - 72_000n), round(5n, BLOCK - 72_000n))).toEqual({ update: false, reason: 'no newer mainnet round' });
     });
 
     it('clamps a mainnet publish time that is ahead of the testnet block (FutureTimestamp guard)', () => {
-      expect(decide(round(6n, BLOCK + 3n), round(5n, BLOCK - 1200n), false)).toEqual({
+      expect(decide(round(6n, BLOCK + 3n), round(5n, BLOCK - 1200n))).toEqual({
         update: true,
         answer: 6n,
         publishedAt: BLOCK,
@@ -107,19 +79,16 @@ describe('decideUpdate', () => {
     });
   });
 
-  it('refuses invalid sources in either state', () => {
-    for (const open of [true, false]) {
-      expect(decide(round(0n, BLOCK - 1n), round(1n, 0n), open)).toMatchObject({ update: false });
-      expect(decide(round(-5n, BLOCK - 1n), round(1n, 0n), open)).toMatchObject({ update: false });
-      expect(decide(round(5n, 0n), round(1n, 0n), open)).toMatchObject({ update: false, reason: 'mainnet feed has no round' });
-      expect(decide(round(5n, BLOCK - 1n, 18), round(1n, 0n, 8), open)).toMatchObject({ update: false });
-    }
+  it('refuses invalid sources', () => {
+    expect(decide(round(0n, BLOCK - 1n), round(1n, 0n))).toMatchObject({ update: false });
+    expect(decide(round(-5n, BLOCK - 1n), round(1n, 0n))).toMatchObject({ update: false });
+    expect(decide(round(5n, 0n), round(1n, 0n))).toMatchObject({ update: false, reason: 'mainnet feed has no round' });
+    expect(decide(round(5n, BLOCK - 1n, 18), round(1n, 0n, 8))).toMatchObject({ update: false });
   });
 });
 
 describe('decideUpdate guards (a bad mainnet read never reaches the testnet feed)', () => {
-  const decide = (mainnet: RoundData, testnet: RoundData, marketOpen = true) =>
-    decideUpdate({ mainnet, testnet, testnetBlockTimestamp: BLOCK, marketOpen, refreshSeconds: 300n });
+  const decide = (mainnet: RoundData, testnet: RoundData) => decideUpdate({ mainnet, testnet, testnetBlockTimestamp: BLOCK });
   const PRICE = 18_000_000_000n;
 
   it('measures a jump in bps of the testnet answer', () => {
@@ -129,22 +98,18 @@ describe('decideUpdate guards (a bad mainnet read never reaches the testnet feed
   });
 
   it('copies a move up to 20% either way', () => {
-    for (const open of [true, false]) {
-      expect(decide(round((PRICE * 12n) / 10n, BLOCK - 10n), round(PRICE, BLOCK - 20n), open)).toMatchObject({ update: true });
-      expect(decide(round((PRICE * 8n) / 10n, BLOCK - 10n), round(PRICE, BLOCK - 20n), open)).toMatchObject({ update: true });
-    }
+    expect(decide(round((PRICE * 12n) / 10n, BLOCK - 10n), round(PRICE, BLOCK - 20n))).toMatchObject({ update: true });
+    expect(decide(round((PRICE * 8n) / 10n, BLOCK - 10n), round(PRICE, BLOCK - 20n))).toMatchObject({ update: true });
   });
 
   it('skips an answer more than 20% from the testnet round, and says why', () => {
-    for (const open of [true, false]) {
-      const up = decide(round((PRICE * 12n) / 10n + 1n, BLOCK - 10n), round(PRICE, BLOCK - 20n), open);
-      expect(up).toMatchObject({ update: false, reason: expect.stringContaining('jumps 20% from the testnet round') });
-      expect(decide(round(1n, BLOCK - 10n), round(PRICE, BLOCK - 20n), open)).toMatchObject({
-        update: false,
-        reason: 'answer jumps 99.99% from the testnet round (max 20%)',
-      });
-      expect(decide(round(PRICE * 1000n, BLOCK - 10n), round(PRICE, BLOCK - 20n), open)).toMatchObject({ update: false });
-    }
+    const up = decide(round((PRICE * 12n) / 10n + 1n, BLOCK - 10n), round(PRICE, BLOCK - 20n));
+    expect(up).toMatchObject({ update: false, reason: expect.stringContaining('jumps 20% from the testnet round') });
+    expect(decide(round(1n, BLOCK - 10n), round(PRICE, BLOCK - 20n))).toMatchObject({
+      update: false,
+      reason: 'answer jumps 99.99% from the testnet round (max 20%)',
+    });
+    expect(decide(round(PRICE * 1000n, BLOCK - 10n), round(PRICE, BLOCK - 20n))).toMatchObject({ update: false });
     expect(MAX_JUMP_BPS).toBe(2_000n);
   });
 
@@ -152,22 +117,20 @@ describe('decideUpdate guards (a bad mainnet read never reaches the testnet feed
     expect(decide(round(PRICE, BLOCK - 10n), round(0n, 0n))).toMatchObject({ update: true, answer: PRICE });
   });
 
-  it('skips a mainnet round older than the 24h heartbeat plus 2h grace, open or closed', () => {
-    expect(MAINNET_MAX_AGE_S).toBe(26n * 3600n);
-    expect(decide(round(PRICE, BLOCK - MAINNET_MAX_AGE_S), round(PRICE, BLOCK - 600n))).toMatchObject({ update: true, reason: 'refresh' });
-    const stale = decide(round(PRICE, BLOCK - MAINNET_MAX_AGE_S - 1n), round(PRICE, BLOCK - 600n));
-    expect(stale).toEqual({ update: false, reason: expect.stringContaining('mainnet round is stale') });
-    expect(decide(round(PRICE + 1n, BLOCK - MAINNET_MAX_AGE_S - 1n), round(PRICE, BLOCK - 600n), false)).toMatchObject({
-      update: false,
-      reason: expect.stringContaining('stale'),
+  it('copies a mainnet round past its heartbeat as it is, so the guard refuses it on testnet as on mainnet', () => {
+    // The keeper was down two days, and mainnet's feed stopped a day and a half ago: the testnet feed takes that round
+    // with its own old time, not a fresh one.
+    expect(decide(round(PRICE + 1n, BLOCK - 36n * 3_600n), round(PRICE, BLOCK - 48n * 3_600n))).toMatchObject({
+      update: true,
+      publishedAt: BLOCK - 36n * 3_600n,
     });
   });
 });
 
 describe('decideUpdate over time (A:F-11, B:L-58, A:H635)', () => {
   const PRICE = 18_000_000_000n;
-  const decide = (mainnet: RoundData, testnet: RoundData, extra: { marketOpen?: boolean; anchor?: bigint } = {}) =>
-    decideUpdate({ mainnet, testnet, testnetBlockTimestamp: BLOCK, marketOpen: extra.marketOpen ?? true, refreshSeconds: 300n, anchor: extra.anchor });
+  const decide = (mainnet: RoundData, testnet: RoundData, extra: { anchor?: bigint } = {}) =>
+    decideUpdate({ mainnet, testnet, testnetBlockTimestamp: BLOCK, anchor: extra.anchor });
 
   it("bounds the move against where the feed stood when the window began, not against the keeper's own last write", () => {
     // Already moved 15% this window; another 9% would take it 25% from the window's start.
@@ -184,8 +147,8 @@ describe('decideUpdate over time (A:F-11, B:L-58, A:H635)', () => {
   });
 
   it('never stamps a round older than the one the feed has', () => {
-    // Market closed: mainnet's own time is older than the testnet round the keeper stamped while open.
-    expect(decide(round(PRICE + 1n, BLOCK - 900n), round(PRICE, BLOCK - 600n), { marketOpen: false })).toEqual({
+    // An older keeper stamped the testnet round with the block time: mainnet's own time is older than that.
+    expect(decide(round(PRICE + 1n, BLOCK - 900n), round(PRICE, BLOCK - 600n))).toEqual({
       update: false,
       reason: 'older than the testnet round',
     });
@@ -194,13 +157,13 @@ describe('decideUpdate over time (A:F-11, B:L-58, A:H635)', () => {
   });
 
   it('never copies a mainnet round older than the newest one the feed took, though the market is open', () => {
-    // R2 (BLOCK - 60) was copied, stamped with the block's time; then two lagging providers agree on R1 again.
-    const testnet = round(PRICE + 500n, BLOCK - 30n);
+    // R2 (BLOCK - 60) was copied with its own time; then two lagging providers agree on R1 again.
+    const testnet = round(PRICE + 500n, BLOCK - 60n);
     const r1 = round(PRICE, BLOCK - 600n);
-    const input = { testnet, testnetBlockTimestamp: BLOCK, marketOpen: true, refreshSeconds: 300n, lastMainnetAt: BLOCK - 60n };
+    const input = { testnet, testnetBlockTimestamp: BLOCK, lastMainnetAt: BLOCK - 60n };
     expect(decideUpdate({ ...input, mainnet: r1 })).toEqual({ update: false, reason: 'older than the mainnet round copied' });
     // R2 itself, or a newer round, goes on as before.
-    expect(decideUpdate({ ...input, mainnet: round(PRICE + 500n, BLOCK - 60n) })).toEqual({ update: false, reason: 'fresh' });
+    expect(decideUpdate({ ...input, mainnet: round(PRICE + 500n, BLOCK - 60n) })).toEqual({ update: false, reason: 'no newer mainnet round' });
     expect(decideUpdate({ ...input, mainnet: round(PRICE + 900n, BLOCK - 5n) })).toMatchObject({ update: true, answer: PRICE + 900n });
   });
 });
@@ -208,19 +171,17 @@ describe('decideUpdate over time (A:F-11, B:L-58, A:H635)', () => {
 describe('syrupUSDG feed', () => {
   // Mainnet syrupUSDG / USDG exchange rate on 2026-10-12, 18 decimals, published daily.
   const RATE = 1_014_482_851_852_623_049n;
-  const decide = (mainnet: RoundData, testnet: RoundData) =>
-    decideUpdate({ mainnet, testnet, testnetBlockTimestamp: BLOCK, marketOpen: true, refreshSeconds: 300n });
+  const decide = (mainnet: RoundData, testnet: RoundData) => decideUpdate({ mainnet, testnet, testnetBlockTimestamp: BLOCK });
 
-  it("copies mainnet's daily exchange rate, and keeps the 24/7 feed fresh between rounds", () => {
+  it("copies mainnet's daily exchange rate with mainnet's time, and writes nothing between its rounds", () => {
     const mainnet = round(RATE, BLOCK - 36_000n, 18);
-    expect(decide(mainnet, round(1_014_362_977_172_384_159n, BLOCK - 60n, 18))).toMatchObject({
+    expect(decide(mainnet, round(1_014_362_977_172_384_159n, BLOCK - 122_400n, 18))).toMatchObject({
       update: true,
       answer: RATE,
-      publishedAt: BLOCK,
+      publishedAt: BLOCK - 36_000n,
       reason: 'answer changed',
     });
-    expect(decide(mainnet, round(RATE, BLOCK - 60n, 18))).toEqual({ update: false, reason: 'fresh' });
-    expect(decide(mainnet, round(RATE, BLOCK - 300n, 18))).toMatchObject({ update: true, reason: 'refresh' });
+    expect(decide(mainnet, mainnet)).toEqual({ update: false, reason: 'no newer mainnet round' });
   });
 
   describe('accrual at SYRUP_APY (mainnet rate unreadable)', () => {
@@ -241,14 +202,14 @@ describe('syrupUSDG feed', () => {
       expect(accrueAnswer(RATE, 0, 86_400n)).toBe(RATE);
     });
 
-    it('accrues only once the testnet round is due a refresh, so an outage costs one tx per interval', () => {
-      const fresh = round(RATE, BLOCK - 299n, 18);
-      expect(accruedRound(fresh, 0.05, BLOCK, 300n)).toBe(fresh);
-      expect(decide(fresh, fresh)).toEqual({ update: false, reason: 'fresh' });
+    it("accrues only once the testnet round is a heartbeat old, as often as mainnet's rate publishes", () => {
+      const fresh = round(RATE, BLOCK - MAINNET_HEARTBEAT_S + 1n, 18);
+      expect(accruedRound(fresh, 0.05, BLOCK, MAINNET_HEARTBEAT_S)).toBe(fresh);
+      expect(decide(fresh, fresh)).toEqual({ update: false, reason: 'no newer mainnet round' });
 
-      const due = round(RATE, BLOCK - 3_600n, 18);
-      const grown = accruedRound(due, 0.05, BLOCK, 300n);
-      expect(grown).toEqual(round(accrueAnswer(RATE, 0.05, 3_600n), BLOCK, 18));
+      const due = round(RATE, BLOCK - MAINNET_HEARTBEAT_S, 18);
+      const grown = accruedRound(due, 0.05, BLOCK, MAINNET_HEARTBEAT_S);
+      expect(grown).toEqual(round(accrueAnswer(RATE, 0.05, MAINNET_HEARTBEAT_S), BLOCK, 18));
       expect(grown.answer).toBeGreaterThan(due.answer);
       expect(decide(grown, due)).toMatchObject({ update: true, answer: grown.answer, publishedAt: BLOCK });
     });
@@ -332,13 +293,6 @@ describe('config', () => {
     expect(FEED_KEYS.every((k) => MAINNET_FEEDS[k])).toBe(true);
     expect(new Set(Object.values(MAINNET_FEEDS)).size).toBe(5);
     expect(MAINNET_FEEDS.SYRUPUSDG).toBe('0x3bEdEA9CE3ead0Db4EA60dC497568DEdDe85dBa3');
-  });
-
-  it('reads KEEPER_REFRESH_SECONDS with a 5-minute default', () => {
-    expect(refreshSeconds({})).toBe(300);
-    expect(refreshSeconds({ KEEPER_REFRESH_SECONDS: '120' })).toBe(120);
-    expect(refreshSeconds({ KEEPER_REFRESH_SECONDS: 'abc' })).toBe(300);
-    expect(refreshSeconds({ KEEPER_REFRESH_SECONDS: '0' })).toBe(300);
   });
 
   it('treats cbBTC/syrupUSDG/USDG as always open and stocks as 24/5', () => {

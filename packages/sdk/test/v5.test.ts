@@ -87,8 +87,8 @@ const open = (snap: MarketSnapshot) =>
   planIncrease({ snap, position: empty, addCollateral: 10n * WAD, targetLeverage: 2, quoter });
 
 describe("the factory's price guard decides when a position may grow", () => {
-  it("opens on a price older than 30 minutes when the guard accepts it (a daily feed, a weekend close)", async () => {
-    const snap = snapshot({ priceUpdatedAt: Number(NOW) - 20 * 3600, priceStale: true, openCheck: "ok" });
+  it("opens on a price past its heartbeat when the guard accepts it (a stock over a weekend)", async () => {
+    const snap = snapshot({ priceUpdatedAt: Number(NOW) - 40 * 3600, priceStale: true, openCheck: "ok" });
     await expect(open(snap)).resolves.toBeTruthy();
   });
 
@@ -110,7 +110,7 @@ describe("the factory's price guard decides when a position may grow", () => {
     await expect(open(snapshot({ openCheck: "unlisted" }))).rejects.toThrow(/isn't open for new positions/);
   });
 
-  it("falls back to the 30-minute rule without a guard", async () => {
+  it("falls back to priceStale without a guard", async () => {
     await expect(open(snapshot({ openCheck: null, priceStale: true }))).rejects.toBeInstanceOf(StalePriceError);
     await expect(open(snapshot({ openCheck: null, priceStale: false }))).resolves.toBeTruthy();
   });

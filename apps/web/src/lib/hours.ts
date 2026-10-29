@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import type { MarketKind } from "./skate";
 
 /*
- * Robinhood's 24/5 stock session: Sunday 20:00 ET → Friday 20:00 ET (exchange holidays not modelled). Mirrors the
- * keeper's isUsEquity24x5Open, kept local so the funding adapters in @skate/worker/client stay out of the main bundle.
+ * Robinhood's 24/5 stock session: Sunday 20:00 ET → Friday 20:00 ET. Mirrors the keeper's isUsEquity24x5Open, kept local
+ * so the funding adapters in @skate/worker/client stay out of the main bundle. Exchange holidays come from the account
+ * factory's closures (nextOpen).
  */
 const ET = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "numeric", hourCycle: "h23" });
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -26,6 +27,27 @@ export function nextUsEquityOpen(nowMs: number): number | null {
   let t = Math.ceil(nowMs / HOUR) * HOUR;
   for (let i = 0; i < 24 * 4; i++, t += HOUR) if (isUsEquityOpen(t)) return t;
   return null;
+}
+
+/** A holiday closure the account factory holds (its `closures()`, v9 and later), in unix seconds: closed from `from` to `until`. */
+export interface Closure {
+  from: number;
+  until: number;
+}
+
+/**
+ * When the stock market next opens (ms), or null while it's open: the 24/5 session, with the factory's holiday closures
+ * on top. A closure that ends in a weekend opens with the session after it.
+ */
+export function nextOpen(nowMs: number, closures: readonly Closure[] = []): number | null {
+  let t = nowMs;
+  for (let i = 0; i < 2 * closures.length + 2; i++) {
+    const c = closures.find((x) => x.from * 1000 <= t && t < x.until * 1000);
+    const next = c ? c.until * 1000 : nextUsEquityOpen(t);
+    if (next === null) break;
+    t = next;
+  }
+  return t === nowMs ? null : t;
 }
 
 /** When the session last closed (ms), or null while it's open. It closes on an hour, so hourly steps find it. */
@@ -88,10 +110,10 @@ export function chainLag(s: SequencerState | null): string | null {
   return s.down ? "Chain is behind. Prices may lag." : "Chain just caught up. Prices may lag.";
 }
 
-/** Countdown text to the next stock session, or null while it's open. */
-export function useMarketOpensIn(kind: MarketKind): string | null {
+/** Countdown text to the next stock session, or null while it's open (`closures`: the factory's holidays). */
+export function useMarketOpensIn(kind: MarketKind, closures: readonly Closure[] = []): string | null {
   const now = useNow();
   if (kind !== "stock") return null;
-  const next = nextUsEquityOpen(now);
+  const next = nextOpen(now, closures);
   return next === null ? null : fmtCountdown(next - now);
 }

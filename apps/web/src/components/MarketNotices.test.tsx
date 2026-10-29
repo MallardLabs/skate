@@ -1,6 +1,6 @@
 /** The frozen-price notice promises only what holds (B:L-12): closing with USDG works, adding waits for the price. */
 import { describe, expect, it } from "vitest";
-import { snapAt } from "./trade/world.testkit";
+import { NOW, snapAt } from "./trade/world.testkit";
 import { feeRise, feeRiseText, frozenPriceText } from "./MarketNotices";
 
 describe("frozen and paused prices (B:L-12)", () => {
@@ -24,6 +24,30 @@ describe("frozen and paused prices (B:L-12)", () => {
 
   it("stays quiet on a fresh price", () => {
     expect(frozenPriceText(snapAt(10), "open", null)).toBeNull();
+  });
+});
+
+describe("a closed stock market comes from the session calendar, not the feed's age (2026-10-24 lead 13)", () => {
+  it("says the market is closed while the calendar does, though the last close is recent and the guard takes it", () => {
+    const weekend = snapAt(10, { priceUpdatedAt: Number(NOW) - 4 * 3600, priceStale: false, openCheck: "ok" });
+    expect(frozenPriceText(weekend, "open", "1d 2h")).toEqual({
+      lead: "Market closed, opens in 1d 2h",
+      body: "Prices are from the last close. NVDA can jump when the market opens.",
+    });
+  });
+
+  it("says nothing in session while the feed is within its heartbeat, however long since its last round", () => {
+    const quiet = snapAt(10, { priceUpdatedAt: Number(NOW) - 20 * 3600, priceStale: false, openCheck: "ok" });
+    expect(frozenPriceText(quiet, "open", null)).toBeNull();
+  });
+
+  it("calls a price past its heartbeat in session frozen, not closed", () => {
+    const dead = snapAt(10, { priceUpdatedAt: Number(NOW) - 30 * 3600, priceStale: true, openCheck: "ok" });
+    expect(frozenPriceText(dead, "open", null)).toEqual({
+      lead: "NVDA price frozen until the next update",
+      body: "Its last price is over a day old. NVDA can jump when it updates.",
+    });
+    expect(frozenPriceText({ ...dead, openCheck: "stale" }, "open", null)!.body).toBe("Opening resumes when the price updates. Closing with USDG always works.");
   });
 });
 

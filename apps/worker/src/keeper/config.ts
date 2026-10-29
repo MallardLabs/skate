@@ -58,12 +58,13 @@ export const DEFAULT_SPUSDG_APY = 0.038;
 
 export const FEED_KEYS = Object.keys(FEED_HOURS) as FeedKey[];
 
-/** Matches the SDK's FEED_STALE_AFTER_S: a round older than this is reported as `stale` ("market closed"). */
-export const STALE_AFTER_S = 30 * 60;
+/**
+ * Matches the SDK's FEED_STALE_AFTER_S (Robinhood Chain's feedStaleAfterS): a round older than this is past its feed's
+ * 24h heartbeat and grace, which the status reports as `testnetStale`.
+ */
+export const STALE_AFTER_S = 26 * 3_600;
 
-/** Default re-stamp interval while a market is open (must stay well under STALE_AFTER_S). */
-export const DEFAULT_REFRESH_S = 5 * 60;
-
+/** Whether the feed's market trades now: the 24/5 session for stocks (holidays not modelled), always for the rest. */
 export function feedMarketOpen(key: FeedKey, nowMs: number): boolean {
   return FEED_HOURS[key] === '24/7' || isUsEquity24x5Open(nowMs);
 }
@@ -79,12 +80,6 @@ export const syrupApy = (env: Env): number => apyVar(env.SYRUP_APY, DEFAULT_SYRU
 
 /** SPUSDG_APY as a decimal APY, falling back to DEFAULT_SPUSDG_APY when unset or outside [0, 1). */
 export const spusdgApy = (env: Env): number => apyVar(env.SPUSDG_APY, DEFAULT_SPUSDG_APY);
-
-/** KEEPER_REFRESH_SECONDS, falling back to 5 min when unset or invalid. */
-export function refreshSeconds(env: Env): number {
-  const n = Number(env.KEEPER_REFRESH_SECONDS);
-  return Number.isInteger(n) && n > 0 ? n : DEFAULT_REFRESH_S;
-}
 
 /** Chainlink AggregatorV3 subset + SkateMockFeed writer (contracts/src/mocks/SkateMockFeed.sol). */
 export const FEED_ABI = parseAbi([

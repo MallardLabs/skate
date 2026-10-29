@@ -63,7 +63,7 @@ Chainlink feeds [DOC + CHAIN], 8 decimals, 24h heartbeat, 0.5% deviation:
 
 The syrupUSDG feed is the one the mainnet syrupUSDG/USDG Morpho market's oracle (`0x152c…Ca91`, MorphoChainlinkOracleV2 with no quote feed) prices with, so syrupUSDG is valued at NAV, not at its DEX price (~0.1% lower). On 2026-10-12 it read 1.014482851852623049, up 4.98% a year over 30 days (docs/rates.md).
 
-Skate's testnet keeper copies these mainnet answers onto the testnet mock feeds. Testnet freshness is driven by market hours, not by mainnet `updatedAt`: these feeds are deviation-triggered, so their age says little about whether a market is open. While a market is open, the keeper re-stamps its feed every 5 min. Off-hours it lets the feed go stale. See `docs/perp-funding-apis.md`, "Worker implementation notes".
+Skate's testnet keeper copies each mainnet round onto the testnet mock feed with mainnet's own publish time, so a testnet feed is exactly as old as mainnet's. These feeds are deviation-triggered with a 24h heartbeat, so their age says little about whether a market is open: the app takes market hours from the session calendar and the account factory's holiday closures instead. See `docs/perp-funding-apis.md`, "Worker implementation notes".
 
 ## Trust
 
