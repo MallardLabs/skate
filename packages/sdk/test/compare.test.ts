@@ -58,28 +58,80 @@ describe("compare", () => {
     });
 
     it("uses the expected rate for the hold's own horizon, with its range", () => {
-      expect(fundingFor(venue(fc), 7)).toEqual({ rate: 0.061, range: [0.055, 0.071], rough: false, source: "forecast" });
+      expect(fundingFor(venue(fc), 7)).toEqual({ rate: 0.061, range: [0.055, 0.071], rough: false, bandQuality: null, source: "forecast" });
       expect(fundingFor(venue(fc), 30)?.rate).toBe(0.07);
-      expect(fundingFor(venue(fc), 60)?.rate).toBe(0.074);
-      expect(fundingFor(venue(fc), 365)).toEqual({ rate: 0.079, range: [0.051, 0.114], rough: false, source: "forecast" });
+      expect(fundingFor(venue(fc), 365)).toEqual({ rate: 0.079, range: [0.051, 0.114], rough: false, bandQuality: null, source: "forecast" });
       expect(representativeFunding(venue(fc), 365)).toBe(0.079);
     });
 
-    it("says when a range is rough", () => {
-      const rough = forecast({ 365: { expected: 0.055, range: [-0.018, 0.109], rough: true } });
-      expect(fundingFor(venue(rough), 365)?.rough).toBe(true);
-      expect(fundingFor(venue(rough), 30)?.rough).toBe(false);
+    it("says when a range is rough, and where it came from", () => {
+      const rough = forecast({
+        90: { expected: 0.06, range: [0.04, 0.09], bandQuality: "class" },
+        365: { expected: 0.055, range: [-0.018, 0.109], rough: true, bandQuality: "pooled-crypto" },
+      });
+      expect(fundingFor(venue(rough), 365)).toMatchObject({ rough: true, bandQuality: "pooled-crypto" });
+      expect(fundingFor(venue(rough), 90)).toMatchObject({ rough: false, bandQuality: "class" });
+      // Between the two, the rougher one.
+      expect(fundingFor(venue(rough), 180)).toMatchObject({ rough: true, bandQuality: "pooled-crypto" });
+      // No 7-day horizon, and 90 days is too far to stand in for a week: the 7-day average.
+      expect(fundingFor(venue(rough), 7)).toMatchObject({ rate: 0.06, rough: false, source: "7d" });
+    });
+
+    describe("holds between horizons", () => {
+      // Lighter GOOGL at the 2026-10-29 origin: 8.3% over 30 days, its 3.5% floor over 90.
+      const googl = forecast({
+        30: { expected: 0.083, range: [0.03, 0.14] },
+        90: { expected: 0.035, range: [0.02, 0.05] },
+      });
+
+      it("prices a hold from the forward rate the bracketing horizons imply, not the next horizon up", () => {
+        // f = (90·3.5% − 30·8.3%) / 60 = 1.1%; a 31-day hold is 30 days at 8.3% and one at 1.1%.
+        expect(fundingFor(venue(googl), 31)!.rate).toBeCloseTo((30 * 0.083 + 0.011) / 31, 12);
+        expect(fundingFor(venue(googl), 31)!.rate).toBeGreaterThan(0.08);
+        expect(fundingFor(venue(googl), 60)!.rate).toBeCloseTo((30 * 0.083 + 30 * 0.011) / 60, 12);
+      });
+
+      it("is continuous at the horizons, for the rate and the range", () => {
+        for (const h of [30, 90]) {
+          const at = fundingFor(venue(googl), h)!;
+          for (const d of [h - 1e-6, h + 1e-6].filter((x) => x >= 30 && x <= 90)) {
+            const near = fundingFor(venue(googl), d)!;
+            expect(near.rate).toBeCloseTo(at.rate, 6);
+            expect(near.range![0]).toBeCloseTo(at.range![0], 6);
+            expect(near.range![1]).toBeCloseTo(at.range![1], 6);
+          }
+        }
+        expect(fundingFor(venue(googl), 30)!.rate).toBe(0.083);
+        expect(fundingFor(venue(googl), 90)!.rate).toBe(0.035);
+      });
+
+      it("keeps the range around the rate", () => {
+        // Range ends whose forwards would cross the rate are clamped to it.
+        const odd = forecast({ 30: { expected: 0.05, range: [0.049, 0.06] }, 90: { expected: 0.02, range: [0.019, 0.021] } });
+        for (const d of [31, 45, 60, 89]) {
+          const b = fundingFor(venue(odd), d)!;
+          expect(b.range![0]).toBeLessThanOrEqual(b.rate);
+          expect(b.range![1]).toBeGreaterThanOrEqual(b.rate);
+        }
+      });
+
+      it("takes the shortest horizon below it, the year past it, and the trailing average with nothing above", () => {
+        expect(fundingFor(venue(fc), 3)?.rate).toBe(0.061);
+        expect(fundingFor(venue(fc), 400)?.rate).toBe(0.079);
+        expect(fundingFor(venue(googl), 120)).toMatchObject({ rate: 0.08, source: "30d" });
+      });
     });
 
     it("keeps the live rate for holds of two days or less", () => {
-      expect(fundingFor(venue(fc), 1)).toEqual({ rate: 0.04, range: null, rough: false, source: "now" });
+      expect(fundingFor(venue(fc), 1)).toEqual({ rate: 0.04, range: null, rough: false, bandQuality: null, source: "now" });
     });
 
     it("falls back to the trailing average when the horizon or the forecast is missing", () => {
-      // No 180-day horizon in this forecast: a 120-day hold takes the 30-day average, not another horizon.
-      expect(fundingFor(venue(fc), 120)).toEqual({ rate: 0.08, range: null, rough: false, source: "30d" });
-      expect(fundingFor(venue(undefined), 365)).toEqual({ rate: 0.08, range: null, rough: false, source: "30d" });
-      expect(fundingFor(venue(undefined), 7)).toEqual({ rate: 0.06, range: null, rough: false, source: "7d" });
+      // No 180-day horizon in this forecast: a 120-day hold comes from the 90- and 365-day ones around it.
+      const f120 = (90 * 0.074 + 30 * ((365 * 0.079 - 90 * 0.074) / 275)) / 120;
+      expect(fundingFor(venue(fc), 120)?.rate).toBeCloseTo(f120, 12);
+      expect(fundingFor(venue(undefined), 365)).toEqual({ rate: 0.08, range: null, rough: false, bandQuality: null, source: "30d" });
+      expect(fundingFor(venue(undefined), 7)).toEqual({ rate: 0.06, range: null, rough: false, bandQuality: null, source: "7d" });
       expect(fundingFor(venue(undefined, null, null), 365)).toBeNull();
       // A forecast stands in even when the venue's history failed to load.
       expect(fundingFor(venue(fc, null, null), 365)?.rate).toBe(0.079);
@@ -90,8 +142,9 @@ describe("compare", () => {
         30: { expected: Number.NaN, range: [0, 1] },
         365: { expected: 0.09, range: [0.12, 0.05] },
       });
+      // 30's rate isn't a number, and the year's is too far to stand in for a month: the 30-day average.
       expect(fundingFor(venue(bad), 30)?.source).toBe("30d");
-      expect(fundingFor(venue(bad), 365)).toEqual({ rate: 0.09, range: null, rough: false, source: "forecast" });
+      expect(fundingFor(venue(bad), 365)).toEqual({ rate: 0.09, range: null, rough: false, bandQuality: null, source: "forecast" });
     });
   });
 

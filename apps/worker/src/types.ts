@@ -54,6 +54,8 @@ export interface HorizonFunding {
   range: [low: number, high: number];
   /** The range borrows the spread of other assets' errors (too little history of its own): show it as rough. */
   rough?: boolean;
+  /** Which errors the range came from: "series", "class", "pooled" or "pooled-crypto" (the last two are rough). */
+  bandQuality?: string;
 }
 
 export interface FundingForecast {

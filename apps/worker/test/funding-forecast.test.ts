@@ -86,13 +86,17 @@ describe('checkForecastFile', () => {
             180: { ...q(0.055), bandQuality: 'pooled-crypto' },
             365: { ...q(0.055), bandQuality: 'pooled' },
           }),
+          row('NVDA', 'lighter', { 30: { ...q(0.06, 0.05, 0.06, 0.08), bandQuality: '<script>' } }),
         ],
       },
       Date.now(),
     );
     const h = f.rows!['hyperliquid:NVDA']!.horizons;
-    expect(h[90]).toEqual({ expected: 0.055, range: [0.055, 0.125] });
-    expect([h[180]!.rough, h[365]!.rough]).toEqual([true, true]);
+    expect(h[90]).toEqual({ expected: 0.055, range: [0.055, 0.125], bandQuality: 'series' });
+    expect(h[180]).toMatchObject({ rough: true, bandQuality: 'pooled-crypto' });
+    expect(h[365]).toMatchObject({ rough: true, bandQuality: 'pooled' });
+    // An unknown label isn't passed on.
+    expect(f.rows!['lighter:NVDA']!.horizons[30]).toEqual({ expected: 0.06, range: [0.05, 0.08] });
     expect(f.dropped).toEqual([]);
   });
 
