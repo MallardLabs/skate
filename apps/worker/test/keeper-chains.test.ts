@@ -122,6 +122,7 @@ describe('trims on Base Sepolia', () => {
 describe('chunk fills on Base Sepolia', () => {
   it('fill with KEEPER_PK and keep the sequencer gate and cursors under the chain', async () => {
     const s = fakeState(testDeployment());
+    s.now = BigInt(Math.floor(Date.now() / 1000));
     addAccount(s, A);
     setPosition(s, 'NVDA', A, 100n * 10n ** 18n, 4_000n);
     addOrder(s, A, 'NVDA');

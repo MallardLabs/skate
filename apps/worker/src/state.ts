@@ -73,11 +73,12 @@ export function nextStart(start: number, stoppedAt: number | null, pages: number
 
 /**
  * Where the next run starts when the cursor is an entry, not a page: the entry the budget ran out on, unless that was
- * the one it started on (one entry eats the whole budget), then the one after. After a full pass every entry was
- * reached, so the start stays (and isn't written again).
+ * the one it started on and the run got to it (it failed, or ate the whole budget), then the one after. One the run
+ * never got to (`unreached`: other entries' work spent the budget first) stays the start, so it isn't passed over.
+ * After a full pass every entry was reached, so the start stays (and isn't written again).
  */
-export function nextEntry(start: number, stoppedAt: number | null, total: number): number {
+export function nextEntry(start: number, stoppedAt: number | null, total: number, unreached = false): number {
   if (total <= 0) return 0;
   if (stoppedAt === null) return start;
-  return stoppedAt === start ? (start + 1) % total : stoppedAt;
+  return stoppedAt === start && !unreached ? (start + 1) % total : stoppedAt;
 }

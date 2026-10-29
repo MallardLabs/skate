@@ -31,7 +31,7 @@ import { chainAlerts, chainSigningSender, chainStore, chainTag, ROBINHOOD_TESTNE
 import { alertOperator, eth, KEEPER_ETH_FLOOR_WEI } from '../keeper/ops';
 import { keeperAccount } from '../keeper/run';
 import { NonceError, receiptWait, type SendKind } from '../keeper/send';
-import { keeperStore, nextEntry, rotateStart } from '../state';
+import { keeperStore, nextEntry, rotateStart, type KeeperStore } from '../state';
 import { readHeads, sequencerGate } from './sequencer';
 
 /**
@@ -45,9 +45,11 @@ import { readHeads, sequencerGate } from './sequencer';
  *
  * The factory's order set is read from the account the last run couldn't finish (cursor in KEEPER KV when bound), a
  * page at a time while READ_BUDGET_MS lasts; a page that can't be read is read again next run. Each page's accounts
- * are checked against the factory (isAccount) and their orders read with their version's ABI. Due fills then go out
- * longest-waiting first, one per account a run, until RUN_BUDGET_MS, so no group of orders can take every run's
- * fills. Older versions' factories are read for past-deadline orders only (expireOrder is anyone's call).
+ * are checked against the factory (isAccount) and their orders read with their version's ABI. Older versions'
+ * factories are read for past-deadline orders only (expireOrder is anyone's call), in the read time left, from a cursor
+ * of their own. The past-deadline orders go out first, EXPIRIES_PER_RUN a run, the longest past it first; due fills
+ * then go out longest-waiting first, one per account a run, until RUN_BUDGET_MS, so no group of orders can take every
+ * run's fills.
  *
  * Fills pause while the sequencer is down and for an hour after it resumes (./sequencer.ts), and on a market that keeps
  * exchange hours while the v9 factory says its session is closed; expiries still run. Nothing is sent when the
@@ -79,6 +81,10 @@ const PAGE = 200;
 const MULTICALL_BYTES = 32_768;
 /** An index into the order set, not a page. */
 const START_KEY = 'chunks:start:v2';
+/** The same into the older factories' order sets, end to end (the previous one first). */
+const OLDER_START_KEY = 'chunks:olderStart:v1';
+/** Past-deadline orders ended a run, before the fills: enough to keep them moving, too few to hold the fills up. */
+const EXPIRIES_PER_RUN = 3;
 /** After a failed fill or expiry, skip that order this long; also the longest a waiting order is skipped. */
 export const BACKOFF_S = 15 * 60;
 /** An order that waits on its own terms is skipped this long, doubling each time in a row. */
@@ -203,38 +209,10 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
   );
   const saved = await store.get<number>(START_KEY);
   const first = rotateStart(saved, count);
-  const entries: Entry[] = [];
-  let readTo = 0;
-  while (readTo < count && Date.now() <= readEnd) {
-    const start = (first + readTo) % count;
-    const len = Math.min(PAGE, count - readTo, count - start);
-    try {
-      const page = await readOrderPage(client, d, current, start, len);
-      entries.push(...page.map((e) => ({ ...e, offset: readTo + e.index })));
-    } catch (err) {
-      console.error(`[chunks] accounts from ${start + 1} unreadable:`, shortError(err));
-      break;
-    }
-    readTo += len;
-  }
-  // Older versions' orders, for their deadlines only: their sets only shrink.
-  for (const a of [d.previousAccounts, ...d.olderAccounts]) {
-    if (!a || a.version < 6 || Date.now() > readEnd) continue;
-    try {
-      const n = Number(await client.readContract({ address: a.factory, abi: accountFactoryAbi, functionName: 'ordersCount' }));
-      if (n === 0) continue;
-      if (a.version < ORDERS_FROM_VERSION) {
-        console.error(`[chunks] v${a.version} accounts hold ${n} orders the keeper can't read`);
-        continue;
-      }
-      for (let start = 0; start < n && Date.now() <= readEnd; start += PAGE) {
-        const page = await readOrderPage(client, d, a, start, Math.min(PAGE, n - start));
-        entries.push(...page.map(({ index: _index, ...e }) => e));
-      }
-    } catch (err) {
-      console.error(`[chunks] v${a.version} orders unreadable:`, shortError(err));
-    }
-  }
+  const read = await readOrderSets(client, d, count > 0 ? [{ f: current, count }] : [], first, readEnd);
+  const entries: Entry[] = [...read.entries];
+  // Older versions' orders, for their deadlines only, with the read time left.
+  entries.push(...(await readOlderOrders(client, d, store, readEnd)));
 
   const expiries: Task[] = [];
   const due: Task[] = [];
@@ -254,10 +232,16 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
     }
   }
 
-  // Where the next run starts: the first account of the current factory this one couldn't finish.
+  // Where the next run starts: the first account of the current factory this one couldn't finish, a due fill the budget
+  // didn't reach. That's the account it started on only when the run got to it (its page failed, or its sends took the
+  // budget); otherwise other accounts' sends spent the budget, and it stays first.
   let unfinished: number | null = null;
+  let startReached = read.failed && read.read === 0;
   const leftForLater = (t: Task) => {
     if (t.e.offset !== undefined) unfinished = Math.min(unfinished ?? Infinity, t.e.offset);
+  };
+  const reach = (t: Task) => {
+    if (t.e.offset === 0) startReached = true;
   };
   const failed = (t: Task, err: unknown) => {
     if (err instanceof NonceError) {
@@ -268,11 +252,14 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
     actions.push({ account: t.e.account, symbol: t.o.market.symbol, action: 'failed', chunk: t.chunk, reason: shortError(err) });
   };
 
-  for (const t of expiries) {
-    if (overBudget()) {
-      leftForLater(t);
-      continue;
-    }
+  // Past-deadline orders, the longest past it first, EXPIRIES_PER_RUN a run. Anyone may end them, and one costs little to
+  // place (a deadline a second away), so a flood of them can't hold the fills up or spend more than a few sends' gas a
+  // run. The rest wait for later runs and don't hold the cursor: they're read again when the scan comes round.
+  expiries.sort((a, b) => a.o.deadline - b.o.deadline);
+  if (expiries.length > EXPIRIES_PER_RUN) console.log(`${tag} ${expiries.length - EXPIRIES_PER_RUN} past-deadline orders left for later runs`);
+  for (const t of expiries.slice(0, EXPIRIES_PER_RUN)) {
+    if (overBudget()) break;
+    reach(t);
     try {
       const txHash = await send(t.e.account, encodeFunctionData({ abi: accountAbi, functionName: 'expireOrder', args: [t.o.market.id] }), 'expire');
       delete backoff[t.key];
@@ -301,6 +288,7 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
       leftForLater(t);
       continue;
     }
+    reach(t);
     const snap = await snapshot(o.market);
     if (!snap) {
       actions.push(waiting(t, 'market unreadable'));
@@ -362,9 +350,9 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
   }
 
   if (JSON.stringify(backoff) !== backoffBefore) await store.put(BACKOFF_KEY, backoff, 2 * BACKOFF_S);
-  const stopped = Math.min(unfinished ?? Infinity, readTo < count ? readTo : Infinity);
+  const stopped = Math.min(unfinished ?? Infinity, read.read < count ? read.read : Infinity);
   const stoppedAt = Number.isFinite(stopped) ? (first + stopped) % count : null;
-  const next = nextEntry(first, stoppedAt, count);
+  const next = nextEntry(first, stoppedAt, count, !startReached);
   if (count > 0 && next !== (saved ?? 0)) await store.put(START_KEY, next);
   if (stoppedAt !== null) console.log(`${tag} budget spent at account ${stoppedAt + 1}/${count}`);
   if (actions.length) {
@@ -405,6 +393,84 @@ function snapshots(client: PublicClient, d: SkateDeployment): (m: SkateMarket) =
     }
     return p;
   };
+}
+
+/** A factory and how many accounts its order set lists. */
+interface OrderSet {
+  f: AccountsDeployment;
+  count: number;
+}
+
+/**
+ * The accounts of `sets`, end to end, a page at a time from `first` (wrapping) while `readEnd` allows, each with its
+ * offset from `first`; `read` is how far it got. It stops at a page that can't be read (`failed`), for the next run.
+ */
+async function readOrderSets(
+  client: PublicClient,
+  d: SkateDeployment,
+  sets: readonly OrderSet[],
+  first: number,
+  readEnd: number,
+): Promise<{ entries: Entry[]; read: number; failed: boolean }> {
+  const total = sets.reduce((n, s) => n + s.count, 0);
+  const entries: Entry[] = [];
+  let read = 0;
+  while (read < total && Date.now() <= readEnd) {
+    let start = (first + read) % total;
+    let i = 0;
+    while (start >= sets[i]!.count) start -= sets[i++]!.count;
+    const { f, count } = sets[i]!;
+    const len = Math.min(PAGE, total - read, count - start);
+    try {
+      const page = await readOrderPage(client, d, f, start, len);
+      entries.push(...page.map(({ index, ...e }) => ({ ...e, offset: read + index })));
+    } catch (err) {
+      console.error(`[chunks] v${f.version} accounts from ${start + 1} unreadable:`, shortError(err));
+      return { entries, read, failed: true };
+    }
+    read += len;
+  }
+  return { entries, read, failed: false };
+}
+
+/**
+ * Older versions' accounts with orders, for their deadlines only, in the read time the current factory left: every
+ * readable older factory's set end to end, from where the last run stopped (cursor in KEEPER KV, written only when it
+ * moves), so orders still inside their deadline at the front can't keep the past-deadline ones behind them unread.
+ */
+async function readOlderOrders(client: PublicClient, d: SkateDeployment, store: KeeperStore, readEnd: number): Promise<Entry[]> {
+  const older = [d.previousAccounts, ...d.olderAccounts].filter((a): a is AccountsDeployment => !!a && a.version >= 6);
+  if (older.length === 0 || Date.now() > readEnd) return [];
+  let counts;
+  try {
+    counts = await client.multicall({
+      contracts: older.map((a) => ({ address: a.factory, abi: accountFactoryAbi, functionName: 'ordersCount' }) as const),
+      allowFailure: true,
+    });
+  } catch (err) {
+    console.error('[chunks] older order counts unreadable:', shortError(err));
+    return [];
+  }
+  const sets: OrderSet[] = [];
+  older.forEach((f, i) => {
+    const r = counts[i]!;
+    if (r.status !== 'success') {
+      console.error(`[chunks] v${f.version} orders unreadable:`, shortError(r.error));
+    } else if (r.result > 0n && f.version < ORDERS_FROM_VERSION) {
+      console.error(`[chunks] v${f.version} accounts hold ${r.result} orders the keeper can't read`);
+    } else if (r.result > 0n) {
+      sets.push({ f, count: Number(r.result) });
+    }
+  });
+  const total = sets.reduce((n, s) => n + s.count, 0);
+  if (total === 0) return [];
+  const saved = await store.get<number>(OLDER_START_KEY);
+  const first = rotateStart(saved, total);
+  const { entries, read, failed } = await readOrderSets(client, d, sets, first, readEnd);
+  const next = nextEntry(first, read < total ? (first + read) % total : null, total, !(failed && read === 0));
+  if (next !== (saved ?? 0)) await store.put(OLDER_START_KEY, next).catch((err) => console.error('[chunks] older cursor not saved:', shortError(err)));
+  // Only the current factory's accounts carry an offset: these are only expired, and never hold its cursor.
+  return entries.map(({ offset: _offset, ...e }) => e);
 }
 
 /**

@@ -4,7 +4,10 @@
 // lag needs a second run to agree), and fills stay off until it has been back for SEQUENCER_GRACE_MS, so prices and
 // pools can catch up first. An outage no run saw (every RPC failing, or the worker not running) shows in the blocks the
 // chain didn't make meanwhile, at the rate it makes them while watched: the grace starts then too. Expiries run
-// throughout. The state is one KEEPER KV key per chain (keeper/chains.ts chainStore).
+// throughout. The state is one KEEPER KV key per chain (keeper/chains.ts chainStore). A head no honest RPC of this chain
+// could give is left out before the newest is taken: one from another chain (a misconfigured URL), or one timed ahead
+// of the clock by more than SEQUENCER_SKEW_S, which would otherwise hide an outage, or start the grace from blocks that
+// never came. An RPC that lies within those bounds is the operator's choice of provider.
 // Runbook for a long outage: delist the affected markets so opens stop on-chain too.
 import { createPublicClient } from 'viem';
 import type { Env } from '../env';
@@ -14,6 +17,8 @@ import type { KeeperStore } from '../state';
 
 export const SEQUENCER_LAG_S = 300;
 export const SEQUENCER_GRACE_MS = 3_600_000;
+/** How far ahead of the worker's clock a head may be timed: clock drift, never a real lead. */
+export const SEQUENCER_SKEW_S = 60;
 export const SEQUENCER_KEY = 'sequencer:v2';
 
 export interface SequencerGate {
@@ -43,13 +48,27 @@ export interface SequencerState {
   rate?: number;
 }
 
-/** Every RPC configured for `chain` (its signing RPC too), each on its own: its latest block; those that fail are left out. */
+/**
+ * Every RPC configured for `chain` (its signing RPC too), each on its own: its latest block, with its chain id in the
+ * same request; those that fail, or answer for another chain, are left out.
+ */
 export async function readHeads(env: Env, chain: KeeperChain = ROBINHOOD_TESTNET): Promise<Head[]> {
   const urls = [...new Set([chain.signingUrl(env), ...chain.readUrls(env)])];
-  const blocks = await Promise.allSettled(
-    urls.map((url) => createPublicClient({ chain: chain.chain, transport: keeperTransport([url]) }).getBlock({ blockTag: 'latest' })),
+  const reads = await Promise.allSettled(
+    urls.map((url) => {
+      const client = createPublicClient({ chain: chain.chain, transport: keeperTransport([url], true) });
+      return Promise.all([client.getChainId(), client.getBlock({ blockTag: 'latest' })]);
+    }),
   );
-  return blocks.flatMap((b) => (b.status === 'fulfilled' && b.value.number !== null ? [{ number: b.value.number, timestamp: Number(b.value.timestamp) }] : []));
+  return reads.flatMap((r) => {
+    if (r.status !== 'fulfilled') return [];
+    const [id, block] = r.value;
+    if (id !== chain.chain.id) {
+      console.error(`[chunks] an RPC configured for chain ${chain.chain.id} answers as chain ${id}; its head is left out`);
+      return [];
+    }
+    return block.number !== null ? [{ number: block.number, timestamp: Number(block.timestamp) }] : [];
+  });
 }
 
 const minutes = (ms: number) => Math.round(ms / 60_000);
@@ -63,9 +82,14 @@ export function gateFromState(state: SequencerState, nowMs: number): SequencerGa
   return { fill: true, down: false };
 }
 
-/** Checks the newest of `heads` against `nowMs`, and records when the sequencer stops and comes back. */
-export async function sequencerGate(store: KeeperStore, heads: readonly Head[], nowMs: number): Promise<SequencerGate> {
-  if (heads.length === 0) return { fill: false, down: false, reason: 'chain unreadable' };
+/**
+ * Checks the newest of the heads `read` against `nowMs`, and records when the sequencer stops and comes back. A head
+ * timed past the clock (SEQUENCER_SKEW_S) is no head of this chain: it isn't the newest, and isn't a second RPC either.
+ */
+export async function sequencerGate(store: KeeperStore, read: readonly Head[], nowMs: number): Promise<SequencerGate> {
+  if (read.length === 0) return { fill: false, down: false, reason: 'chain unreadable' };
+  const heads = read.filter((h) => h.timestamp <= nowMs / 1000 + SEQUENCER_SKEW_S);
+  if (heads.length === 0) return { fill: false, down: false, reason: 'chain time ahead of the clock' };
   const state = (await store.get<SequencerState>(SEQUENCER_KEY)) ?? {};
   const before = JSON.stringify(state);
   const newest = heads.reduce((a, b) => (b.timestamp > a.timestamp ? b : a));
