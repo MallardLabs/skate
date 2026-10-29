@@ -37,6 +37,10 @@ Listed collateral carries its issuer's powers, which skate9 can't limit:
 - **cbBTC and syrupUSDG on Robinhood Chain**: bridged by CCIP, whose mint authority can mint them.
 - **Base stock tokens (B20)**: carry corporate actions in `multiplier()`, which nothing on chain reads. No Base mainnet stock market is listed until Coinbase or Chainlink confirm whether the feeds price one token or one share. Base's Coinbase feeds also stop on Friday around 20:00 UTC, four hours before the factory's weekend close. A Base mainnet listing needs a session close that matches the feed. On the Base Sepolia mirror the worker stops fills from Friday 20:00 UTC.
 
+## Testnet only
+
+The testnets use mock feeds, tokens, a mock Spark vault and, on Base Sepolia, a mirror router whose quotes the keeper sets. Nothing on chain bounds the prices the keeper writes there, and the faucets have no limit, so anyone can borrow a testnet market's spare liquidity. If the keeper key leaks, replace it on the factories and the mocks, and reset the mock prices. None of this exists on mainnet, where the feeds are Chainlink's and the tokens their issuers'.
+
 ## Exits when the price is wrong
 
 A sale may clear at most 20% under the oracle (`MAX_SELL_TOLERANCE_BPS`). When the oracle is stale and too high by more than that, the one-transaction sale exit refuses, by design: a waiver that let a sale clear at any price is exactly what a sandwich or a bad route needs. The price-free exit is always there: repay the debt from the wallet, then withdraw the collateral (`repay`, which needs no price). The app offers it.
@@ -47,4 +51,4 @@ Keeper fills on stock markets stop on weekends and on the closures the factory l
 
 ## Changing a market's pool
 
-From v11, a chunk order placed under one guard pool ends, with its deposit refunded, at its next fill once the guard in force names a different pool. An old pool that empties can't then block an order's fills. Change a listed market's pool when it has no live orders, or tell their owners first.
+From v11, a chunk order placed under one guard pool ends, with its deposit refunded, at its next fill once the guard in force names a different pool or none. An old pool that empties can't then block an order's fills. Change a listed market's pool when it has no live orders, or tell their owners first.

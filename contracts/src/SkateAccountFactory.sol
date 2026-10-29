@@ -393,14 +393,14 @@ contract SkateAccountFactory is ISkateAccountFactory {
     /// still fill: the market is listed and its guard names no other pool than the one the order was placed under.
     /// A replaced pool may be left empty, where anyone can move its price for free and so block every fill held to it,
     /// while reading the new pool alone would let a new guard escape the pool the order was placed under. So a move to
-    /// another pool ends the order, as a delisting does. A guard that drops its pool keeps the order on the old one.
+    /// another pool ends the order, as a delisting does. So does a guard that drops its pool: the old pool may be the
+    /// one being drained.
     function checkFill(Id id, address filler, uint256 order) external view returns (bool live) {
         live = checkFiller(id, filler);
         uint256 then = _orderGuard(id, order);
         if (live && then != 0) {
             bytes32 placed = _guards[id][then - 1].poolId;
-            bytes32 now_ = guardOf(id).poolId;
-            live = placed == bytes32(0) || now_ == bytes32(0) || placed == now_;
+            live = placed == bytes32(0) || placed == guardOf(id).poolId;
         }
     }
 
@@ -755,7 +755,8 @@ contract SkateAccountFactory is ISkateAccountFactory {
     /// A pool (`g.poolId`) must be `key`'s: an initialized pool of the market's two tokens with no hooks (a hook could
     /// steer the price the guard reads); with no pool, `key` is ignored. Off the test chains a market priced by feeds
     /// must name its pool (only one with no feeds, like a vault's, has none). Takes effect at once for opens; a live
-    /// chunk order's fills must pass this guard and the one the order was placed under, and a new pool ends the order.
+    /// chunk order's fills must pass this guard and the one the order was placed under, and a new or dropped pool ends the
+    /// order.
     function setGuard(MarketParams calldata mp, Guard calldata g, PoolKey calldata key) external onlyOwner {
         if (g.maxPremiumBps > MAX_PREMIUM_BPS) revert BadGuard();
         if (g.poolId != bytes32(0)) {

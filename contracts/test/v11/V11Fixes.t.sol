@@ -119,6 +119,29 @@ contract V11FixesTest is V9PoolGuardBase {
         assertEq(orderOf(_id()).chunksLeft, 0);
     }
 
+    // S-02 (independent review N-1): a guard that drops the pool ends orders placed under it too, or an emptied old pool
+    // could still block them for free. Test chains allow a feed market without a pool.
+    function test_S02_droppedPoolEndsOldOrders() public {
+        PoolKey memory thin = _thinPool();
+        factory.setGuard(mp(), _poolGuard(thin), thin);
+        _place();
+        uint256 reserve = account().reserved(address(d.usdg));
+        uint256 wallet = usdg().balanceOf(user);
+
+        SkateAccountFactory.Guard memory g = _poolGuard(thin);
+        g.poolId = bytes32(0);
+        PoolKey memory none;
+        factory.setGuard(mp(), g, none);
+        _pushToLimit(thin);
+        vm.warp(vm.getBlockTimestamp() + 61);
+        (uint256 loanIn, uint256 borrow) = _next();
+        Swap memory s = urBuy(fillIn(loanIn + borrow, orderOf(_id()).feeBps));
+        vm.prank(keeper, keeper);
+        assertEq(account().fillChunk(_id(), 1, s), 0, "ended, nothing bought");
+        assertEq(orderOf(_id()).chunksLeft, 0);
+        assertEq(usdg().balanceOf(user) - wallet, reserve, "deposit back");
+    }
+
     // S-02: a new guard on the same pool keeps live orders (only a pool change ends them).
     function test_S02_samePoolKeepsOrders() public {
         factory.setGuard(mp(), _poolGuard(_key()), _key());
