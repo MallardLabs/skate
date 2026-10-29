@@ -160,7 +160,7 @@ describe('every factory whose accounts may hold positions (A:F-12, B:M-3)', () =
     const s = inBand();
     s.factories.get(lc(s.d.previousAccounts!.factory))!.unreadable = true;
     await run(s);
-    expect(errors.some((e) => e.includes('[trims] v8 factory') && e.includes('unreadable'))).toBe(true);
+    expect(errors.some((e) => e.includes(`[trims] v${s.d.previousAccounts!.version} factory`) && e.includes('unreadable'))).toBe(true);
     expect(sends(s).filter((t) => t.fn === 'preLiquidate')).toHaveLength(1);
   });
 });
@@ -193,7 +193,7 @@ describe('borrowers first, every account slowly (B:M-5, A:NV-07, 10-18:DOS-2)', 
     const kv = fakeKv();
     await run(s, { KEEPER: kv });
     const index = JSON.parse(kv.store.get('trims:borrowers:v1')!.value) as { accounts: Record<string, number> };
-    expect(index.accounts).toEqual({ [lc(last)]: 9 });
+    expect(index.accounts).toEqual({ [lc(last)]: s.d.accounts!.version });
   });
 
   it("doesn't count a page it couldn't read as visited", async () => {
@@ -272,7 +272,8 @@ describe("each run's summary, in KEEPER KV and to the operator (B:L-2)", () => {
       skipped: [{ symbol: 'syrupUSDG', reason: 'snapshot failed' }],
     });
     expect(saved.factories).toEqual([
-      { version: 9, accounts: 1 },
+      { version: 10, accounts: 1 },
+      { version: 9, accounts: 0 },
       { version: 8, accounts: 0 },
       { version: 7.1, accounts: 0 },
       { version: 7, accounts: 0 },
@@ -290,7 +291,7 @@ describe("each run's summary, in KEEPER KV and to the operator (B:L-2)", () => {
     await runTrims({ KEEPER_PK, ...OPS, KEEPER: asKv(kv) } as never, { deployment: s.d });
     expect(texts).toEqual([
       expect.stringContaining('1 trim short of USDG'),
-      expect.stringContaining('previous factory (v8) lists no accounts'),
+      expect.stringContaining(`previous factory (v${s.d.previousAccounts!.version}) lists no accounts`),
       expect.stringContaining("couldn't read MSTR"),
     ]);
     await runTrims({ KEEPER_PK, ...OPS, KEEPER: asKv(kv) } as never, { deployment: s.d });

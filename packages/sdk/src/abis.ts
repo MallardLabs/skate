@@ -396,6 +396,8 @@ export const accountFactoryAbi = parseAbi([
   "function guardCount(bytes32 id) view returns (uint256)",
   `function guardAt(bytes32 id, uint256 i) view returns (${GUARD})`,
   "function sessionClosed() view returns (bool)",
+  // v10: where the holiday calendar runs out; keeper fills on stock markets stop from then.
+  "function calendarEnd() view returns (uint256)",
   "function SESSION_PRICE_AGE() view returns (uint256)",
   "function checkFiller(bytes32 id, address filler) view returns (bool listed)",
   `function moveTerms(${MP} mp, address source, address owner) view returns (uint256 fee, bool trimsOff)`,

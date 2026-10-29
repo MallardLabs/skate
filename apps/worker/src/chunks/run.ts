@@ -28,7 +28,7 @@ import { encodeFunctionData, zeroAddress, type Address, type Hex, type PublicCli
 import type { Env } from '../env';
 import { shortError } from '../keeper/chain';
 import { chainAlerts, chainSigningSender, chainStore, chainTag, ROBINHOOD_TESTNET, type KeeperChain } from '../keeper/chains';
-import { alertOperator, eth, KEEPER_ETH_FLOOR_WEI } from '../keeper/ops';
+import { alertOperator, eth, KEEPER_ETH_FLOOR_WEI, type OpsAlert } from '../keeper/ops';
 import { keeperAccount } from '../keeper/run';
 import { NonceError, receiptWait, type SendKind } from '../keeper/send';
 import { keeperStore, nextEntry, rotateStart, type KeeperStore } from '../state';
@@ -167,14 +167,19 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
   if (gate.down) console.log(`${tag} no fills (${gate.reason}); expiries only`);
 
   // Who fills: the factory's keeper, an address with no code (v9 accepts nothing else), with ETH above the floor.
-  const [keeperOf, code, balance, sessionClosed] = await Promise.all([
+  const [keeperOf, code, balance, sessionClosed, calendarEnd] = await Promise.all([
     client.readContract({ address: current.factory, abi: accountFactoryAbi, functionName: 'keeper' }).catch(() => null),
     client.getCode({ address: filler.address }).catch(() => undefined),
     client.getBalance({ address: filler.address }).catch(() => null),
     current.version >= 9
       ? client.readContract({ address: current.factory, abi: accountFactoryAbi, functionName: 'sessionClosed' }).catch(() => null)
       : Promise.resolve(false),
+    current.version >= 10
+      ? client.readContract({ address: current.factory, abi: accountFactoryAbi, functionName: 'calendarEnd' }).catch(() => null)
+      : Promise.resolve(null),
   ]);
+  const calendar = calendarAlert(calendarEnd, now);
+  if (calendar) await alertOperator(env, store, chainAlerts(chain, [calendar]));
   if (balance === null || balance < KEEPER_ETH_FLOOR_WEI) {
     const text = balance === null ? "Chunk fills stopped: the keeper's ETH can't be read." : `Chunk fills stopped: the keeper has ${eth(balance)} ETH.`;
     await alertOperator(env, store, chainAlerts(chain, [{ key: 'chunks:eth', text }]));
@@ -364,6 +369,26 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
 const waiting = (t: Task, reason: string): ChunkAction => ({ account: t.e.account, symbol: t.o.market.symbol, action: 'waiting', chunk: t.chunk, reason });
 
 /** Why the market holds every fill right now, or null: its exchange shut (v9), its price frozen or paused, its pool off. */
+/** How long ahead the operator hears that the factory's holiday calendar runs out (v10's calendarEnd). */
+export const CALENDAR_WARN_S = 30 * 86_400;
+
+/**
+ * The operator's warning about the holiday calendar: from calendarEnd a v10 factory stops keeper fills on stock
+ * markets until SetClosures sends the next dates. Sent daily from CALENDAR_WARN_S before; none while it can't be read
+ * (fills then wait on sessionClosed anyway).
+ */
+export function calendarAlert(end: bigint | null, now: number): OpsAlert | null {
+  if (end === null) return null;
+  const left = Number(end) - now;
+  if (left > CALENDAR_WARN_S) return null;
+  const day = new Date(Number(end) * 1000).toISOString().slice(0, 10);
+  const text =
+    left <= 0
+      ? `Stock fills stopped: the holiday calendar ran out on ${day}. Run SetClosures.`
+      : `The holiday calendar runs out on ${day}, and stock fills stop then. Run SetClosures.`;
+  return { key: 'chunks:calendar', text, everyMs: 86_400_000 };
+}
+
 function holdReason(snap: MarketSnapshot, sessionClosed: boolean | null): string | null {
   // An unreadable session flag counts as closed: a fill would revert SessionClosed.
   if (snap.guard?.session && sessionClosed !== false) return 'market closed';

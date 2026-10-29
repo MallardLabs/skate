@@ -176,14 +176,13 @@ abstract contract SkateSystem is NyseCalendar {
         OlderAccounts[] olderAccounts;
     }
 
-    /// @dev One entry of the file's olderAccountFactories (fields in the JSON's key order, as forge parses them).
+    /// @dev One entry of the file's olderAccountFactories. The version is the file's number as text: one may be 7.1,
+    /// which no uint holds, and a rewrite of the file keeps it as it was.
     struct OlderAccounts {
         address factory;
         address implementation;
-        uint256 version;
+        string version;
     }
-
-    string internal constant OLDER_ACCOUNTS_TYPE = "OlderAccounts(address factory,address implementation,uint256 version)";
 
     /// @notice The factory a redeploy replaces, when users move from an older one instead (DeployAccounts PREVIOUS): its
     /// trim contracts are reused too.
@@ -750,7 +749,7 @@ abstract contract SkateSystem is NyseCalendar {
             d.previousAccountVersion = versionAt(json, ".previousAccountVersion", 7);
         }
         if (VM.keyExistsJson(json, ".olderAccountFactories")) {
-            // One by one: a version may be 7.1, which no uint parses (versionAt reads it as 7, the same ABI).
+            // One by one: a version may be 7.1, which no uint parses, so it is kept as text.
             uint256 n;
             while (VM.keyExistsJson(json, string.concat(".olderAccountFactories[", VM.toString(n), "]"))) ++n;
             d.olderAccounts = new OlderAccounts[](n);
@@ -759,7 +758,7 @@ abstract contract SkateSystem is NyseCalendar {
                 d.olderAccounts[i] = OlderAccounts(
                     VM.parseJsonAddress(json, string.concat(k, ".factory")),
                     VM.parseJsonAddress(json, string.concat(k, ".implementation")),
-                    versionAt(json, string.concat(k, ".version"), 7)
+                    VM.parseJsonString(json, string.concat(k, ".version"))
                 );
             }
         }
@@ -996,14 +995,21 @@ abstract contract SkateSystem is NyseCalendar {
         }
     }
 
-    /// @dev `older` as a JSON array of {factory, implementation, version} objects.
-    function olderAccountsJson(OlderAccounts[] memory older) internal returns (string memory out) {
+    /// @dev `older` as a JSON array of {factory, implementation, version} objects, each version the number it was.
+    function olderAccountsJson(OlderAccounts[] memory older) internal pure returns (string memory out) {
         out = "[";
         for (uint256 i; i < older.length; ++i) {
-            string memory k = string.concat("older:", VM.toString(i));
-            VM.serializeAddress(k, "factory", older[i].factory);
-            VM.serializeAddress(k, "implementation", older[i].implementation);
-            out = string.concat(out, i == 0 ? "" : ",", VM.serializeUint(k, "version", older[i].version));
+            out = string.concat(
+                out,
+                i == 0 ? "" : ",",
+                '{"factory":"',
+                VM.toString(older[i].factory),
+                '","implementation":"',
+                VM.toString(older[i].implementation),
+                '","version":',
+                older[i].version,
+                "}"
+            );
         }
         out = string.concat(out, "]");
     }

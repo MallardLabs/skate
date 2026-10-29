@@ -78,7 +78,7 @@ contract DeployAccounts is Script, BaseMirror {
                     OlderAccounts({
                         factory: address(d.previousAccountFactory),
                         implementation: d.previousAccountFactory.IMPLEMENTATION(),
-                        version: d.previousAccountVersion
+                        version: vm.toString(d.previousAccountVersion)
                     }),
                     d.olderAccounts
                 );
