@@ -6,7 +6,7 @@ import { accountAbi } from "@skate/sdk";
 import { encodeErrorResult } from "viem";
 import { describe, expect, it } from "vitest";
 import { friendlyError } from "./errors";
-import { calendarRanOut, chainLag, CHUNKS_PAUSED, fillPause, nextOpen, readSequencer } from "./hours";
+import { calendarRanOut, chainLag, chunksHeld, CHUNKS_PAUSED, fillPause, nextOpen, readSequencer } from "./hours";
 
 describe("why chunk fills wait (B:I-6)", () => {
   it("waits for the market on a session market while the session is closed", () => {
@@ -77,5 +77,20 @@ describe("no chunk orders on a stock market once its holiday calendar runs out (
   it("says the same thing before signing as v11's refusal does after", () => {
     const refused = Object.assign(new Error("execution reverted"), { cause: { data: encodeErrorResult({ abi: accountAbi, errorName: "SessionClosed" }) } });
     expect(friendlyError(refused, { symbol: "NVDA", chunks: true })).toBe(`${CHUNKS_PAUSED} Trade now instead.`);
+  });
+});
+
+describe("chunks wait for the calendar to be read on a stock market (2026-10-29 N-5)", () => {
+  const now = 1_790_000_000;
+
+  it("offers no chunks on a session market until calendarEnd is known", () => {
+    expect(chunksHeld({ session: true, calendarEnd: null, now })).toBe("unread");
+    expect(chunksHeld({ session: true, calendarEnd: BigInt(now + 86_400), now })).toBeNull();
+    expect(chunksHeld({ session: true, calendarEnd: BigInt(now), now })).toBe("calendar");
+  });
+
+  it("holds nothing back on a market without exchange hours, or on a factory with no calendar end (before v10)", () => {
+    expect(chunksHeld({ session: false, calendarEnd: null, now })).toBeNull();
+    expect(chunksHeld({ session: true, calendarEnd: "none", now })).toBeNull();
   });
 });

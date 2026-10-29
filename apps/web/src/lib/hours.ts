@@ -108,13 +108,28 @@ export function fillPause(p: { session: boolean; sessionClosed: boolean | null; 
 export const CHUNKS_PAUSED = "Chunk orders here are paused until skate9 sets the next holiday calendar.";
 
 /**
- * Whether a session (stock) market's chunk orders can't fill: the factory's holiday calendar (`calendarEnd`, unix
- * seconds; 0 when none is set) has run out, and from then no keeper fill lands there. v10's checkOrder still places
- * the order, so its first chunk would fill and the rest never would (HE-3); v11 refuses it with SessionClosed. Either
- * way the app offers one trade only. Null `calendarEnd`: not known yet, so not held back.
+ * The factory's holiday calendar end as the app knows it: unix seconds (0 when none is set), null while it hasn't been
+ * read yet, or "none" for a factory without one (before v10), whose fills never stop at a calendar's end.
  */
-export function calendarRanOut(p: { session: boolean; calendarEnd: bigint | null; now: number }): boolean {
-  return p.session && p.calendarEnd !== null && BigInt(Math.floor(p.now)) >= p.calendarEnd;
+export type CalendarEnd = bigint | null | "none";
+
+/**
+ * Whether a session (stock) market's chunk orders can't fill: the factory's holiday calendar has run out, and from
+ * then no keeper fill lands there. v10's checkOrder still places the order, so its first chunk would fill and the rest
+ * never would (HE-3); v11 refuses it with SessionClosed. Either way the app offers one trade only.
+ */
+export function calendarRanOut(p: { session: boolean; calendarEnd: CalendarEnd; now: number }): boolean {
+  return p.session && typeof p.calendarEnd === "bigint" && BigInt(Math.floor(p.now)) >= p.calendarEnd;
+}
+
+/**
+ * Why a market offers no chunk orders right now: its calendar has run out (calendarRanOut, which the form explains),
+ * or, on a session market, the calendar hasn't been read yet. Until it has, the app can't tell, and on v10 an order
+ * placed past the calendar fills only its first chunk, so chunks wait for the read (2026-10-29 N-5). Null: offered.
+ */
+export function chunksHeld(p: { session: boolean; calendarEnd: CalendarEnd; now: number }): "calendar" | "unread" | null {
+  if (calendarRanOut(p)) return "calendar";
+  return p.session && p.calendarEnd === null ? "unread" : null;
 }
 
 /** A word for opens while the sequencer is behind or just back: no on-chain feed tells the account, so the app does. */
