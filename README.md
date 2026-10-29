@@ -173,7 +173,7 @@ A first testnet spUSDG with a mock feed and a pool (market `0x82d8…17bd`, 2026
 
 ### Holiday closures
 
-Keeper chunk fills on stock markets stop on weekends, and on the holidays and early closes the account factory lists (`setClosures`). `SetClosures` builds that list from NYSE's calendar (`nyseClosures` in `script/SetClosures.s.sol`) and sends every closure that hasn't ended; run by anyone but the factory's owner, it prints the call for the owner instead. `setClosures` replaces the whole list and holds 16. From v10 keeper fills on stock markets stop once the last closure ends (`calendarEnd`), and the worker warns the operator daily from 30 days before, so add the next year's dates and run it again in time, on both testnets. A new factory starts with the calendar (`DeployAccounts`):
+Keeper chunk fills on stock markets stop on weekends, and on the holidays and early closes the account factory lists (`setClosures`). `SetClosures` builds that list from NYSE's calendar (`nyseClosures` in `script/SetClosures.s.sol`) and sends every closure that hasn't ended; run by anyone but the factory's owner, it prints the call for the owner instead. `setClosures` replaces the whole list and holds 16. From v11 it also refuses a closure that starts at 0, lasts over 4 days (chain entries for a longer stop) or ends more than 730 days ahead, and new chunk orders on stock markets are refused once the calendar has run out. From v10 keeper fills on stock markets stop once the last closure ends (`calendarEnd`), and the worker warns the operator daily from 30 days before, so add the next year's dates and run it again in time, on both testnets. A new factory starts with the calendar (`DeployAccounts`):
 
 ```bash
 cd contracts

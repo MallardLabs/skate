@@ -61,7 +61,7 @@ Two things follow.
 
 ### How it works in this codebase
 
-Every action is one Bundler3 multicall built in `packages/sdk/src/bundles.ts`. Swaps go through UniversalRouter 2.1.1 with one `V4_SWAP` command: `SETTLE` (the router's whole balance) → `SWAP_EXACT_IN_SINGLE` → `TAKE` (to GeneralAdapter1). This is `encodeRouterSwap` in `packages/sdk/src/swap.ts`. The router has built-in fee commands, so the fee can ride in the same call:
+Every action is one Bundler3 multicall built in `packages/sdk/src/bundles.ts`. Swaps go through UniversalRouter 2.1.1 with one `V4_SWAP` command: `SETTLE` → `SWAP_EXACT_IN_SINGLE` → `TAKE` (to GeneralAdapter1). A buy settles exactly the amount sent and sweeps any unused input back to the payer, so USDG someone else left on the router can't join it; a sale settles the router's whole balance, which can only add to the proceeds. This is `encodeRouterSwap` in `packages/sdk/src/swap.ts`. The router has built-in fee commands, so the fee can ride in the same call:
 
 | Action | Where the fee goes | Router command |
 |---|---|---|
