@@ -108,32 +108,41 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
   if (!subs.length) return done();
 
   const state = await getRunState(cfg.kv);
-  // The wallets in a fixed order, from where the last run's reads stopped, a slice at a time until the read budget is
-  // spent. A wallet left over has no reading this run, so its alert state is kept, and it is read first next run.
+  // Each chain reads the wallets on its own, in a fixed order from where its last run's reads stopped, a slice at a
+  // time until the read budget is spent, so a chain whose RPCs hang only holds back its own readings. A wallet a chain
+  // left over has no reading there this run, so its alert state on that chain's markets is kept, and it is read first
+  // there next run.
   const wallets = [...new Set(subs.map((x) => x.address))].sort();
-  const from = state.walletStart % wallets.length;
-  const order = [...wallets.slice(from), ...wallets.slice(0, from)];
-  const clients = chains.map(({ chain }) => alertsClient(env, chain));
-  // Each wallet's readings on every chain: symbols (and, off Robinhood Chain testnet, their keys) name the chain.
-  const byAddress = new Map<string, PositionHealth[]>();
   const readsFrom = Date.now();
-  let read = 0;
-  do {
-    const slice = order.slice(read, read + ALERTS_READ_SLICE);
-    const reads = await Promise.all(
-      chains.map(({ chain, d }, i) =>
-        readHealth(clients[i]!, d, slice, chain).catch((err: unknown) => ({
+  const reads = await Promise.all(
+    chains.map(async ({ chain, d }) => {
+      const client = alertsClient(env, chain);
+      const from = (state.walletStarts[chain.id] ?? 0) % wallets.length;
+      const order = [...wallets.slice(from), ...wallets.slice(0, from)];
+      const byAddress = new Map<string, PositionHealth[]>();
+      const errors: string[] = [];
+      let read = 0;
+      do {
+        const slice = order.slice(read, read + ALERTS_READ_SLICE);
+        const r = await readHealth(client, d, slice, chain).catch((err: unknown) => ({
           byAddress: new Map<string, never[]>(),
           errors: [`chain ${chain.id}: ${errorMessage(err)}`],
-        })),
-      ),
-    );
-    for (const r of reads) {
-      s.errors.push(...r.errors);
-      for (const [address, list] of r.byAddress) byAddress.set(address, [...(byAddress.get(address) ?? []), ...list]);
-    }
-    read += slice.length;
-  } while (read < order.length && Date.now() - readsFrom < ALERTS_READ_BUDGET_MS);
+        }));
+        errors.push(...r.errors);
+        for (const [address, list] of r.byAddress) byAddress.set(address, list);
+        read += slice.length;
+      } while (read < order.length && Date.now() - readsFrom < ALERTS_READ_BUDGET_MS);
+      return { chain, byAddress, errors, next: read < order.length ? (from + read) % wallets.length : null };
+    }),
+  );
+  // Each wallet's readings on every chain read it: symbols (and, off Robinhood Chain testnet, their keys) name the chain.
+  const byAddress = new Map<string, PositionHealth[]>();
+  const walletStarts: Record<string, number> = {};
+  for (const r of reads) {
+    s.errors.push(...r.errors);
+    for (const [address, list] of r.byAddress) byAddress.set(address, [...(byAddress.get(address) ?? []), ...list]);
+    if (r.next) walletStarts[r.chain.id] = r.next;
+  }
 
   let pauseUntil = state.pauseUntil !== undefined && state.pauseUntil > nowMs ? state.pauseUntil : undefined;
   let sends = 0;
@@ -223,7 +232,7 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
     { key: 'privateStart', subs: subs.filter((x) => x.chatId > 0).sort(byId) },
     { key: 'groupStart', subs: subs.filter((x) => x.chatId < 0).sort(byId) },
   ] as const;
-  const next: RunState = { privateStart: 0, groupStart: 0, walletStart: read < order.length ? (from + read) % wallets.length : 0 };
+  const next: RunState = { privateStart: 0, groupStart: 0, walletStarts };
   for (const pass of passes) {
     const n = pass.subs.length;
     const start = n ? state[pass.key] % n : 0;
@@ -242,7 +251,10 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
     next[pass.key] = firstDeferred ?? 0;
   }
   if (pauseUntil !== undefined) next.pauseUntil = pauseUntil;
-  const moved = (['privateStart', 'groupStart', 'walletStart', 'pauseUntil'] as const).some((k) => next[k] !== state[k]);
+  const starts = (w: Record<string, number>) => JSON.stringify(Object.entries(w).sort());
+  const moved =
+    (['privateStart', 'groupStart', 'pauseUntil'] as const).some((k) => next[k] !== state[k]) ||
+    starts(next.walletStarts) !== starts(state.walletStarts);
   if (moved) {
     await putRunState(cfg.kv, next).catch((err: unknown) => s.errors.push(`run state: ${errorMessage(err)}`));
   }

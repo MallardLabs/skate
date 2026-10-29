@@ -49,12 +49,13 @@ export function alertsReader(env: Env, chain: KeeperChain = ROBINHOOD_TESTNET): 
 }
 
 /**
- * A chain's client for deciding whether a contract wallet signed (ERC-1271, ERC-6492): the chain's signing RPC alone
- * (KeeperChain.signingUrl), so a third-party fallback can't be the one that says yes, and no retries. On every chain,
- * Base Sepolia's too (whose sends may fall back): a request names the chain it is checked on, and its link covers all.
+ * A client over one of `chain`'s read RPCs (`url`) alone, with no retries, for deciding whether a contract wallet signed
+ * (ERC-1271, ERC-6492). routes.ts signatureValid takes the chain's own RPC's answer (the first read URL), else two of
+ * the others agreeing, so no single third-party fallback says yes. Never the keeper's private RPC: anyone can ask for a
+ * check, and that quota is the keeper's.
  */
-export function alertsVerifier(env: Env, chain: KeeperChain = ROBINHOOD_TESTNET): PublicClient {
-  return createPublicClient({ chain: chain.chain, transport: publicTransport(chain.signingUrl(env)) }) as PublicClient;
+export function alertsVerifier(url: string, chain: KeeperChain = ROBINHOOD_TESTNET): PublicClient {
+  return createPublicClient({ chain: chain.chain, transport: publicTransport(url) }) as PublicClient;
 }
 
 /**

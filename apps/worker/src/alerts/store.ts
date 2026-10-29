@@ -273,8 +273,11 @@ export interface RunState {
   /** Where the next run starts among private chats and among groups (index into each, sorted by chat id). */
   privateStart: number;
   groupStart: number;
-  /** Where the next run's reads start among the subscribed wallets (index into them, sorted). */
-  walletStart: number;
+  /**
+   * Per chain id, where the next run's reads there start among the subscribed wallets (index into them, sorted); a chain
+   * whose last run read them all has none.
+   */
+  walletStarts: Record<string, number>;
   /** Telegram asked to wait (429 retry_after) until then (unix ms). */
   pauseUntil?: number;
 }
@@ -287,7 +290,9 @@ export async function getRunState(kv: AlertsKv): Promise<RunState> {
   return {
     privateStart: int(o?.privateStart),
     groupStart: int(o?.groupStart),
-    walletStart: int(o?.walletStart),
+    walletStarts: Object.fromEntries(
+      Object.entries(o?.walletStarts && typeof o.walletStarts === 'object' ? o.walletStarts : {}).flatMap(([k, v]) => (int(v) ? [[k, int(v)]] : [])),
+    ),
     ...(typeof o?.pauseUntil === 'number' && { pauseUntil: o.pauseUntil }),
   };
 }

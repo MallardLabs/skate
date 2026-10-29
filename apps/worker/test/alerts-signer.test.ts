@@ -8,8 +8,9 @@ import type { Env } from '../src/env';
 import { forgetRpcFailures } from '../src/http';
 import { asKv, fakeKv, type FakeKv } from './fake-kv';
 
-// A contract wallet's signature is checked on the chain's signing RPC alone, the one the keeper signs from, so a
-// third-party fallback can't be the one that says a signature is good.
+// A contract wallet's signature is checked on the chain's own RPC (its first read URL), else by two other read RPCs
+// that agree, so a single third-party fallback can't be the one that says a signature is good; and never on the
+// keeper's private RPC, whose quota anyone could spend by asking for checks.
 
 const DOMAIN = 'skate.mallard.workers.dev';
 const owner = privateKeyToAccount(`0x${'42'.repeat(32)}`);
@@ -21,6 +22,8 @@ let env: Env;
 let asked: string[];
 /** Hosts that answer 503 to everything. */
 let down: Set<string>;
+/** Hosts that say the signature is bad. */
+let refuse: Set<string>;
 
 beforeEach(() => {
   kv = fakeKv();
@@ -30,10 +33,11 @@ beforeEach(() => {
     TELEGRAM_WEBHOOK_SECRET: 'webhook-s3cret',
     TELEGRAM_BOT_USERNAME: 'SkateAlertsBot',
     TESTNET_RPC_URL: 'https://first.test,https://fallback.test',
-    BASE_SEPOLIA_RPC_URL: 'https://base-first.test,https://base-fallback.test',
+    BASE_SEPOLIA_RPC_URL: 'https://base-first.test,https://base-a.test,https://base-b.test',
   };
   asked = [];
   down = new Set();
+  refuse = new Set();
   resetIsolateLimits();
   forgetRpcFailures();
   // Every RPC answers that the Safe has code and that its signature is good.
@@ -45,7 +49,7 @@ beforeEach(() => {
     const answer = (x: { id: number; method: string }) => ({
       jsonrpc: '2.0',
       id: x.id,
-      result: x.method === 'eth_getCode' ? '0x6080604052' : encodeAbiParameters([{ type: 'bool' }], [true]),
+      result: x.method === 'eth_getCode' ? '0x6080604052' : encodeAbiParameters([{ type: 'bool' }], [!refuse.has(host)]),
     });
     return Response.json(Array.isArray(c) ? c.map(answer) : answer(c));
   });
@@ -64,29 +68,29 @@ async function linkAsSafe(chainId: number): Promise<number> {
 }
 
 describe("a contract wallet's signature", () => {
-  it('is checked on the first-party RPC of Robinhood Chain testnet', async () => {
+  it('is checked on the first RPC of Robinhood Chain testnet', async () => {
     expect(await linkAsSafe(46630)).toBe(200);
     expect(asked.every((a) => a.startsWith('first.test '))).toBe(true);
   });
 
-  it("isn't accepted from a fallback RPC when the first-party one is down", async () => {
+  it("isn't accepted from a lone fallback RPC when the first one is down", async () => {
     down.add('first.test');
     expect(await linkAsSafe(46630)).toBe(503);
-    expect(asked.filter((a) => a.startsWith('fallback.test '))).toEqual([]);
     expect([...kv.store.keys()].filter((k) => k.startsWith('link:'))).toEqual([]);
   });
 
-  it('is checked with KEEPER_RPC_URL when one is set, as the keeper signs', async () => {
+  it("never spends the keeper's private RPC (KEEPER_RPC_URL) on a check", async () => {
     env = { ...env, KEEPER_RPC_URL: 'https://keeper.test' };
     expect(await linkAsSafe(46630)).toBe(200);
-    expect(asked.every((a) => a.startsWith('keeper.test '))).toBe(true);
+    expect(asked.filter((a) => a.startsWith('keeper.test '))).toEqual([]);
   });
 
-  it("is checked on Base Sepolia's first RPC alone, so naming that chain buys no weaker check", async () => {
+  it("on Base Sepolia, takes two fallbacks that agree when the first RPC is down, and refuses when they don't", async () => {
     expect(await linkAsSafe(84532)).toBe(200);
     expect(asked.every((a) => a.startsWith('base-first.test '))).toBe(true);
     down.add('base-first.test');
+    expect(await linkAsSafe(84532)).toBe(200);
+    refuse.add('base-b.test');
     expect(await linkAsSafe(84532)).toBe(503);
-    expect(asked.filter((a) => a.startsWith('base-fallback.test '))).toEqual([]);
   });
 });
