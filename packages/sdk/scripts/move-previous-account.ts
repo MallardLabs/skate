@@ -6,7 +6,7 @@
  *
  *   set -a; . contracts/.env.demo; set +a; MOVE_PK=$DEMO_PK pnpm --filter @skate/sdk exec tsx scripts/move-previous-account.ts
  */
-import { createPublicClient, createWalletClient, encodeFunctionData, http, type Hex, type PublicClient } from "viem";
+import { createPublicClient, createWalletClient, encodeFunctionData, type Hex, type PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   accountFactoryAbi,
@@ -22,11 +22,12 @@ import {
   robinhoodTestnet,
   type TxRequest,
 } from "../src";
+import { testnetTransport } from "./testnet-rpc";
 
 const pk = process.env.MOVE_PK as Hex | undefined;
 if (!pk) throw new Error("Set MOVE_PK");
 const signer = privateKeyToAccount(pk);
-const transport = http(process.env.RH_TESTNET_RPC_URL ?? robinhoodTestnet.rpcUrls.default.http[0]);
+const transport = testnetTransport();
 const client = createPublicClient({ chain: robinhoodTestnet, transport, pollingInterval: 500 }) as PublicClient;
 const wallet = createWalletClient({ chain: robinhoodTestnet, transport, account: signer });
 const d = getDeployment(robinhoodTestnet.id);

@@ -91,7 +91,7 @@ async function readStatus(env: Env): Promise<KeeperFeedStatus[]> {
   const { feeds, testnetBlockTimestamp } = await readFeeds(env, { testnet, mainnet });
   const nowMs = Date.now();
   const nowS = Math.floor(nowMs / 1000);
-  // Testnet staleness is judged the way SkateOracleSwapper does: against block.timestamp, not wall time.
+  // Testnet staleness is judged as the SDK and the account factory judge it: against block.timestamp, not wall time.
   const testnetNowS = testnetBlockTimestamp !== null ? Number(testnetBlockTimestamp) : nowS;
   return feeds.map((f) => ({
     feed: f.key,

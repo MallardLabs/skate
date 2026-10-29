@@ -8,7 +8,7 @@ import { base } from 'viem/chains';
 import { cacheGet, cachePut } from '../cache';
 import type { Env } from '../env';
 import { runChunks } from '../chunks/run';
-import { keeperTransport, rpcList, shortError } from '../keeper/chain';
+import { agreedValue, keeperTransport, rpcList, shortError } from '../keeper/chain';
 import { BASE_SEPOLIA, chainSigningSender, keeperChain } from '../keeper/chains';
 import { runTrims } from '../trims/run';
 import { DEFAULT_BASE_RPC, DEFAULT_BASE_SEPOLIA_RPC } from '../keeper/config';
@@ -91,84 +91,150 @@ export async function runMirrorChain(env: Env): Promise<void> {
   }
 }
 
-/** Mainnet's side of one market: feed round, totals accrued to now, borrow rate, and the B20 multiplier. */
+/** Mainnet's side of one market, each part as the mainnet RPCs agree on it, or an Error saying why they don't. */
 interface MainnetMarket {
-  round: Round | null;
+  round: Round | Error;
+  /** Supply and borrow accrued to now, and the borrow rate, all read at one block. */
+  totals: Totals | Error;
+  /** A B20 stock's multiplier; null for any other token. */
+  multiplier: bigint | Error | null;
+}
+
+interface Totals {
   supply: bigint;
   borrow: bigint;
   rate: bigint;
-  multiplier: bigint | null;
 }
 
-/** Each mainnet market's params never change: read once per isolate. */
+/** One mainnet RPC's reads at the shared block; undefined where a read failed. */
+interface MainnetView {
+  loanRound?: Round;
+  markets: Map<string, { round?: Round; totals?: Totals; multiplier?: bigint }>;
+}
+
+/** Each mainnet market's params never change: read once per isolate, where the mainnet RPCs agree on them. */
 const mainnetParams = new Map<string, readonly [Address, Address, Address, Address, bigint]>();
 
-async function readMainnet(client: PublicClient, d: SkateDeployment, now: bigint): Promise<{ markets: Map<string, MainnetMarket>; loanRound: Round | null }> {
+/**
+ * A mainnet RPC further than this under the freshest head (a minute of Base's blocks) is left out: its old state
+ * neither holds the others back nor gets copied.
+ */
+const MAINNET_LAG_BLOCKS = 30n;
+/** The shared block sits this far under the heads, so every node behind a load-balanced RPC has it. */
+const MAINNET_MARGIN_BLOCKS = 2n;
+
+const roundKey = (r: Round) => `${r.answer}:${r.updatedAt}`;
+const totalsKey = (t: Totals) => `${t.supply}:${t.borrow}:${t.rate}`;
+
+/**
+ * Mainnet's side of every market, with the feed copy's bar: each of `urls` is read on its own, all at one block they
+ * have (under the lower of the two freshest heads), and a value counts only where two of them read it alike (one when
+ * only one is configured; keeper/chain.ts agreedValue). Read at one block, two honest RPCs a few blocks apart agree on
+ * what moves every block (totals, rates) as on what doesn't. Each RPC gets about three requests a run. Never throws:
+ * a value they don't agree on is an Error in its place, and the run copies the rest.
+ */
+async function readMainnet(urls: readonly string[], d: SkateDeployment, now: bigint): Promise<{ markets: Map<string, MainnetMarket>; loanRound: Round | Error }> {
+  const clients = urls.map((url) => createPublicClient({ chain: base, transport: keeperTransport([url], true) }) as PublicClient);
+  const ms = d.markets.filter((m) => m.mirror);
+  const [settled, paramErrors] = await Promise.all([Promise.allSettled(clients.map((c) => c.getBlockNumber())), readParams(clients, ms, d.mirror!.morpho)]);
+  const heads = settled.map((h) => (h.status === 'fulfilled' ? h.value : undefined));
+  const top = heads.reduce<bigint | undefined>((a, h) => (h !== undefined && (a === undefined || h > a) ? h : a), undefined);
+  const fresh = (h: bigint | undefined): h is bigint => h !== undefined && top !== undefined && h + MAINNET_LAG_BLOCKS >= top;
+  const freshHeads = heads.filter(fresh).sort((a, b) => (b > a ? 1 : -1));
+  const at = freshHeads.length ? freshHeads[Math.min(2, freshHeads.length) - 1]! - MAINNET_MARGIN_BLOCKS : null;
+  const views = await Promise.all(clients.map((c, i) => (at !== null && fresh(heads[i]) && heads[i]! >= at ? readView(c, d, at, now) : null)));
+  const pick = <T>(get: (v: MainnetView) => T | undefined, key?: (value: T) => string) => agreedValue(views.map((v) => (v ? get(v) : undefined)), key);
+  const markets = new Map<string, MainnetMarket>();
+  for (const m of ms) {
+    markets.set(m.symbol, {
+      round: pick((v) => v.markets.get(m.symbol)?.round, roundKey),
+      totals: paramErrors.get(m.symbol) ?? pick((v) => v.markets.get(m.symbol)?.totals, totalsKey),
+      multiplier: m.b20 ? pick((v) => v.markets.get(m.symbol)?.multiplier) : null,
+    });
+  }
+  return { markets, loanRound: pick((v) => v.loanRound, roundKey) };
+}
+
+/** The params of the markets that have none yet, from every RPC, kept where they agree. Returns why not, by symbol. */
+async function readParams(clients: PublicClient[], ms: SkateMarket[], morpho: Address): Promise<Map<string, Error>> {
+  const errors = new Map<string, Error>();
+  await Promise.all(
+    ms
+      .filter((m) => !mainnetParams.has(m.mirror!.marketId))
+      .map(async (m) => {
+        const per = await Promise.allSettled(clients.map((c) => c.readContract({ address: morpho, abi: morphoAbi, functionName: 'idToMarketParams', args: [m.mirror!.marketId] })));
+        const agreed = agreedValue(per.map((p) => (p.status === 'fulfilled' ? p.value : undefined)), (p) => p.join(':'));
+        if (agreed instanceof Error) errors.set(m.symbol, new Error(`market params: ${agreed.message}`));
+        else mainnetParams.set(m.mirror!.marketId, agreed);
+      }),
+  );
+  return errors;
+}
+
+/** One RPC's reads at `blockNumber`. A read that fails is left out, not thrown. */
+async function readView(client: PublicClient, d: SkateDeployment, blockNumber: bigint, now: bigint): Promise<MainnetView> {
   const morpho = d.mirror!.morpho;
   const ms = d.markets.filter((m) => m.mirror);
-  for (const m of ms) {
-    if (mainnetParams.has(m.mirror!.marketId)) continue;
-    mainnetParams.set(m.mirror!.marketId, await client.readContract({ address: morpho, abi: morphoAbi, functionName: 'idToMarketParams', args: [m.mirror!.marketId] }));
-  }
   // Feeds one at a time, not through Multicall3: some only answer readers they allow (deSPXA's NAV feed is "tolled":
   // its Morpho oracle and plain eth_calls, not Multicall3).
-  const round = (r: { status: string; result?: unknown }): Round | null =>
-    r.status === 'success' ? { answer: (r.result as readonly bigint[])[1]!, updatedAt: (r.result as readonly bigint[])[3]! } : null;
   const readFeed = (address: Address) =>
-    client.readContract({ address, abi: FEED_ABI, functionName: 'latestRoundData' }).then(
-      (result) => round({ status: 'success', result }),
-      () => null,
+    client.readContract({ address, abi: FEED_ABI, functionName: 'latestRoundData', blockNumber }).then(
+      (r): Round => ({ answer: r[1], updatedAt: r[3] }),
+      () => undefined,
     );
   const [loanRound, rounds, reads] = await Promise.all([
     readFeed(d.mirror!.loanFeed),
     Promise.all(ms.map((m) => readFeed(m.mirror!.feed))),
-    client.multicall({
-      allowFailure: true,
-      contracts: ms.flatMap((m) => [
-        { address: morpho, abi: morphoAbi, functionName: 'market', args: [m.mirror!.marketId] },
-        m.b20 ? { address: m.mirror!.token, abi: MIRROR_ABI, functionName: 'multiplier' } : { address: m.mirror!.token, abi: MIRROR_ABI, functionName: 'balanceOf', args: [morpho] },
-      ]) as never[],
-    }),
+    client
+      .multicall({
+        allowFailure: true,
+        blockNumber,
+        contracts: ms.flatMap((m) => [
+          { address: morpho, abi: morphoAbi, functionName: 'market', args: [m.mirror!.marketId] },
+          m.b20 ? { address: m.mirror!.token, abi: MIRROR_ABI, functionName: 'multiplier' } : { address: m.mirror!.token, abi: MIRROR_ABI, functionName: 'balanceOf', args: [morpho] },
+        ]) as never[],
+      })
+      .catch(() => null),
   ]);
-  const markets = new Map<string, MainnetMarket>();
-  const rates = await client.multicall({
-    allowFailure: true,
-    contracts: ms.map((m, i) => {
-      const [loanToken, collateralToken, oracle, irm, lltv] = mainnetParams.get(m.mirror!.marketId)!;
-      const mk = reads[i * 2]!.result as readonly bigint[] | undefined;
-      return {
+  // The rate the IRM gives each market's totals, where both its totals and its params are in hand.
+  const priced = ms.flatMap((m, i) => {
+    const mk = reads?.[i * 2];
+    const p = mainnetParams.get(m.mirror!.marketId);
+    return mk?.status === 'success' && p ? [{ m, t: mk.result as readonly bigint[], p }] : [];
+  });
+  const rates = await client
+    .multicall({
+      allowFailure: true,
+      blockNumber,
+      contracts: priced.map(({ t, p: [loanToken, collateralToken, oracle, irm, lltv] }) => ({
         address: irm,
         abi: MIRROR_ABI,
         functionName: 'borrowRateView',
         args: [
           { loanToken, collateralToken, oracle, irm, lltv },
-          mk
-            ? { totalSupplyAssets: mk[0]!, totalSupplyShares: mk[1]!, totalBorrowAssets: mk[2]!, totalBorrowShares: mk[3]!, lastUpdate: mk[4]!, fee: mk[5]! }
-            : { totalSupplyAssets: 0n, totalSupplyShares: 0n, totalBorrowAssets: 0n, totalBorrowShares: 0n, lastUpdate: 0n, fee: 0n },
+          { totalSupplyAssets: t[0]!, totalSupplyShares: t[1]!, totalBorrowAssets: t[2]!, totalBorrowShares: t[3]!, lastUpdate: t[4]!, fee: t[5]! },
         ],
-      };
-    }) as never[],
-  });
+      })) as never[],
+    })
+    .catch(() => null);
+  const view: MainnetView = { ...(loanRound && { loanRound }), markets: new Map() };
   ms.forEach((m, i) => {
-    const mk = reads[i * 2]!;
-    const rate = rates[i]!;
-    if (mk.status !== 'success' || rate.status !== 'success') return;
-    const t = mk.result as readonly bigint[];
-    const accrued = accrue(
-      { totalSupplyAssets: t[0]!, totalSupplyShares: t[1]!, totalBorrowAssets: t[2]!, totalBorrowShares: t[3]!, lastUpdate: t[4]!, fee: t[5]! },
-      rate.result as bigint,
-      now,
-    );
-    const mult = reads[i * 2 + 1]!;
-    markets.set(m.symbol, {
-      round: rounds[i] ?? null,
-      supply: accrued.totalSupplyAssets,
-      borrow: accrued.totalBorrowAssets,
-      rate: rate.result as bigint,
-      multiplier: m.b20 && mult.status === 'success' ? (mult.result as bigint) : null,
+    const k = priced.findIndex((x) => x.m === m);
+    const rate = k >= 0 ? rates?.[k] : undefined;
+    let totals: Totals | undefined;
+    if (rate?.status === 'success') {
+      const t = priced[k]!.t;
+      const accrued = accrue({ totalSupplyAssets: t[0]!, totalSupplyShares: t[1]!, totalBorrowAssets: t[2]!, totalBorrowShares: t[3]!, lastUpdate: t[4]!, fee: t[5]! }, rate.result as bigint, now);
+      totals = { supply: accrued.totalSupplyAssets, borrow: accrued.totalBorrowAssets, rate: rate.result as bigint };
+    }
+    const mult = reads?.[i * 2 + 1];
+    view.markets.set(m.symbol, {
+      ...(rounds[i] && { round: rounds[i] }),
+      ...(totals && { totals }),
+      ...(m.b20 && mult?.status === 'success' && { multiplier: mult.result as bigint }),
     });
   });
-  return { markets, loanRound };
+  return view;
 }
 
 /** The testnet side of one market. */
@@ -251,7 +317,7 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
   const account: PrivateKeyAccount = keeperAccount(pk);
   const keeper = account.address;
 
-  const mainnet = createPublicClient({ chain: base, transport: keeperTransport(rpcList(env.BASE_RPC_URL || DEFAULT_BASE_RPC, DEFAULT_BASE_RPC), true) }) as PublicClient;
+  const mainnetUrls = rpcList(env.BASE_RPC_URL || DEFAULT_BASE_RPC, DEFAULT_BASE_RPC);
   // Base Sepolia signs through its listed RPCs in order (keeper/chains.ts BASE_SEPOLIA): Base's own first.
   const { client, send } = chainSigningSender(env, account, BASE_SEPOLIA);
   const wait = async (hash: Hex) => {
@@ -281,7 +347,7 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
   let main: Awaited<ReturnType<typeof readMainnet>>;
   let test: Awaited<ReturnType<typeof readTestnet>>;
   try {
-    [main, test] = await Promise.all([readMainnet(mainnet, d, BigInt(Math.floor(Date.now() / 1000))), readTestnet(client, d, keeper, now)]);
+    [main, test] = await Promise.all([readMainnet(mainnetUrls, d, BigInt(Math.floor(Date.now() / 1000))), readTestnet(client, d, keeper, now)]);
   } catch (err) {
     return finish(`reads failed: ${shortError(err)}`);
   }
@@ -289,13 +355,13 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
   const loan = d.markets[0]!.loan;
 
   // 1. Feed rounds, the loan token's too.
-  const feeds: { market: string; feed: Address; mainnet: Round | null; testnet: Round }[] = [
+  const feeds: { market: string; feed: Address; mainnet: Round | Error; testnet: Round }[] = [
     { market: loan.symbol, feed: loan.feed, mainnet: main.loanRound, testnet: test.loanRound },
-    ...ms.map((m) => ({ market: m.symbol, feed: m.collateral.feed, mainnet: main.markets.get(m.symbol)?.round ?? null, testnet: test.markets.get(m.symbol)!.round })),
+    ...ms.map((m) => ({ market: m.symbol, feed: m.collateral.feed, mainnet: main.markets.get(m.symbol)!.round, testnet: test.markets.get(m.symbol)!.round })),
   ];
   for (const f of feeds) {
-    if (!f.mainnet) {
-      actions.push({ market: f.market, action: 'feed', error: 'mainnet feed unreadable' });
+    if (f.mainnet instanceof Error) {
+      actions.push({ market: f.market, action: 'feed', error: `mainnet feed: ${f.mainnet.message}` });
       continue;
     }
     const dec = decideFeed(f.mainnet, f.testnet, now);
@@ -303,14 +369,20 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
     await act(f.market, 'feed', f.feed, encodeFunctionData({ abi: FEED_ABI, functionName: 'setAnswer', args: [dec.answer, dec.publishedAt] }), 'feed', String(dec.answer));
   }
 
-  // 2. Borrow rates, all changed markets in one call.
+  // 2. Borrow rates, all changed markets in one call. A market whose totals the mainnet RPCs don't agree on is left
+  // as it is, its rate and position both.
+  const totals = (m: SkateMarket) => main.markets.get(m.symbol)!.totals;
+  for (const m of ms) {
+    const t = totals(m);
+    if (t instanceof Error) actions.push({ market: m.symbol, action: 'rate', error: `mainnet totals: ${t.message}` });
+  }
   const changed = ms.filter((m) => {
-    const mm = main.markets.get(m.symbol);
-    return mm && rateDiffers(mm.rate, test.markets.get(m.symbol)!.rate);
+    const t = totals(m);
+    return !(t instanceof Error) && rateDiffers(t.rate, test.markets.get(m.symbol)!.rate);
   });
   if (changed.length) {
     const rates = changed.map((m) => {
-      const r = main.markets.get(m.symbol)!.rate;
+      const r = (totals(m) as Totals).rate;
       return r < test.maxRate ? r : test.maxRate;
     });
     await act(
@@ -324,8 +396,12 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
 
   // 3. B20 multipliers.
   for (const m of ms) {
-    const want = main.markets.get(m.symbol)?.multiplier;
+    const want = main.markets.get(m.symbol)!.multiplier;
     const have = test.markets.get(m.symbol)!.multiplier;
+    if (want instanceof Error) {
+      actions.push({ market: m.symbol, action: 'multiplier', error: `mainnet multiplier: ${want.message}` });
+      continue;
+    }
     if (!m.b20 || want == null || have == null || want === have) continue;
     await act(m.symbol, 'multiplier', m.collateral.address, encodeFunctionData({ abi: MIRROR_ABI, functionName: 'updateMultiplier', args: [want] }), 'multiplier', String(want));
   }
@@ -356,9 +432,9 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
     return true;
   };
   for (const m of ms) {
-    const mm = main.markets.get(m.symbol);
+    const mm = totals(m);
     const t = test.markets.get(m.symbol)!;
-    if (!mm) continue;
+    if (mm instanceof Error) continue;
     const keeperSupply = toAssetsDown(t.supplyShares, t.state.totalSupplyAssets, t.state.totalSupplyShares);
     const keeperBorrow = toAssetsUp(t.borrowShares, t.state.totalBorrowAssets, t.state.totalBorrowShares);
     const plan = decidePosition({

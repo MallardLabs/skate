@@ -139,7 +139,7 @@ forge script script/SeedUtilization.s.sol --rpc-url https://rpc.testnet.chain.ro
 pnpm --filter @skate/sdk sync-deployments
 ```
 
-`DeploySkate` deploys cbBTC, NVDA, MSTR, syrupUSDG and spUSDG (a vault, with the vault router). Then point the worker's `FEED_*` vars at the new mock feeds and `MARKET_MAKER` at the market maker, and redeploy it. `SeedUtilization` borrows each market to 90% utilization so AdaptiveCurveIrm has a borrower; to steer rates toward mainnet's, run `SetupRateKeeper` instead (see [Testnet rates](#testnet-rates)).
+`DeploySkate` deploys cbBTC, NVDA, MSTR, syrupUSDG and spUSDG (a vault, with the vault router). Testnet already has a `deployments/46630.json`, so a redeploy over it needs `REPLACE=true`. Scripts write deployment files only with `--broadcast` (or `--resume`): a dry run leaves them as they are. Then point the worker's `FEED_*` vars at the new mock feeds and `MARKET_MAKER` at the market maker, and redeploy it. `SeedUtilization` borrows each market to 90% utilization so AdaptiveCurveIrm has a borrower; to steer rates toward mainnet's, run `SetupRateKeeper` instead (see [Testnet rates](#testnet-rates)).
 
 ### Migrating the existing deployment from the oracle swapper to Uniswap
 
@@ -167,9 +167,19 @@ Paste a `FEED_<SYMBOL>=0x…` line it logs into the worker's vars (a vault needs
 
 A first testnet spUSDG with a mock feed and a pool (market `0x82d8…17bd`, 2026-10-19) was abandoned for the vault market below: it is delisted on v7 and no longer in `deployments/46630.json`.
 
-**syrupUSDG** copies the mainnet market (docs/rates.md): 6 decimals, 91.5% LLTV (11.8x max), and the same oracle shape. Its feed is a mock "syrupUSDG / USDG Exchange Rate" (18 decimals) with USDG = 1 and no quote feed, so it is priced at NAV, never at a DEX discount. The keeper copies Chainlink's mainnet feed (`0x3bEd…dBa3`, published daily) onto it and keeps it fresh 24/7. If mainnet can't be read, it grows the feed at `SYRUP_APY` (5%) instead. Its Uniswap v4 pool copies mainnet's: 0.08% fee, tick spacing 5, about 0.06% price impact per $100k. `GET /v1/yields` returns its native APY: the mainnet feed's 30-day growth, or `SYRUP_APY` as a fallback. It is retired from Earn: the app no longer offers it, and `AddMarkets` with `RETIRE=true` delists it on the account factory. Once delisted, open loops can be reduced and closed where they are, but not opened, added to or moved into a newer account, so delist it after loops have moved to the account version that stays.
+**syrupUSDG** copies the mainnet market (docs/rates.md): 6 decimals, 91.5% LLTV (11.8x max), and the same oracle shape. Its feed is a mock "syrupUSDG / USDG Exchange Rate" (18 decimals) with USDG = 1 and no quote feed, so it is priced at NAV, never at a DEX discount. The keeper copies each round of Chainlink's mainnet feed (`0x3bEd…dBa3`, published daily) onto it with mainnet's own time, so the testnet feed is as old as mainnet's, up to a day. If mainnet can't be read, it grows the feed at `SYRUP_APY` (5%) once a day instead. Its Uniswap v4 pool copies mainnet's: 0.08% fee, tick spacing 5, about 0.06% price impact per $100k. `GET /v1/yields` returns its native APY: the mainnet feed's 30-day growth, or `SYRUP_APY` as a fallback. It is retired from Earn: the app no longer offers it, and `AddMarkets` with `RETIRE=true` delists it on the account factory. Once delisted, open loops can be reduced and closed where they are, but not opened, added to or moved into a newer account, so delist it after loops have moved to the account version that stays.
 
 **spUSDG** (Spark Savings USDG, Earn's market since 2026-10-19) mirrors mainnet, where it is an ERC-4626 vault on USDG (`0xde77…4087`) with no pool liquidity: loops deposit into it and redeem from it. On testnet it is `SkateMockSparkVault`, a SparkVault V2 stand-in (`chi`, `vsr`, `drip`, Spark's rounding) at Spark's rate, 3.80% a year, which mints the testnet USDG its yield pays out. Its Morpho market copies mainnet's: 6 decimals, 91.5% LLTV, priced by an oracle that reads the vault (`BASE_VAULT`, a 1e8-share sample, no feeds), so the price guard has no feed ages and no pool. skate9 accounts buy and sell it through `SkateVaultRouter` (contracts/src), which deposits or redeems exactly the amount the account prefunds it (sending back anything more it holds), the way UniversalRouter swaps; the SDK quotes it with the vault's previews. The mock can act like Spark's vault when it runs short of idle USDG (`setStrictLiquidity`, `take`): sales revert "SparkVault/insufficient-liquidity", and the SDK refuses to plan them (`VaultLiquidityError`), so the app points to closing with USDG from the wallet. The worker copies Spark's mainnet `vsr` onto the testnet vault when it changes, and `GET /v1/yields` returns that rate (or `SPUSDG_APY`).
+
+### Holiday closures
+
+Keeper chunk fills on stock markets stop on weekends, and on the holidays and early closes the account factory lists (`setClosures`). `SetClosures` builds that list from NYSE's calendar (`nyseClosures` in `script/SetClosures.s.sol`) and sends every closure that hasn't ended; run by anyone but the factory's owner, it prints the call for the owner instead. `setClosures` replaces the whole list and holds 16. From v10 keeper fills on stock markets stop once the last closure ends (`calendarEnd`), and the worker warns the operator daily from 30 days before, so add the next year's dates and run it again in time, on both testnets. A new factory starts with the calendar (`DeployAccounts`):
+
+```bash
+cd contracts
+forge script script/SetClosures.s.sol --rpc-url https://rpc.testnet.chain.robinhood.com --broadcast --account skate-deployer --sender 0x48b8dEC6329b6514a56BF98aC2188602D4709cF7
+forge script script/SetClosures.s.sol --rpc-url https://sepolia.base.org --broadcast --account skate-deployer --sender 0x48b8dEC6329b6514a56BF98aC2188602D4709cF7
+```
 
 ## Testnet rates
 

@@ -522,6 +522,28 @@ abstract contract BaseMirror is SkateSystem {
 
     /* DEPLOYMENT FILE */
 
+    /// @notice Serializes the Base-only fields of `json` (deployments/84532.json as it is) ahead of writeDeployment, so
+    /// a script that rewrites the file, like DeployAccounts replacing the account factory, keeps them.
+    function keepBaseFields(string memory json, MarketDeployment[] memory markets) internal {
+        VM.serializeString("root", "loanSymbol", VM.parseJsonString(json, ".loanSymbol"));
+        VM.serializeString("root", "irmKind", VM.parseJsonString(json, ".irmKind"));
+        VM.serializeAddress("root", "faucet", VM.parseJsonAddress(json, ".faucet"));
+        VM.serializeAddress("root", "mirrorRouter", VM.parseJsonAddress(json, ".mirrorRouter"));
+        VM.serializeUint("root", "mirrorChainId", VM.parseJsonUint(json, ".mirrorChainId"));
+        VM.serializeAddress("root", "mirrorMorpho", VM.parseJsonAddress(json, ".mirrorMorpho"));
+        VM.serializeAddress("root", "mirrorLoanFeed", VM.parseJsonAddress(json, ".mirrorLoanFeed"));
+        VM.serializeUint("root", "b20PolicyId", VM.parseJsonUint(json, ".b20PolicyId"));
+        for (uint256 i; i < markets.length; ++i) {
+            string memory symbol = markets[i].token.symbol();
+            string memory k = string.concat("market:", symbol);
+            string memory at = string.concat(".markets.", symbol, ".");
+            VM.serializeBool(k, "b20", VM.parseJsonBool(json, string.concat(at, "b20")));
+            VM.serializeBytes32(k, "mirrorMarketId", VM.parseJsonBytes32(json, string.concat(at, "mirrorMarketId")));
+            VM.serializeAddress(k, "mirrorFeed", VM.parseJsonAddress(json, string.concat(at, "mirrorFeed")));
+            VM.serializeAddress(k, "mirrorToken", VM.parseJsonAddress(json, string.concat(at, "mirrorToken")));
+        }
+    }
+
     /// @notice Writes deployments/84532.json: the usual file plus the loan token's symbol, the faucet, the IRM's kind
     /// and each market's mainnet source, which the worker's mirror keeper reads.
     function writeBaseDeployment(

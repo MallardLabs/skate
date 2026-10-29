@@ -11,7 +11,7 @@ import {
   tokenAbi,
   type AccountVersion,
 } from "./abis";
-import { chainProfile } from "./chains";
+import { chainProfile, robinhoodTestnet } from "./chains";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { accrue, rateToApy, supplyApy, toAssetsUp, utilization, type MarketState } from "./math";
 import { oraclePriceToUsd } from "./position";
@@ -19,11 +19,17 @@ import { priceDeviationBps, readPoolSqrtPrice, sqrtPriceToOraclePrice } from "./
 
 /**
  * A collateral price older than this looks "frozen" on Robinhood Chain (other chains: chainProfile's feedStaleAfterS):
- * tokenized stocks outside US market hours, or a lagging feed. Only
- * a hint for the app's notices: whether a position may grow is the account factory's on-chain price guard
- * (`openCheck`), which allows each feed its own heartbeat (a day, or 100 hours for a stock over a long weekend).
+ * past its feed's 24 h heartbeat and 2 h of grace, so a feed that stopped publishing. Only a hint for the app's
+ * notices: whether a position may grow is the account factory's on-chain price guard (`openCheck`), which allows each
+ * feed its own heartbeat (a day, or 100 hours for a stock over a long weekend). Market hours are not this: a closed
+ * stock market's price is just as old as its last round, which the app takes from the session calendar.
  */
-export const FEED_STALE_AFTER_S = 30 * 60;
+export const FEED_STALE_AFTER_S = chainProfile(robinhoodTestnet.id).feedStaleAfterS;
+
+/** Whether a feed round published at `updatedAt` looks frozen at block time `now` on `chainId` (feedStaleAfterS). */
+export function feedLooksStale(chainId: number | undefined, now: bigint, updatedAt: bigint): boolean {
+  return Number(now - updatedAt) > chainProfile(chainId).feedStaleAfterS;
+}
 
 /**
  * Whether a position may grow on a market right now, per the account factory's `checkOpen` (the same check every open
@@ -69,7 +75,7 @@ export interface MarketSnapshot {
   priceUsd: number;
   /** Collateral feed's last publish time (unix seconds); the snapshot's own time for a vault market, always current. */
   priceUpdatedAt: number;
-  /** True when the collateral price is older than FEED_STALE_AFTER_S (e.g. stock market closed): a notice hint. */
+  /** True when the collateral price is past its feed's heartbeat (feedLooksStale): a notice hint, not market hours. */
   priceStale: boolean;
   /** Whether a position may grow right now (the factory's on-chain price guard), or null where there is none. */
   openCheck: OpenCheck | null;
@@ -265,7 +271,7 @@ export async function readMarketSnapshot(
     oraclePrice,
     priceUsd: oraclePriceToUsd(market, oraclePrice),
     priceUpdatedAt: Number(priceUpdatedAt),
-    priceStale: Number(block.timestamp - priceUpdatedAt) > chainProfile(client.chain?.id).feedStaleAfterS,
+    priceStale: feedLooksStale(client.chain?.id, block.timestamp, priceUpdatedAt),
     openCheck,
     guard,
     swapFeeBps,

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
@@ -127,8 +127,53 @@ type Git = (...args: string[]) => string;
 const runGit: Git = (...args) =>
   execFileSync("git", args, { cwd: fileURLToPath(new URL(".", import.meta.url)), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 
-/** What reaches the bundle: the app, the SDK, the worker's shared code, and the root manifest and lockfile (overrides). */
-const SOURCES = [".", "../../packages/sdk", "../../apps/worker/src", "../../package.json", "../../pnpm-lock.yaml", "../../pnpm-workspace.yaml"];
+/**
+ * What reaches the bundle: the app, the SDK, the worker's shared code, the root manifest and lockfile (overrides), the
+ * legal pages' text and the deployment files the docs read. stampCoversBundle fails a build that bundles anything else.
+ */
+const SOURCES = [
+  ".",
+  "../../packages/sdk",
+  "../../apps/worker/src",
+  "../../package.json",
+  "../../pnpm-lock.yaml",
+  "../../pnpm-workspace.yaml",
+  "../../docs/legal",
+  "../../contracts/deployments/46630.json",
+  "../../contracts/deployments/46630.lab.json",
+];
+
+/**
+ * Files a build bundles from outside SOURCES (node_modules aside), relative to the app: a change to one wouldn't mark
+ * the stamp dirty. `ids` are the module ids the bundler read, as absolute paths (a query like ?raw is dropped).
+ */
+export function unstamped(ids: Iterable<string>, app = fileURLToPath(new URL(".", import.meta.url))): string[] {
+  const under = (dir: string, file: string) => {
+    const r = relative(dir, file);
+    return r === "" || (!r.startsWith("..") && !isAbsolute(r));
+  };
+  const roots = SOURCES.map((s) => resolve(app, s));
+  const out = new Set<string>();
+  for (const id of ids) {
+    if (id.startsWith("\0")) continue; // virtual: no file
+    const file = id.replace(/[?#].*$/, "");
+    if (!isAbsolute(file) || /[\\/]node_modules[\\/]/.test(file)) continue;
+    if (!roots.some((r) => under(r, file))) out.add(relative(app, file).split(sep).join("/"));
+  }
+  return [...out].sort();
+}
+
+/** A build stops when it bundles a file the stamp doesn't cover (unstamped): add it to SOURCES. */
+function stampCoversBundle(): Plugin {
+  return {
+    name: "skate9-stamp-covers-bundle",
+    apply: "build",
+    generateBundle() {
+      const strays = unstamped(this.getModuleIds());
+      if (strays.length) this.error(`The bundle takes files the release stamp doesn't cover (SOURCES in vite.config.ts): ${strays.join(", ")}`);
+    },
+  };
+}
 
 /** The commit being built, with "-dirty" when any of SOURCES has uncommitted changes; "unknown" without git. */
 export function gitCommit(git: Git = runGit): string {
@@ -161,6 +206,7 @@ export default defineConfig(({ command, mode }) => {
       tailwindcss(),
       pageMeta(),
       devKeyGuard(devKey !== ""),
+      stampCoversBundle(),
     ],
     define: {
       // The dev-key wallet's throwaway key (e.g. in a gitignored .env.lab.local). Not VITE_-prefixed, so it never lands

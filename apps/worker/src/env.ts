@@ -22,8 +22,6 @@ export interface Env {
   FEED_CBBTC?: string;
   FEED_SYRUPUSDG?: string;
   FEED_USDG?: string;
-  /** While a market is open, re-stamp unchanged testnet feeds this often (seconds, default 300). */
-  KEEPER_REFRESH_SECONDS?: string;
   /**
    * syrupUSDG's yield (decimal APY, e.g. "0.05"). Only used when the mainnet exchange rate can't be read: the keeper then
    * grows the testnet syrupUSDG feed at this rate so it keeps accruing. Defaults to DEFAULT_SYRUP_APY.

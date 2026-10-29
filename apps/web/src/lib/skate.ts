@@ -313,6 +313,8 @@ export interface PositionView {
   tradeFeeBps: number | null;
   /** One per market and holder, and the Portfolio's `?m` link: the market's symbol for the current holder. */
   key: string;
+  /** A trim contract the account still authorizes besides the one it answers to (TrimState.held; withOwnTrims). */
+  heldTrims?: TrimParams;
 }
 
 /** One market's views: the current holder's, always, and every other holder with something there. */
@@ -573,6 +575,12 @@ export interface TrimState {
    * isn't the deployment's pinned one. The account's trims sync to it, and its trim line is that contract's.
    */
   own?: TrimParams | null;
+  /**
+   * The contract the account authorized, when it isn't the one its position answers to: its factory listed another,
+   * or none, since the account last synced. Repaying and withdrawing don't sync, so it can still trim at its own line
+   * until someone calls syncTrims.
+   */
+  held?: TrimParams;
 }
 
 /** The trim contract an account's position answers to: its own factory's (TrimState.own), else the snapshot's. */
@@ -589,9 +597,14 @@ export const trimsOn = (s: TrimState | undefined, snap: Pick<MarketSnapshot, "tr
   return !!s && !s.off && !!t && !!s.trimmer && s.trimmer.toLowerCase() === t.address.toLowerCase();
 };
 
-/** `view` with the trims its holder answers to, so where trims start shows that contract's line. */
-export const withOwnTrims = <V extends { snap: MarketSnapshot }>(view: V, s: TrimState | undefined): V =>
-  s?.own === undefined ? view : { ...view, snap: { ...view.snap, trims: s.own } };
+/**
+ * `view` with the trims its holder answers to, so where trims start shows that contract's line, and the contract it
+ * still authorizes besides (TrimState.held), which a no-sale withdrawal stays under too.
+ */
+export const withOwnTrims = <V extends { snap: MarketSnapshot }>(view: V, s: TrimState | undefined): V & { heldTrims?: TrimParams } => {
+  const v = s?.held ? { ...view, heldTrims: s.held } : view;
+  return s?.own === undefined ? v : { ...v, snap: { ...v.snap, trims: s.own } };
+};
 
 /**
  * A fresh snapshot for a build on `view`: with the trim contract withOwnTrims gave the view when it's an older
@@ -622,11 +635,19 @@ export async function readTrimState(
     client.readContract({ address: account, abi: accountAbi, functionName: "trimsOff", args: [market.id] }),
     factory ? client.readContract({ address: factory, abi: accountFactoryAbi, functionName: "trimmerFor", args: [market.params] }) : undefined,
   ]);
+  const params = async (address: Address): Promise<TrimParams> => {
+    const p = await client.readContract({ address, abi: preLiquidationAbi, functionName: "preLiquidationParams" });
+    return { address, preLltv: p.preLltv, preLCF1: p.preLCF1, preLCF2: p.preLCF2, preLIF1: p.preLIF1, preLIF2: p.preLIF2 };
+  };
   const s: TrimState = { trimmer: trimmer.toLowerCase() === ZERO_ADDRESS ? null : trimmer, off };
-  if (named === undefined || named.toLowerCase() === market.preLiquidation?.toLowerCase()) return s;
-  if (named.toLowerCase() === ZERO_ADDRESS) return { ...s, own: null };
-  const p = await client.readContract({ address: named, abi: preLiquidationAbi, functionName: "preLiquidationParams" });
-  return { ...s, own: { address: named, preLltv: p.preLltv, preLCF1: p.preLCF1, preLCF2: p.preLCF2, preLIF1: p.preLIF1, preLIF2: p.preLIF2 } };
+  // The account's record is what it authorized on Morpho (only its own sync changes either), so no isAuthorized read.
+  const answers = (named ?? market.preLiquidation ?? ZERO_ADDRESS).toLowerCase();
+  const pinned = named === undefined || named.toLowerCase() === market.preLiquidation?.toLowerCase();
+  const [held, own] = await Promise.all([
+    s.trimmer && s.trimmer.toLowerCase() !== answers ? params(s.trimmer) : undefined,
+    pinned ? undefined : named.toLowerCase() === ZERO_ADDRESS ? null : params(named),
+  ]);
+  return { ...s, ...(own !== undefined && { own }), ...(held && { held }) };
 }
 
 /** `account`'s TrimState on `market`; with `factory`, through that older factory's trim contract (readTrimState). */

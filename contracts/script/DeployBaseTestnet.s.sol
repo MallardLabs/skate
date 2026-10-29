@@ -12,7 +12,8 @@ import {BaseMirror} from "./BaseMirror.sol";
 ///   B20_POLICY_ID=<id it logged> KEEPER=<worker keeper> forge script script/DeployBaseTestnet.s.sol \
 ///     --rpc-url https://sepolia.base.org --broadcast --slow --account skate-deployer --sender <deployer>
 /// Optional env: BASE_RPC_URL (Base mainnet, read for each market's params, prices, supply, rate and multiplier;
-/// default https://mainnet.base.org), B20_SALT (default 1; change it to redeploy the B20 tokens at new addresses).
+/// default https://mainnet.base.org), B20_SALT (default 1; change it to redeploy the B20 tokens at new addresses),
+/// REPLACE=true to replace the existing deployments/84532.json.
 contract DeployBaseTestnet is Script, BaseMirror {
     function createPolicy() external {
         vm.startBroadcast();
@@ -25,12 +26,13 @@ contract DeployBaseTestnet is Script, BaseMirror {
         address deployer = msg.sender;
         address keeper = vm.envOr("KEEPER", deployer);
         require(vm.envOr("B20_POLICY_ID", uint256(0)) != 0, "create the policy first: --sig createPolicy()");
+        requireNoDeploymentFile();
 
         uint256 deployedAt = block.number;
         vm.startBroadcast();
         (Deployment memory d, Mirror memory x) = deployBaseMirror(deployer, keeper, baseMirrorMarkets());
         vm.stopBroadcast();
 
-        console2.log("Wrote", writeBaseDeployment(d, x, deployedAt, deployer, keeper));
+        writeBaseDeployment(d, x, deployedAt, deployer, keeper);
     }
 }

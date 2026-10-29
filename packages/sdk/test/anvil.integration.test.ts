@@ -142,8 +142,8 @@ describe.skipIf(!reachable)("Skate on anvil", () => {
 
   beforeAll(async () => {
     const { encodeFunctionData, parseAbi } = await import("viem");
-    // Anvil has no keeper, so feeds go stale 30 min after the last update and the snapshot reports the market closed.
-    // Re-stamp every feed at the current block time with anvil's deployer (the feeds' updater) to keep tests deterministic.
+    // Anvil has no keeper, so feeds keep their deploy time and age from there. Re-stamp every feed at the current block
+    // time with anvil's deployer (the feeds' updater) to keep tests deterministic.
     const deployer = createWalletClient({
       chain: localAnvil,
       transport,

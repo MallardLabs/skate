@@ -183,6 +183,17 @@ contract V9ScriptsTest is Test, SkateSystem {
         assertEq(d.accountFactory.guardOf(d.markets[v].id).poolId, bytes32(0));
     }
 
+    // v10: a new factory starts with the NYSE calendar from now on, since keeper fills on session markets stop once its
+    // calendar runs out.
+    function test_v10_newFactoryStartsWithTheCalendar() public {
+        vm.warp(1_793_145_600); // 2026-10-28 00:00 UTC
+        Deployment memory d = deploySkate(address(this), defaultCollaterals(120_000e8, 180e8, 400e8));
+        SkateAccountFactory.Closure[] memory list = nyseClosures();
+        assertEq(d.accountFactory.closures().length, list.length);
+        assertEq(d.accountFactory.calendarEnd(), list[list.length - 1].until);
+        assertFalse(d.accountFactory.sessionClosed(), "a Wednesday in session");
+    }
+
     // Off a testnet the factory needs Uniswap's PoolManager for its pool checks.
     function test_L52_noPoolManagerRefusedOffTestnet() public {
         Deployment memory d = _deployment();

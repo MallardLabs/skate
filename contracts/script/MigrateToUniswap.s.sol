@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 pragma solidity 0.8.28;
 
-import {Script, console2} from "forge-std/Script.sol";
+import {Script} from "forge-std/Script.sol";
 import {SkateSystem} from "./SkateSystem.sol";
 import {SkateMockToken} from "../src/mocks/SkateMockToken.sol";
 import {SkateMarketMaker} from "../src/mocks/SkateMarketMaker.sol";
@@ -53,17 +53,13 @@ contract MigrateToUniswap is Script, SkateSystem {
         vm.stopBroadcast();
 
         // Keep the original deployment block: the activity log scans Morpho events from there.
-        path = writeDeployment(
+        writeDeployment(
             d,
             vm.parseJsonUint(json, ".deployedAtBlock"),
             vm.parseJsonAddress(json, ".deployer"),
             vm.parseJsonAddress(json, ".keeper")
         );
-        console2.log("Wrote", path);
-        if (hasLab) {
-            vm.writeJson(marketJson(lab), labPath);
-            console2.log("Wrote", labPath);
-        }
+        if (hasLab) saveJson(marketJson(lab), labPath, "");
     }
 
     /// @dev Pool settings for the LAB market: NVDA's.

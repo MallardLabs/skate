@@ -179,8 +179,8 @@ interface KeeperStatusResponse {
 }
 
 /**
- * The worker's view of Robinhood's 24/5 stock schedule. Informational only: the on-chain `priceStale` flag stays the
- * source of truth for the swap surcharge. Silently absent when the worker isn't reachable.
+ * The worker's view of Robinhood's 24/5 stock schedule. Informational only: what an account may do comes from the
+ * factory's price guard (`openCheck`). Silently absent when the worker isn't reachable.
  */
 export function useKeeperStatus() {
   return useQuery({

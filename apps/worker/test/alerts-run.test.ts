@@ -13,7 +13,7 @@ vi.mock('../src/alerts/chain', () => ({
     byAddress: new Map(addresses.map((a) => [a, health.positions.get(a) ?? []])),
     errors: [],
   }),
-  readOpenPositions: async () => [],
+  readOpenPositions: async () => ({ positions: [], incomplete: false }),
 }));
 
 const { REMIND_AFTER_MS } = await import('../src/alerts/config');

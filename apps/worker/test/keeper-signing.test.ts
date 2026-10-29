@@ -182,7 +182,7 @@ describe('a feed the operator set by hand', () => {
     s.rounds.set(lc(FEED), { answer: 125_000n * 10n ** 8n, updatedAt: s.now - 400n });
     vi.stubGlobal('fetch', fakeFetch(s, { [PRIMARY]: {}, [MAINNET]: {} }));
     const first = await runKeeper(env(kv));
-    expect(first.results.find((r) => r.feed === 'CBBTC')).toMatchObject({ action: 'updated', reason: 'refresh' });
+    expect(first.results.find((r) => r.feed === 'CBBTC')).toMatchObject({ action: 'updated', reason: 'new round' });
     s.sent.length = 0;
     s.rounds.set(CBBTC_MAINNET, { answer: 126_250n * 10n ** 8n, updatedAt: s.now - 5n });
     await runKeeper(env(kv));

@@ -35,14 +35,27 @@ export function alertsChains(): { chain: KeeperChain; d: SkateDeployment }[] {
 /** Folds concurrent reads into Multicall3 calls (a few hundred position reads per call). */
 const MULTICALL = { multicall: { batchSize: 32_768 } };
 
-/** A chain's client for the alerts cron: the keeper's transport over its read RPCs, with its retries. */
+/**
+ * A chain's client for the alerts cron: the keeper's transport over its read RPCs, with its retries. Health readings
+ * trust that list, as every display read does: the operator chose those providers, and a reading signs nothing.
+ */
 export function alertsClient(env: Env, chain: KeeperChain = ROBINHOOD_TESTNET): PublicClient {
   return createPublicClient({ chain: chain.chain, transport: keeperTransport(chain.readUrls(env)), batch: MULTICALL }) as PublicClient;
 }
 
-/** A chain's client for reads a request waits on (/status, link signatures): no retries (see publicTransport). */
+/** A chain's client for reads a request waits on (/status): no retries (see publicTransport), the same trust as above. */
 export function alertsReader(env: Env, chain: KeeperChain = ROBINHOOD_TESTNET): PublicClient {
   return createPublicClient({ chain: chain.chain, transport: publicTransport(chain.readUrls(env).join(',')), batch: MULTICALL }) as PublicClient;
+}
+
+/**
+ * A client over one of `chain`'s read RPCs (`url`) alone, with no retries, for deciding whether a contract wallet signed
+ * (ERC-1271, ERC-6492). routes.ts signatureValid takes the chain's own RPC's answer (the first read URL), else two of
+ * the others agreeing, so no single third-party fallback says yes. Never the keeper's private RPC: anyone can ask for a
+ * check, and that quota is the keeper's.
+ */
+export function alertsVerifier(url: string, chain: KeeperChain = ROBINHOOD_TESTNET): PublicClient {
+  return createPublicClient({ chain: chain.chain, transport: publicTransport(url) }) as PublicClient;
 }
 
 /**
@@ -141,6 +154,12 @@ function toHealth(snap: MarketSnapshot, p: UserPosition): PositionHealth {
   };
 }
 
+export interface OpenPositions {
+  positions: PositionHealth[];
+  /** Some market couldn't be read, so a position may be missing from `positions`. */
+  incomplete: boolean;
+}
+
 /**
  * Open positions of a wallet (any holder) on every chain alerts watch, for /status. Throws when nothing could be read.
  * `deps` reads one deployment through one client instead (tests).
@@ -149,12 +168,12 @@ export async function readOpenPositions(
   env: Env,
   wallet: Address,
   deps: { client?: PublicClient; deployment?: SkateDeployment } = {},
-): Promise<PositionHealth[]> {
+): Promise<OpenPositions> {
   const targets = deps.deployment ? [{ chain: ROBINHOOD_TESTNET, d: deps.deployment }] : alertsChains();
   if (!targets.length) throw new Error(`no Skate deployment for chains ${ALERTS_CHAIN_IDS.join(', ')}`);
   const reads = await Promise.all(targets.map(({ chain, d }) => readHealth(deps.client ?? alertsReader(env, chain), d, [wallet], chain)));
   const all = reads.flatMap((r) => r.byAddress.get(wallet) ?? []);
   const errors = reads.flatMap((r) => r.errors);
   if (!all.length && errors.length) throw new Error(errors[0]);
-  return all.filter((p) => p.open);
+  return { positions: all.filter((p) => p.open), incomplete: errors.length > 0 };
 }

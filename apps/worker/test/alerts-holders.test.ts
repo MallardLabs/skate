@@ -89,7 +89,8 @@ describe('readHealth', () => {
 describe('readOpenPositions (/status)', () => {
   it("lists the account's open positions", async () => {
     const client = fakeClient({ positions: { [lower(ACCOUNT)]: { [M1.id]: at(M1, 1.2) } } });
-    const open = await readOpenPositions({}, WALLET, { client, deployment: deployment() });
-    expect(open.map((p) => p.symbol)).toEqual([M1.symbol]);
+    const { positions, incomplete } = await readOpenPositions({}, WALLET, { client, deployment: deployment() });
+    expect(positions.map((p) => p.symbol)).toEqual([M1.symbol]);
+    expect(incomplete).toBe(false);
   });
 });

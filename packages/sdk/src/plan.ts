@@ -102,7 +102,8 @@ export interface ProtectionOptions {
   accountVersion?: AccountVersion;
   /**
    * Price age in seconds past which the price counts as stale. Default: the account factory's price guard (the
-   * snapshot's `openCheck`, the same check the account runs on-chain), or the 30-minute `priceStale` without one.
+   * snapshot's `openCheck`, the same check the account runs on-chain), or `priceStale` (the chain's feed heartbeat
+   * plus grace) without one.
    */
   maxStalenessSeconds?: number;
   /**
@@ -141,7 +142,7 @@ export function worstCaseEquityLossBps(swapToEquity: number, o: ProtectionOption
 
 /**
  * Throws StalePriceError (or, on a delisted market, a plain error) when the price can't be used: the account factory's
- * price guard says so (`openCheck`), or, without one, the 30-minute `priceStale`, or past `maxStalenessSeconds`.
+ * price guard says so (`openCheck`), or, without one, `priceStale`, or past `maxStalenessSeconds`.
  */
 export function assertFreshPrice(
   snap: MarketSnapshot,

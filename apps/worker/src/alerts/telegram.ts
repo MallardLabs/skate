@@ -46,8 +46,8 @@ export function verifyWebhookSecret(header: string | null, secret: string): bool
 
 export interface UpdateDeps {
   kv: AlertsKv;
-  /** Open positions of `address`, for /status. Throws when the chain can't be read. */
-  readPositions(address: Address): Promise<PositionHealth[]>;
+  /** Open positions of `address`, for /status, and whether some market couldn't be read. Throws when none could. */
+  readPositions(address: Address): Promise<{ positions: PositionHealth[]; incomplete: boolean }>;
 }
 
 /**
@@ -96,7 +96,8 @@ export async function handleUpdate(update: TelegramUpdate, deps: UpdateDeps, now
         await putSubscription(deps.kv, sub, nowMs).catch(() => undefined);
       }
       try {
-        return reply(chatId, statusMessage(sub.address, sub.threshold, await deps.readPositions(sub.address)));
+        const { positions, incomplete } = await deps.readPositions(sub.address);
+        return reply(chatId, statusMessage(sub.address, sub.threshold, positions, incomplete));
       } catch {
         return reply(chatId, MESSAGES.readFailed);
       }

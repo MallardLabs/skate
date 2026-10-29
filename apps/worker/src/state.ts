@@ -59,22 +59,26 @@ export function pageOrder(start: number, pages: number): number[] {
 }
 
 /**
- * Where the next run starts: the page the budget ran out on, so it picks up there, unless that was the page it started
- * on (one page eats the whole budget), then the one after; after a full pass, one page on, so the start keeps moving.
+ * Where the next run starts: the page it stopped on, so it picks up there; after a full pass, one page on, so the start
+ * keeps moving. A run that stopped on the page it started on moves one on when that page failed (else one page that
+ * can't be read would hold the rotation there), but stays when it never got to read it (`unreached`: the budget was
+ * spent before the rotation began), so no page is passed over unread.
  */
-export function nextStart(start: number, stoppedAt: number | null, pages: number): number {
+export function nextStart(start: number, stoppedAt: number | null, pages: number, unreached = false): number {
   if (pages <= 0) return 0;
-  if (stoppedAt === null || stoppedAt === start) return (start + 1) % pages;
+  if (stoppedAt === null) return (start + 1) % pages;
+  if (stoppedAt === start) return unreached ? start : (start + 1) % pages;
   return stoppedAt;
 }
 
 /**
  * Where the next run starts when the cursor is an entry, not a page: the entry the budget ran out on, unless that was
- * the one it started on (one entry eats the whole budget), then the one after. After a full pass every entry was
- * reached, so the start stays (and isn't written again).
+ * the one it started on and the run got to it (it failed, or ate the whole budget), then the one after. One the run
+ * never got to (`unreached`: other entries' work spent the budget first) stays the start, so it isn't passed over.
+ * After a full pass every entry was reached, so the start stays (and isn't written again).
  */
-export function nextEntry(start: number, stoppedAt: number | null, total: number): number {
+export function nextEntry(start: number, stoppedAt: number | null, total: number, unreached = false): number {
   if (total <= 0) return 0;
   if (stoppedAt === null) return start;
-  return stoppedAt === start ? (start + 1) % total : stoppedAt;
+  return stoppedAt === start && !unreached ? (start + 1) % total : stoppedAt;
 }

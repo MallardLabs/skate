@@ -34,6 +34,11 @@ export function deploymentFiles(dir, { local }) {
       // Quote big integers before parsing so lltv (1e18-scaled) survives as a string.
       const raw = readFileSync(join(dir, file), "utf8").replace(/:\s*(\d{16,})/g, ': "$1"');
       const json = JSON.parse(raw);
+      // A file is named for its chain: one whose chainId says otherwise (a copy of another chain's file) would put
+      // its addresses under the wrong chain in the SDK.
+      if (String(json.chainId) !== file.replace(/\.json$/, "")) {
+        throw new Error(`${file}: its chainId is ${json.chainId}, not the chain its name says`);
+      }
       return { file, chainId: Number(json.chainId), json, local: ignored(join(dir, file), file) };
     });
 }

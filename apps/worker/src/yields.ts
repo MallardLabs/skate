@@ -23,6 +23,12 @@ const DAY_S = 86_400;
 const WINDOW_ROUNDS = 30n;
 /** A shorter span (e.g. just after a feed upgrade starts a new phase) is too noisy to annualize. */
 const MIN_SPAN_DAYS = 7;
+/**
+ * A read at or past 100% a year (or one that overflows) is no savings rate: it is treated as a failed read, so the
+ * fallback rate stands for YIELDS_FAIL_S rather than the figure for YIELDS_TTL_S. The app swaps one past it for its
+ * fallback too (apps/web/src/lib/yields.ts).
+ */
+const MAX_APY = 1;
 
 const RATE_FEED_ABI = parseAbi([
   'function latestRoundData() view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)',
@@ -79,6 +85,7 @@ async function readSparkRate(env: Env): Promise<{ apy: number; asOf: number }> {
   ]);
   const apy = rayRateApy(vsr);
   if (apy === null) throw new Error(`vsr ${vsr} is below 1e27`);
+  if (!(apy < MAX_APY)) throw new Error(`vsr ${vsr} is ${apy} a year`);
   return { apy, asOf: Number(block.timestamp) };
 }
 
@@ -94,6 +101,7 @@ async function readSyrupGrowth(env: Env): Promise<{ apy: number; asOf: number }>
   });
   const apy = growthApy({ answer, updatedAt }, { answer: thenAnswer, updatedAt: thenUpdatedAt });
   if (apy === null) throw new Error('not enough exchange-rate history for a 30-day rate');
+  if (!(apy < MAX_APY)) throw new Error(`exchange-rate growth is ${apy} a year`);
   return { apy, asOf: Number(updatedAt) };
 }
 

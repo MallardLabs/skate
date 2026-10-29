@@ -11,7 +11,8 @@
 // unlinkAddress and setThresholdOf find a wallet's chats with list(), which can miss a key written in the last minute
 // or so; their unlinked: and level: records let /start and the cron apply the change to what it missed (applyChanges).
 // Writes happen only on link, start/stop, signed changes, when a position crosses its threshold, once a cycle to renew a
-// subscription near its end, and on /status at most once a day per chat, so KV usage stays small.
+// subscription near its end, and on /status at most once a day per chat, so KV usage stays small. The cron reads a
+// subscription back before each of its writes (stillStored), so it never writes one back over a change it didn't see.
 import { getAddress, isAddress, isAddressEqual, type Address } from 'viem';
 import type { AlertThreshold } from '../types';
 import { CHANGE_TTL_S, isThreshold, LINK_RATE_LIMIT, LINK_RATE_WINDOW_S, LINK_TTL_S, SUB_TTL_S } from './config';
@@ -124,6 +125,28 @@ export async function getSubscription(kv: AlertsKv, chatId: number): Promise<Sub
 
 export async function deleteSubscription(kv: AlertsKv, chatId: number): Promise<void> {
   await kv.delete(subKey(chatId));
+}
+
+/**
+ * Whether `listed` is still what's stored for its chat: the same wallet, level, link and alert state (a newer TTL
+ * aside). False once a /stop, a removal or an unlink deleted it, or a level change or another link rewrote it. The cron
+ * checks before it sends and before it writes, so a change made while it read the chain isn't undone. One KV read.
+ * Best effort, like consumeLink: KV has no compare-and-set, so a change between this read and the write after it, or
+ * one made elsewhere that KV hasn't shown here yet (about a minute at most), can still be written over.
+ */
+export async function stillStored(kv: AlertsKv, listed: Subscription): Promise<boolean> {
+  const sub = await getSubscription(kv, listed.chatId);
+  if (!sub) return false;
+  const same = (a: Record<string, number>, b: Record<string, number>) =>
+    Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((k) => a[k] === b[k]);
+  return (
+    sub.address === listed.address &&
+    sub.threshold === listed.threshold &&
+    sub.linkedAt === listed.linkedAt &&
+    sub.fails === listed.fails &&
+    sub.retryAt === listed.retryAt &&
+    same(sub.below, listed.below)
+  );
 }
 
 /** A group became a supergroup: its subscription follows it to the new chat id. */
@@ -250,6 +273,11 @@ export interface RunState {
   /** Where the next run starts among private chats and among groups (index into each, sorted by chat id). */
   privateStart: number;
   groupStart: number;
+  /**
+   * Per chain id, where the next run's reads there start among the subscribed wallets (index into them, sorted); a chain
+   * whose last run read them all has none.
+   */
+  walletStarts: Record<string, number>;
   /** Telegram asked to wait (429 retry_after) until then (unix ms). */
   pauseUntil?: number;
 }
@@ -262,6 +290,9 @@ export async function getRunState(kv: AlertsKv): Promise<RunState> {
   return {
     privateStart: int(o?.privateStart),
     groupStart: int(o?.groupStart),
+    walletStarts: Object.fromEntries(
+      Object.entries(o?.walletStarts && typeof o.walletStarts === 'object' ? o.walletStarts : {}).flatMap(([k, v]) => (int(v) ? [[k, int(v)]] : [])),
+    ),
     ...(typeof o?.pauseUntil === 'number' && { pauseUntil: o.pauseUntil }),
   };
 }

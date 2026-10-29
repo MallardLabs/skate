@@ -8,7 +8,6 @@ import {
   createPublicClient,
   createWalletClient,
   encodeFunctionData,
-  http,
   maxUint256,
   parseAbi,
   parseEventLogs,
@@ -31,10 +30,11 @@ import {
   type SkateDeployment,
   type SkateMarket,
 } from "../src";
+import { testnetTransport } from "./testnet-rpc";
 
 const pk = process.env.DEPLOYER_PK as Hex | undefined;
 if (!pk) throw new Error("Set DEPLOYER_PK (the LAB feed updater): set -a; . contracts/.env; set +a");
-const transport = http(process.env.RH_TESTNET_RPC_URL ?? robinhoodTestnet.rpcUrls.default.http[0]);
+const transport = testnetTransport();
 export const client = createPublicClient({ chain: robinhoodTestnet, transport, pollingInterval: 500 }) as PublicClient;
 export const walletFor = (account: PrivateKeyAccount) => createWalletClient({ chain: robinhoodTestnet, transport, account });
 export const explorer = robinhoodTestnet.blockExplorers.default.url;

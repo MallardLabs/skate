@@ -8,7 +8,7 @@ export interface RoundData {
 }
 
 export type Decision =
-  | { update: true; answer: bigint; publishedAt: bigint; clamped: boolean; reason: 'answer changed' | 'refresh' }
+  | { update: true; answer: bigint; publishedAt: bigint; clamped: boolean; reason: 'answer changed' | 'new round' }
   /** `moveBps`: refused as too big a move (a real one needs a manual setAnswer). */
   | { update: false; reason: string; moveBps?: bigint };
 
@@ -17,10 +17,6 @@ export interface DecideInput {
   testnet: RoundData;
   /** Latest testnet block timestamp (seconds). */
   testnetBlockTimestamp: bigint;
-  /** Whether the underlying market is trading right now (24/5 for stocks, always for cbBTC/syrupUSDG/USDG). */
-  marketOpen: boolean;
-  /** While open, re-stamp an unchanged answer once the testnet round is at least this old. */
-  refreshSeconds: bigint;
   /** The testnet answer when this ANCHOR_WINDOW_S window began (the keeper keeps it in KV); absent = no window bound. */
   anchor?: bigint;
   /** The newest mainnet round's updatedAt the testnet feed took (the keeper keeps it in KV): an older one is not copied. */
@@ -36,8 +32,14 @@ export const MAX_JUMP_BPS = 2_000n;
 export const MAX_WINDOW_MOVE_BPS = 2_000n;
 /** ...within each window this long. */
 export const ANCHOR_WINDOW_S = 6 * 3_600;
-/** The mainnet feeds' 24h heartbeat plus 2h grace: an older mainnet round is not copied or re-stamped as fresh. */
-export const MAINNET_MAX_AGE_S = 26n * 3_600n;
+/** Robinhood Chain's mainnet Chainlink feeds publish at least this often (a 0.5% move or this heartbeat). */
+export const MAINNET_HEARTBEAT_S = 24n * 3_600n;
+/**
+ * A mainnet round may be this far ahead of the latest testnet block (the two sequencers' clocks, a signing RPC a little
+ * behind). One further ahead is no round mainnet has published, and as the round the feed took it would refuse every
+ * later one.
+ */
+export const MAX_AHEAD_S = 5n * 60n;
 
 /** How far `next` is from `prev`, in bps of `prev` (rounded down). */
 export function jumpBps(prev: bigint, next: bigint): bigint {
@@ -57,29 +59,26 @@ export function clampPublishedAt(mainnetUpdatedAt: bigint, testnetBlockTimestamp
 }
 
 /**
- * Testnet feed freshness encodes "market open". SkateOracleSwapper treats a feed older than 30 min as stale
- * (stale-fee surcharge, "market closed" in the UI), but mainnet Chainlink rounds only land on a 0.5% move or the
- * 24h heartbeat, so copying mainnet's updatedAt would make USDG stale almost always and stocks look closed mid-session.
+ * Copy each mainnet round as mainnet published it: its answer, stamped with its own publish time (clamped to the
+ * testnet block), once it is newer than the testnet round. The account factory's price guard reads that updatedAt as
+ * the source's publish time (SESSION_PRICE_AGE in session, fresh at the close out of it), so the testnet guard passes
+ * and refuses what mainnet's would, a mainnet feed that stops publishing included. Market hours don't come into it: a
+ * stock feed stops when mainnet's does. (The keeper used to stamp open markets with the block time so a 30-minute
+ * "market open" check stayed fresh, which kept a dead mainnet round passing the testnet guard up to a day longer:
+ * audit 2026-10-24, lead 13. The app now takes market hours from the session calendar.)
  *
- * - Open: publish the mainnet answer stamped with the testnet block time whenever the answer changed or the testnet
- *   round is older than `refreshSeconds`. The feed stays fresh all session.
- * - Closed: never refresh. Only push a changed answer, stamped with mainnet's own publish time (clamped), so the
- *   feed goes genuinely stale ~30 min after the close.
- * - Either way: skip a mainnet round older than MAINNET_MAX_AGE_S, an answer more than MAX_JUMP_BPS from the testnet
- *   round or more than MAX_WINDOW_MOVE_BPS from the window's anchor, a mainnet round older than one the feed already
- *   took (providers that lag can agree on a round behind it), and a publish time older than the testnet round's (the
- *   feed never goes back in time). A real move that big needs a manual setAnswer.
+ * Skip a mainnet round more than MAX_AHEAD_S ahead of the testnet block, an answer more than MAX_JUMP_BPS from the
+ * testnet round or more than MAX_WINDOW_MOVE_BPS from the window's anchor, a mainnet round older than one the feed
+ * already took (providers that lag can agree on a round behind it), and one older than the testnet round (the feed
+ * never goes back in time). A real move that big needs a manual setAnswer.
  */
-export function decideUpdate({ mainnet, testnet, testnetBlockTimestamp, marketOpen, refreshSeconds, anchor, lastMainnetAt }: DecideInput): Decision {
+export function decideUpdate({ mainnet, testnet, testnetBlockTimestamp, anchor, lastMainnetAt }: DecideInput): Decision {
   if (mainnet.decimals !== testnet.decimals) {
     return { update: false, reason: `decimals mismatch (mainnet ${mainnet.decimals}, testnet ${testnet.decimals})` };
   }
   if (mainnet.updatedAt === 0n) return { update: false, reason: 'mainnet feed has no round' };
   if (mainnet.answer <= 0n) return { update: false, reason: 'mainnet answer is not positive' };
-  const mainnetAge = testnetBlockTimestamp - mainnet.updatedAt;
-  if (mainnetAge > MAINNET_MAX_AGE_S) {
-    return { update: false, reason: `mainnet round is stale (${Number(mainnetAge / 60n)} min old)` };
-  }
+  if (mainnet.updatedAt - testnetBlockTimestamp > MAX_AHEAD_S) return { update: false, reason: 'mainnet round is ahead of the testnet clock' };
   if (lastMainnetAt !== undefined && mainnet.updatedAt < lastMainnetAt) return { update: false, reason: 'older than the mainnet round copied' };
   // A testnet feed with no round yet takes any answer.
   if (testnet.answer > 0n && testnet.updatedAt > 0n) {
@@ -97,25 +96,11 @@ export function decideUpdate({ mainnet, testnet, testnetBlockTimestamp, marketOp
   }
 
   const answerChanged = mainnet.answer !== testnet.answer;
-  let decision: Decision;
-  if (marketOpen) {
-    const age = testnetBlockTimestamp - testnet.updatedAt;
-    if (!answerChanged && age < refreshSeconds) return { update: false, reason: 'fresh' };
-    decision = {
-      update: true,
-      answer: mainnet.answer,
-      publishedAt: testnetBlockTimestamp,
-      clamped: false,
-      reason: answerChanged ? 'answer changed' : 'refresh',
-    };
-  } else {
-    if (!answerChanged) return { update: false, reason: 'market closed, answer unchanged' };
-    const { publishedAt, clamped } = clampPublishedAt(mainnet.updatedAt, testnetBlockTimestamp);
-    decision = { update: true, answer: mainnet.answer, publishedAt, clamped, reason: 'answer changed' };
-  }
+  const { publishedAt, clamped } = clampPublishedAt(mainnet.updatedAt, testnetBlockTimestamp);
   // SkateMockFeed takes any past publish time: an older one would turn the feed back.
-  if (decision.publishedAt < testnet.updatedAt) return { update: false, reason: 'older than the testnet round' };
-  return decision;
+  if (publishedAt < testnet.updatedAt) return { update: false, reason: 'older than the testnet round' };
+  if (!answerChanged && publishedAt === testnet.updatedAt) return { update: false, reason: 'no newer mainnet round' };
+  return { update: true, answer: mainnet.answer, publishedAt, clamped, reason: answerChanged ? 'answer changed' : 'new round' };
 }
 
 const SECONDS_PER_YEAR = 365 * 24 * 60 * 60;
@@ -129,12 +114,13 @@ export function accrueAnswer(answer: bigint, apy: number, seconds: bigint): bigi
 
 /**
  * Stand-in source for a yield-bearing feed whose mainnet rate can't be read: the testnet round grown at `apy` since it
- * was published. Only once it is due a refresh, so an outage costs one transaction per refresh interval, not per run;
- * before that the testnet round itself comes back and decideUpdate reports it fresh.
+ * was published. Only once it is `everySeconds` old (the keeper passes mainnet's heartbeat, as often as mainnet's own
+ * rate publishes), so an outage costs one transaction a heartbeat, not one a run; before that the testnet round itself
+ * comes back and decideUpdate finds nothing newer.
  */
-export function accruedRound(testnet: RoundData, apy: number, nowSeconds: bigint, refreshSeconds: bigint): RoundData {
+export function accruedRound(testnet: RoundData, apy: number, nowSeconds: bigint, everySeconds: bigint): RoundData {
   const elapsed = nowSeconds - testnet.updatedAt;
-  if (elapsed < refreshSeconds) return testnet;
+  if (elapsed < everySeconds) return testnet;
   return { answer: accrueAnswer(testnet.answer, apy, elapsed), updatedAt: nowSeconds, decimals: testnet.decimals };
 }
 

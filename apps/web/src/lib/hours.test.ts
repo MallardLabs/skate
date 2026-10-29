@@ -3,7 +3,7 @@
  * outside its exchange session, or the sequencer behind or just back (B:I-6).
  */
 import { describe, expect, it } from "vitest";
-import { chainLag, fillPause, readSequencer } from "./hours";
+import { chainLag, fillPause, nextOpen, readSequencer } from "./hours";
 
 describe("why chunk fills wait (B:I-6)", () => {
   it("waits for the market on a session market while the session is closed", () => {
@@ -31,5 +31,28 @@ describe("why chunk fills wait (B:I-6)", () => {
     expect(readSequencer({ feeds: [] })).toBeNull();
     expect(readSequencer({ sequencer: { fill: "yes" } })).toBeNull();
     expect(readSequencer(null)).toBeNull();
+  });
+});
+
+describe("when a stock market next opens: the session calendar and the factory's holidays (2026-10-24 lead 13)", () => {
+  const at = (d: number, h: number) => Date.UTC(2026, 9, d, h); // October 2026, EDT
+  const sec = (ms: number) => ms / 1000;
+  // A Monday holiday as the factory schedules it: from the weekend's start, Saturday 00:00 UTC, to Tuesday 02:00 UTC.
+  const monday = { from: sec(at(10, 0)), until: sec(at(13, 2)) };
+
+  it("follows the 24/5 session without closures", () => {
+    expect(nextOpen(at(7, 15))).toBeNull(); // Wednesday
+    expect(nextOpen(at(10, 15))).toBe(at(12, 0)); // Saturday: Sunday 20:00 EDT
+  });
+
+  it("stays closed through a holiday closure, weekend included", () => {
+    expect(nextOpen(at(12, 15), [monday])).toBe(at(13, 2)); // the holiday, a weekday in the calendar
+    expect(nextOpen(at(10, 15), [monday])).toBe(at(13, 2)); // the Saturday before it
+    expect(nextOpen(at(13, 3), [monday])).toBeNull();
+  });
+
+  it("opens with the next session when a closure ends in a weekend", () => {
+    const friday = { from: sec(at(9, 0)), until: sec(at(10, 0)) };
+    expect(nextOpen(at(9, 12), [friday])).toBe(at(12, 0));
   });
 });

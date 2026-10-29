@@ -9,6 +9,7 @@ import type { Env } from './env';
 import { publicTransport } from './http';
 import { shortError } from './keeper/chain';
 import { DEFAULT_TESTNET_RPC } from './keeper/config';
+import { IRM } from './rates/decide';
 import type { MarketRates, MarketRatesResponse } from './types';
 
 const CHAIN_ID = robinhoodTestnet.id;
@@ -19,6 +20,14 @@ export const MARKETS_TTL_S = 15;
 export const MARKETS_STALE_S = 45;
 /** When no market could be read, page views answer from that failure this long instead of reading again. */
 export const MARKETS_FAIL_S = 15;
+
+/**
+ * The most the testnet contracts can answer: AdaptiveCurveIrm's highest borrow rate (per second, 1e18), at its highest
+ * rate at target and 100% utilization; and SkateAccountFactory's MAX_FEE_BPS. A market read past either is left out
+ * rather than headlined: the public read trusts the configured RPCs, but not a figure no contract gives.
+ */
+const MAX_BORROW_RATE = BigInt(Math.ceil(IRM.maxRateAtTarget * IRM.curveSteepness * 1e18));
+const MAX_FEE_BPS = 100;
 
 /** GET /v1/markets. Throws only when no market could be read, and keeps that failure MARKETS_FAIL_S. */
 export function getMarketRates(env: Env, ctx?: WaitUntil): Promise<MarketRatesResponse> {
@@ -47,6 +56,10 @@ async function readMarketRates(env: Env): Promise<MarketRatesResponse> {
       return;
     }
     const s = r.value;
+    if (s.borrowRatePerSecond > MAX_BORROW_RATE || s.tradeFeeBps > MAX_FEE_BPS) {
+      console.warn(`[markets] ${symbol}: left out:`, `implausible borrow rate ${s.borrowRatePerSecond} or fee ${s.tradeFeeBps} bps`);
+      return;
+    }
     markets[symbol] = {
       borrowRatePerSecond: s.borrowRatePerSecond.toString(),
       borrowApy: s.borrowApy,

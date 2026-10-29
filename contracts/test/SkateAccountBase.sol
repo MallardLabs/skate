@@ -78,6 +78,7 @@ abstract contract SkateAccountBase is SkateTestBase {
             factory.setGuard(market(i).params, testGuard(market(i).params, 1e6), market(i).poolKey);
             factory.setMarket(market(i).params, true, FEE_BPS);
         }
+        factory.setClosures(_withCalendar(new SkateAccountFactory.Closure[](0)));
         factory.setRouter(d.uniswap.universalRouter, true);
         aggregator = new MockAggregator();
         factory.setRouter(address(aggregator), true);
@@ -91,6 +92,20 @@ abstract contract SkateAccountBase is SkateTestBase {
     }
 
     /* HELPERS */
+
+    /// @dev `list` and a closure far ahead (2100), so the closure calendar doesn't run out under the tests: from v10
+    /// keeper fills on session markets stop once it does (calendarEnd).
+    function _withCalendar(SkateAccountFactory.Closure[] memory list)
+        internal
+        pure
+        returns (SkateAccountFactory.Closure[] memory out)
+    {
+        out = new SkateAccountFactory.Closure[](list.length + 1);
+        for (uint256 i; i < list.length; ++i) {
+            out[i] = list[i];
+        }
+        out[list.length] = SkateAccountFactory.Closure({from: 4_102_444_800, until: 4_102_444_801});
+    }
 
     /// @dev A guard the factory accepts on `m` (v9 refuses all-zero ages on an oracle with feeds): the longest age
     /// allowed for every feed the oracle uses, so only the tests that set a guard of their own check prices.

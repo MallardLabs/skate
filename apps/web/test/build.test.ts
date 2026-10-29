@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { baseSepolia, robinhoodMainnet, robinhoodTestnet } from "@skate/sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const root = join(__dirname, "..");
@@ -49,9 +50,9 @@ describe("_headers (B:L-42, A:H666)", () => {
     expect(headers().split("\n").find((l) => l.trim() && !l.startsWith("#"))).toBe("/*");
   });
 
-  it("refuses framing now", () => {
+  it("refuses framing", () => {
     expect(policy("X-Frame-Options")).toBe("DENY");
-    expect(policy("Content-Security-Policy")).toBe("frame-ancestors 'none'");
+    expect(policy("Content-Security-Policy")).toMatch(/(^|; )frame-ancestors 'none'(;|$)/);
   });
 
   it("sets nosniff, the referrer policy and a permissions policy", () => {
@@ -64,8 +65,9 @@ describe("_headers (B:L-42, A:H666)", () => {
     expect(policy("Cross-Origin-Opener-Policy")).toBeUndefined();
   });
 
-  it("reports a full policy that allows each page's inline theme script by hash", () => {
-    const csp = policy("Content-Security-Policy-Report-Only") ?? "";
+  it("enforces a full policy that allows each page's inline theme script by hash", () => {
+    expect(policy("Content-Security-Policy-Report-Only")).toBeUndefined();
+    const csp = policy("Content-Security-Policy") ?? "";
     const directive = (d: string) => csp.split(";").map((s) => s.trim()).find((s) => s.startsWith(`${d} `)) ?? "";
     const pages = files(out).filter((f) => f.endsWith(".html"));
     expect(pages.length).toBeGreaterThan(5);
@@ -75,19 +77,15 @@ describe("_headers (B:L-42, A:H666)", () => {
         expect(directive("script-src"), page).toContain(hash);
       }
     }
-    expect(directive("script-src")).not.toContain("unsafe-inline");
+    expect(directive("script-src")).not.toMatch(/unsafe-inline|unsafe-eval|https:|\*/);
     expect(directive("frame-ancestors")).toBe("frame-ancestors 'none'");
     expect(directive("object-src")).toBe("object-src 'none'");
-    for (const host of [
-      "https://rpc.testnet.chain.robinhood.com",
-      "https://rpc.mainnet.chain.robinhood.com",
-      "https://skate-worker.mallard.workers.dev",
-      "https://fapi.binance.com",
-      "https://api.bitget.com",
-      "wss://relay.walletconnect.org",
-      "https://rpc.walletconnect.org",
-    ])
-      expect(directive("connect-src")).toContain(host);
+    expect(directive("base-uri")).toBe("base-uri 'self'");
+    // Any https: or wss: host, so an RPC set in settings works (the chains' own RPCs, the worker, the funding venues
+    // and the wallets' relays are all https: or wss:); no plain http: or ws: off this origin.
+    expect(directive("connect-src")).toBe("connect-src 'self' https: wss:");
+    for (const url of [...[robinhoodTestnet, robinhoodMainnet, baseSepolia].flatMap((c) => c.rpcUrls.default.http), "https://skate-worker.mallard.workers.dev"])
+      expect(new URL(url).protocol, url).toBe("https:");
   });
 });
 

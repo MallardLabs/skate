@@ -189,6 +189,9 @@ contract SkateAccountFactory is ISkateAccountFactory {
 
     /// @notice The holiday closures in force or ahead, set by the owner (a timelock on mainnet, so scheduled ahead).
     Closure[] internal _closures;
+    /// @notice Where the closure calendar runs out: the latest scheduled closure's end. From then keeper fills on
+    /// session markets stop until the owner schedules the next closures, so a calendar nobody refreshed fails closed.
+    uint256 public calendarEnd;
 
     event AccountCreated(address indexed owner, address indexed account);
     event MarketSet(Id indexed id, bool listed, uint16 feeBps);
@@ -410,11 +413,13 @@ contract SkateAccountFactory is ISkateAccountFactory {
         return (feeBps(id), feeRecipient);
     }
 
-    /// @notice Whether the US stock session is closed now: from Saturday 00:00 to Monday 02:00 UTC, which covers
-    /// Friday 20:00 to Sunday 20:00 New York time in summer and in winter plus time for the week's first price, and
-    /// during any holiday closure the owner has scheduled (setClosures).
+    /// @notice Whether keeper fills on session markets are off now: the US stock session is closed from Saturday 00:00
+    /// to Monday 02:00 UTC, which covers Friday 20:00 to Sunday 20:00 New York time in summer and in winter plus time
+    /// for the week's first price, and during any holiday closure the owner has scheduled (setClosures); fills also
+    /// stay off once the closure calendar has run out (calendarEnd).
     function sessionClosed() public view returns (bool closed) {
         (closed,) = _closedSince();
+        closed = closed || block.timestamp >= calendarEnd;
     }
 
     function closures() external view returns (Closure[] memory) {
@@ -688,16 +693,20 @@ contract SkateAccountFactory is ISkateAccountFactory {
     }
 
     /// @notice Replace the scheduled holiday closures (exchange holidays the session calendar doesn't know): keeper
-    /// fills on session markets stop in each window, and its feeds must have been fresh when it began, so a closure
-    /// right after a weekend (a Monday holiday) starts with the weekend, Saturday 00:00 UTC. Owner only, so on mainnet
-    /// they go through the timelock, ahead of time.
+    /// fills on session markets stop in each window, and its feeds must have been fresh when the closed stretch it
+    /// belongs to began (a weekend or closure it runs into or on from counts with it). The latest closure's end is
+    /// where the calendar runs out (calendarEnd): from then fills on session markets stop until the next list. Owner
+    /// only, so on mainnet they go through the timelock, ahead of time.
     function setClosures(Closure[] calldata list) external onlyOwner {
         if (list.length > MAX_CLOSURES) revert BadGuard();
         delete _closures;
+        uint256 end;
         for (uint256 i; i < list.length; ++i) {
             if (list[i].from >= list[i].until) revert BadGuard();
             _closures.push(list[i]);
+            if (list[i].until > end) end = list[i].until;
         }
+        calendarEnd = end;
         emit ClosuresSet(list);
     }
 
@@ -827,7 +836,7 @@ contract SkateAccountFactory is ISkateAccountFactory {
     /// market, the session open.
     function _checkGuard(MarketParams calldata mp, Guard memory g, bool fill) internal view {
         (bool closed, uint256 since) = g.session ? _closedSince() : (false, 0);
-        if (fill && closed) revert SessionClosed();
+        if (fill && g.session && (closed || block.timestamp >= calendarEnd)) revert SessionClosed();
         // In session a session market's feeds may be SESSION_PRICE_AGE old; out of it, they must have been that fresh
         // when the session closed (a feed that died mid-week doesn't pass again at the weekend).
         uint256 cap = closed ? block.timestamp - since + SESSION_PRICE_AGE : SESSION_PRICE_AGE;
@@ -848,19 +857,27 @@ contract SkateAccountFactory is ISkateAccountFactory {
         _checkPool(mp, g);
     }
 
-    /// @dev Whether the session is closed now, and since when: the weekend from Saturday 00:00 UTC, or the start of a
-    /// scheduled closure that covers now (the earliest, if several do).
+    /// @dev Whether the session is closed now, and since when: the start of the closed stretch that covers now, walked
+    /// back through every weekend (Saturday 00:00 to Monday 02:00 UTC) and scheduled closure that covers the second
+    /// before it, so a Friday holiday and the weekend after it, or a 13:00 close and the holiday after it, count as
+    /// one.
     function _closedSince() internal view returns (bool closed, uint256 since) {
-        // Seconds since Monday 00:00 UTC (1 January 1970 was a Thursday).
-        uint256 t = (block.timestamp + 3 days) % 7 days;
-        if (t >= 5 days) return (true, block.timestamp - (t - 5 days));
-        if (t < 2 hours) return (true, block.timestamp - (t + 2 days));
-        for (uint256 i; i < _closures.length; ++i) {
-            Closure memory c = _closures[i];
-            if (c.from <= block.timestamp && block.timestamp < c.until && (!closed || c.from < since)) {
-                (closed, since) = (true, c.from);
+        Closure[] memory list = _closures;
+        // Each step moves `since` back to the start of a window that covers the second before it, starting one second
+        // after now. Every step moves it earlier, and only a closure leads back into an earlier weekend, so it ends.
+        since = block.timestamp + 1;
+        for (bool moved = true; moved;) {
+            moved = false;
+            uint256 at = since - 1;
+            // Seconds since Monday 00:00 UTC (1 January 1970 was a Thursday).
+            uint256 t = (at + 3 days) % 7 days;
+            if (t >= 5 days) (since, moved) = (at - (t - 5 days), true);
+            else if (t < 2 hours) (since, moved) = (at - (t + 2 days), true);
+            for (uint256 i; i < list.length; ++i) {
+                if (list[i].from < since && since <= list[i].until) (since, moved) = (list[i].from, true);
             }
         }
+        closed = since <= block.timestamp;
     }
 
     /// @dev After a buy's route: what it bought within guard `g`'s premium of the oracle value, and the pool too.

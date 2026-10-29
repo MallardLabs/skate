@@ -85,12 +85,17 @@ anvil --fork-url https://base-sepolia.gateway.tenderly.co --network base --hardf
 Impersonate the deployer (`anvil_impersonateAccount`, then `--unlocked --sender <deployer>`) and run the two steps against it.
 
 Two anvil quirks need working around before the keeper or a wallet sends there:
-- **The tip.** anvil suggests a 1 gwei tip (Base Sepolia: 0.001 gwei), and it fills transactions itself through `eth_fillTransaction`. Put a proxy in front of it that answers the first with a small value and refuses the second.
+- **The tip.** anvil suggests a 1 gwei tip (Base Sepolia: 0.001 gwei), which puts the keeper's fee estimate over its cap, and it fills transactions itself through `eth_fillTransaction`, which a wallet may ask for (the keeper signs its own and never does). Put a proxy in front of it that answers the first with a small value and refuses the second.
 - **The keeper's key.** To run the keeper without its real key, grant a throwaway key the keeper's roles on the fork.
 
 ## Keeper
 
-`runMirrorChain` (`apps/worker/src/mirror/run.ts`) runs every minute, beside the Robinhood keeper chain and under a lease of its own. It reads mainnet from `BASE_RPC_URL` and signs on the first entry of `BASE_SEPOLIA_RPC_URL`. Each run, in order:
+`runMirrorChain` (`apps/worker/src/mirror/run.ts`) runs every minute, beside the Robinhood keeper chain and under a lease of its own.
+
+- **Mainnet reads.** It reads Base mainnet from every `BASE_RPC_URL` entry on its own, all at one block they have (two blocks under the lower of the two freshest heads; an RPC more than 30 blocks behind is left out). It copies a value only where two of them read it alike, or the one RPC when only one is listed: the bar the Robinhood keeper's feed copy has. A value they don't agree on is skipped that run and logged; the rest is copied. Each RPC gets about three requests a run.
+- **Sends.** It signs every transaction in the worker for chain 84532 and sends it through `BASE_SEPOLIA_RPC_URL`'s entries in order, Base's own first. Any of them may carry it, since none can change what is signed.
+
+Each run, in order:
 
 1. **Feeds.** Copies every newer mainnet round, the USDC/USD feed's too. A move over 25% is refused as a bad read.
 2. **Rates.** Sets every rate that moved more than 1%, in one call.
@@ -125,6 +130,6 @@ Stop it with the deployer:
 ```bash
 cd contracts && BASE_SEPOLIA_RPC_URL=https://sepolia.base.org forge test --network base --hardfork base:beryl --match-contract SkateBaseMirrorFork
 forge test --match-contract SkateMirrorRouterTest
-pnpm --filter @skate/worker test        # test/mirror-decide.test.ts, test/mirror-quotes.test.ts
+pnpm --filter @skate/worker test        # test/mirror-decide.test.ts, test/mirror-quotes.test.ts, test/mirror-agree.test.ts
 cd apps/web && node e2e/base.mjs --base http://localhost:5173 [--rpc <a fork>]   # faucet, picker, trade, open, Portfolio
 ```

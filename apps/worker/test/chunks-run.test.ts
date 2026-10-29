@@ -42,9 +42,16 @@ afterEach(() => {
 const A = acct(0xa1);
 const B = acct(0xb2);
 
+/** The fake chain with its clock at the worker's: the sequencer gate leaves out a head timed ahead of it. */
+function chainNow(d = testDeployment()): FakeState {
+  const s = fakeState(d);
+  s.now = BigInt(Math.floor(Date.now() / 1000));
+  return s;
+}
+
 /** A v`version` account with 100 NVDA at 40% LTV and a due NVDA order (the current factory unless `which` says). */
 function withOrder(o: { version?: number; which?: 'current' | 'previous' } = {}): FakeState {
-  const s = fakeState(testDeployment({ current: o.version }));
+  const s = chainNow(testDeployment({ current: o.version }));
   addAccount(s, A, o.which ?? 'current');
   setPosition(s, 'NVDA', A, 100n * 10n ** 18n, 4_000n);
   addOrder(s, A, 'NVDA');
@@ -106,7 +113,7 @@ describe("the fill's price (B:L-33)", () => {
 
 describe('fills stop short of the trim line (B:L-5)', () => {
   it('waits rather than fill past where trims start, though under the order ceiling', async () => {
-    const s = fakeState(testDeployment());
+    const s = chainNow();
     addAccount(s, A);
     // 72.5% now; the chunk takes it past the 74% trim line, under the order's 76.5% and the 77% LLTV.
     setPosition(s, 'NVDA', A, 100n * 10n ** 18n, 7_250n);
@@ -145,7 +152,7 @@ describe('orders on older accounts (A:H630)', () => {
 
 describe('reading the order set (A:H631)', () => {
   it('reads it a page at a time, under the budget', async () => {
-    const s = fakeState(testDeployment());
+    const s = chainNow();
     for (let i = 0; i < 1_000; i++) {
       const a = acct(0x30000 + i);
       addAccount(s, a);

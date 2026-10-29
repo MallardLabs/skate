@@ -45,9 +45,10 @@ import {
  * Morpho's liquidation line) and trim each one through the market's PreLiquidation contract: repay the slice it
  * allows and take that much collateral plus its small fee. One trim per position per run, so a position that keeps
  * sliding is trimmed step by step, the one closest to liquidation first. The keeper pays in USDG, never from the part
- * the rate keeper may need to repay with (trimsReserve); a trim it can't pay for is reported short. On testnet it
- * keeps the collateral it takes, except a vault market's (spUSDG), which it redeems from the vault for USDG again, as
- * much as the vault can pay out now, as there is no pool to sell it in.
+ * the rate keeper may need to repay with (trimsReserve) nor from what an earlier trim still pending may pull
+ * (pendingPulls); a trim it can't pay for is reported short. On testnet it keeps the collateral it takes, except a
+ * vault market's (spUSDG), which it redeems from the vault for USDG again, as much as the vault can pay out now, as
+ * there is no pool to sell it in.
  *
  * Only the trim contract the deployment pins for a market is ever approved or called, and only for what the run's
  * trims repay; an allowance the keeper once gave any other contract is revoked. Everything is read from the RPC the
@@ -59,9 +60,9 @@ import {
  * current factory, the previous one and older ones from v5 on, as a background rotation that also finds borrowers
  * from before the logs it read. Anyone can create accounts, so walking them all every run would let empty ones slow
  * the trims down; a page that can't be read is read again next run. Every market's positions for a group of
- * accounts come in one multicall. A run stops reading after SCAN_BUDGET_MS and sending after RUN_BUDGET_MS (cursor
- * and index in KEEPER KV when bound). Trims are sent back to back and their receipts awaited together, never longer
- * than the budget's remainder. A position is skipped when its account has trims off or hasn't authorized the market's
+ * accounts come in one multicall. A run stops reading after SCAN_BUDGET_MS and sending after RUN_BUDGET_MS, and the
+ * next picks up the borrowers and the pages where it stopped (cursors and index in KEEPER KV when bound). Trims are
+ * sent back to back and their receipts awaited together, never longer than the budget's remainder. A position is skipped when its account has trims off or hasn't authorized the market's
  * PreLiquidation, and when its trim would seize nothing (dust). An account with trims on that hasn't authorized the
  * listed contract, or still authorizes one its factory no longer lists, is asked to follow the listing (syncTrims).
  *
@@ -83,6 +84,8 @@ const RUN_BUDGET_MS = 20_000;
 /** Receipts get at least this long, even when the budget is spent, unless the chain's deadline is nearer. */
 const MIN_RECEIPT_WAIT_MS = 5_000;
 const START_KEY = 'trims:startPage:v1';
+/** Where in the index the walk over known borrowers starts (a key's position). */
+const KNOWN_START_KEY = 'trims:knownStart:v1';
 export const SUMMARY_KEY = 'trims:summary:v1';
 const SYNCED_KEY = 'trims:synced:v1';
 /** An account asked to sync its trims isn't asked again for this long. */
@@ -197,9 +200,12 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   // Each market's trimmable snapshot, in the deployment's order (null where it can't be trimmed this run).
   const bySnap = new Map(snaps.map((s) => [s.market.id.toLowerCase(), s]));
   const marketSnaps = d.markets.map((m) => bySnap.get(m.id.toLowerCase()) ?? null);
-  // Only a chain with a rate keeper needs USDG kept back for its repays.
+  const loan = d.loanSymbol ?? 'USDG';
+  // Only a chain with a rate keeper needs USDG kept back for its repays. Null: the keeper's debt on a market the rate
+  // keeper targets couldn't be read, so how much is unknown, and all of it is kept back this run.
   const reserve = chain.rateKeeper ? trimsReserve(env, funds) : 0n;
-  summary.reserveUsdg = wholeUsdg(reserve);
+  if (reserve === null) console.error(`${tag} the keeper's debt where the rate keeper works is unreadable: keeping all its ${loan} back this run`);
+  summary.reserveUsdg = reserve === null ? (summary.keeperUsdg ?? 0) : wholeUsdg(reserve);
 
   // Allowances the keeper gave contracts no market pins (an older trim contract, or one a lying RPC named once).
   await revokeUnpinned(client, send, d, keeper.address, store, end, chain).catch((err) => console.error(`${tag} approvals unreadable:`, shortError(err)));
@@ -213,17 +219,24 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
     console.error(`${tag} borrow logs unreadable:`, shortError(err));
   }
 
-  // Every known borrower, every run. One whose debt is gone everywhere leaves the index.
+  // Every known borrower, every run the budget allows, from where the last run's ran out and wrapping around, so the
+  // ones read first can't keep those after them from being read. One whose debt is gone everywhere leaves the index.
   const planned: Planned[] = [];
   /** Per market (deployment order), the borrowers read this run and their account versions. */
   const debtorsOn: { account: Address; version: AccountVersion }[][] = d.markets.map(() => []);
   const known = Object.keys(index.accounts) as Address[];
-  for (let i = 0; i < known.length; i += PAGE) {
+  const savedFrom = await store.get<number>(KNOWN_START_KEY).catch(() => null);
+  const from = rotateStart(savedFrom, known.length);
+  const walk = [...known.slice(from), ...known.slice(0, from)];
+  /** The first borrower the budget left unread: next run starts at it (by address, as paid-off ones leave the index). */
+  let resume: Address | undefined;
+  for (let i = 0; i < walk.length; i += PAGE) {
     if (Date.now() > scanEnd) {
       console.warn(`${tag} budget spent after ${i}/${known.length} known borrowers`);
+      resume = walk[i];
       break;
     }
-    const accounts = known.slice(i, i + PAGE);
+    const accounts = walk.slice(i, i + PAGE);
     try {
       const positions = await readPositions(client, d, accounts);
       const versionOf = (a: Address) => index.accounts[a.toLowerCase()];
@@ -241,6 +254,7 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
       console.error(`${tag} borrowers unreadable:`, shortError(err));
     }
   }
+  const nextFrom = resume === undefined ? from : Math.max(0, Object.keys(index.accounts).indexOf(resume));
 
   // Then every account, a few pages a run, from where the last run stopped. A page that can't be read in full stops the
   // rotation there, to be read again next run.
@@ -249,9 +263,11 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   const saved = await store.get<number>(START_KEY);
   const first = rotateStart(saved, pages);
   let stoppedAt: number | null = null;
+  let unreached = false;
   for (const page of pageOrder(first, pages)) {
     if (summary.pages.read === ROTATION_PAGES || Date.now() > scanEnd) {
       stoppedAt = page;
+      unreached = true;
       break;
     }
     const at = pageAt(factories, counts, page)!;
@@ -296,16 +312,21 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   const syncable = planned.filter((p, t) => state[t]!.sync && (p.version ?? 0) >= SYNC_FROM_VERSION);
   // The closest to liquidation first, while the USDG past the rate keeper's reserve lasts.
   const ready = planned.filter((_, t) => state[t]!.allowed).sort((a, b) => (b.risk > a.risk ? 1 : b.risk < a.risk ? -1 : 0));
+  // What an earlier run's trim whose receipt never came may still pull is spent already, as far as this run goes.
+  if (funds.committed) console.warn(`${tag} keeper transactions still pending: ${wholeUsdg(funds.committed)} ${loan} the trim contracts may still take is held back`);
+  let usdg = funds.usdg === null || funds.committed === null ? null : funds.usdg > funds.committed ? funds.usdg - funds.committed : 0n;
   // A chain whose mock loan token the keeper mints: it mints what the run's trims need instead of reporting them short.
-  if (chain.mintsLoan && funds.usdg !== null && ready.length) {
-    const minted = await mintShortfall(client, send, d, keeper.address, ready, funds.usdg, end, tag);
-    funds.usdg += minted;
+  if (chain.mintsLoan && usdg !== null && ready.length) {
+    const minted = await mintShortfall(client, send, d, keeper.address, ready, usdg, end, tag);
+    usdg += minted;
   }
-  let available = funds.usdg === null ? 0n : funds.usdg > reserve ? funds.usdg - reserve : 0n;
+  let available = usdg === null || reserve === null ? 0n : usdg > reserve ? usdg - reserve : 0n;
+  const unfunded =
+    funds.usdg === null ? 'keeper USDG unreadable' : usdg === null ? 'pending trims unreadable' : reserve === null ? 'rate reserve unreadable' : null;
   const funded: Planned[] = [];
   for (const p of ready) {
-    if (funds.usdg === null || available < p.plan.repaidAssets) {
-      act(p.account, p.snap.market.symbol, 'short', { reason: funds.usdg === null ? 'keeper USDG unreadable' : 'keeper needs USDG' });
+    if (unfunded || available < p.plan.repaidAssets) {
+      act(p.account, p.snap.market.symbol, 'short', { reason: unfunded ?? 'keeper needs USDG' });
       continue;
     }
     available -= p.plan.repaidAssets;
@@ -381,12 +402,12 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   }
 
   // When every page fits in a run, the start needn't move.
-  const next = stoppedAt === null && pages <= ROTATION_PAGES ? 0 : nextStart(first, stoppedAt, pages);
+  const next = stoppedAt === null && pages <= ROTATION_PAGES ? 0 : nextStart(first, stoppedAt, pages, unreached);
   if (next !== (saved ?? 0)) await store.put(START_KEY, next).catch((err) => console.error(`${tag} cursor not saved:`, shortError(err)));
+  if (nextFrom !== (savedFrom ?? 0)) await store.put(KNOWN_START_KEY, nextFrom).catch((err) => console.error(`${tag} borrowers cursor not saved:`, shortError(err)));
   summary.actions = actions.slice(0, SUMMARY_ACTIONS).map(({ full: _full, ...a }) => a);
   for (const a of actions) summary.counts[a.action]++;
   if (actions.length) {
-    const loan = d.loanSymbol ?? 'USDG';
     console.log(
       `${tag} ${actions.map((a) => `${a.symbol} ${a.account} ${a.action}${a.repaid ? ` ${a.repaid.toFixed(2)} ${loan}` : ''}${a.reason ? ` (${a.reason})` : ''}`).join(' | ')}`,
     );
@@ -473,13 +494,18 @@ export function trimAlerts(s: TrimsRunSummary, failedSnaps: readonly string[], d
 interface Funds {
   usdg: bigint | null;
   eth: bigint | null;
-  /** Per market (deployment order): the keeper's own debt there and the market's supply, for the rate keeper's reserve. */
-  markets: { symbol: string; keeperDebt: bigint; supply: bigint }[];
+  /**
+   * Per market (deployment order): the keeper's own debt there and the market's supply, for the rate keeper's reserve;
+   * the debt null where either read failed.
+   */
+  markets: { symbol: string; keeperDebt: bigint | null; supply: bigint }[];
+  /** USDG the keeper's transactions still pending may yet pull (pendingPulls). */
+  committed: bigint | null;
 }
 
-/** The keeper's USDG and ETH, and its own positions with their markets' totals; null where a read failed. */
+/** The keeper's USDG and ETH, its own positions with their markets' totals, and its pending pulls; null where a read failed. */
 async function readFunds(client: PublicClient, d: SkateDeployment, keeper: Address): Promise<Funds> {
-  const [usdg, ethBalance, markets, positions] = await Promise.all([
+  const [usdg, ethBalance, markets, positions, committed] = await Promise.all([
     client.readContract({ address: d.usdg, abi: tokenAbi, functionName: 'balanceOf', args: [keeper] }).catch(() => null),
     client.getBalance({ address: keeper }).catch(() => null),
     client.multicall({
@@ -490,6 +516,7 @@ async function readFunds(client: PublicClient, d: SkateDeployment, keeper: Addre
       contracts: d.markets.map((m) => ({ address: d.morpho, abi: morphoAbi, functionName: 'position', args: [m.id, keeper] }) as const),
       allowFailure: true,
     }),
+    pendingPulls(client, d, keeper).catch(() => null),
   ]);
   return {
     usdg,
@@ -497,19 +524,42 @@ async function readFunds(client: PublicClient, d: SkateDeployment, keeper: Addre
     markets: d.markets.map((m, i) => {
       const market = markets[i]!;
       const position = positions[i]!;
-      if (market.status !== 'success' || position.status !== 'success') return { symbol: m.symbol, keeperDebt: 0n, supply: 0n };
+      // A failed item (or a failed aggregate3, which viem reports as every item failed) says nothing about the debt.
+      if (market.status !== 'success' || position.status !== 'success') return { symbol: m.symbol, keeperDebt: null, supply: 0n };
       const [supply, , borrowAssets, borrowShares] = market.result;
       return { symbol: m.symbol, keeperDebt: toAssetsUp(position.result[1], borrowAssets, borrowShares), supply };
     }),
+    committed,
   };
+}
+
+/**
+ * The USDG the keeper's transactions still pending may yet pull, from the signing RPC. While its pending nonce is ahead
+ * of the mined one (a trim from an earlier run whose receipt never came, say), the balance read at latest still holds
+ * what such a trim will take, which is at most what the pinned trim contracts are still allowed: their allowances, read
+ * at latest too. None while nothing is pending.
+ */
+async function pendingPulls(client: PublicClient, d: SkateDeployment, keeper: Address): Promise<bigint> {
+  const [mined, pending] = await Promise.all([
+    client.getTransactionCount({ address: keeper, blockTag: 'latest' }),
+    client.getTransactionCount({ address: keeper, blockTag: 'pending' }),
+  ]);
+  if (pending <= mined) return 0n;
+  const pins = [...new Set(d.markets.flatMap((m) => (m.preLiquidation ? [m.preLiquidation.toLowerCase() as Address] : [])))];
+  const allowances = await client.multicall({
+    contracts: pins.map((pl) => ({ address: d.usdg, abi: tokenAbi, functionName: 'allowance', args: [keeper, pl] }) as const),
+    allowFailure: false,
+  });
+  return allowances.reduce((sum, a) => sum + a, 0n);
 }
 
 /**
  * The keeper's USDG the trims leave alone: TRIMS_USDG_RESERVE (whole USDG) when set; otherwise what one run of the
  * rate keeper could repay: per market it targets, the keeper's debt there or the most one run moves (a tenth of the
- * market's supply), whichever is less.
+ * market's supply), whichever is less. Null when the debt on a market it targets couldn't be read: a failed read
+ * mustn't shrink the reserve, so the run keeps all the USDG back.
  */
-export function trimsReserve(env: Pick<Env, 'TRIMS_USDG_RESERVE' | 'RATE_TARGETS'>, funds: Pick<Funds, 'markets'>): bigint {
+export function trimsReserve(env: Pick<Env, 'TRIMS_USDG_RESERVE' | 'RATE_TARGETS'>, funds: Pick<Funds, 'markets'>): bigint | null {
   const fixed = Number(env.TRIMS_USDG_RESERVE?.trim() || NaN);
   if (Number.isFinite(fixed) && fixed >= 0) return BigInt(Math.floor(fixed)) * 10n ** 6n;
   let targets: ReturnType<typeof rateTargets> = null;
@@ -520,11 +570,14 @@ export function trimsReserve(env: Pick<Env, 'TRIMS_USDG_RESERVE' | 'RATE_TARGETS
   }
   if (!targets) return 0n;
   const step = BigInt(Math.round(RATE_LIMITS.maxStep * 1e6));
-  return funds.markets.reduce((sum, m) => {
-    if (targetFor(targets!, m.symbol) === null) return sum;
+  let sum = 0n;
+  for (const m of funds.markets) {
+    if (targetFor(targets, m.symbol) === null) continue;
+    if (m.keeperDebt === null) return null;
     const most = (m.supply * step) / 1_000_000n;
-    return sum + (m.keeperDebt < most ? m.keeperDebt : most);
-  }, 0n);
+    sum += m.keeperDebt < most ? m.keeperDebt : most;
+  }
+  return sum;
 }
 
 /** Every market's snapshot, each on its own: one that fails is logged and left out, and the others go on. */

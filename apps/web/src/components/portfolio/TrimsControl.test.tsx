@@ -19,7 +19,7 @@ const pinned = nvda.preLiquidation!;
 const trims = { address: pinned, preLltv: (70n * WAD) / 100n, preLCF1: 0n, preLCF2: 0n, preLIF1: 0n, preLIF2: 0n };
 const snap = snapAt(10, { trims });
 const owner = getAddress("0x48b8dEC6329b6514a56BF98aC2188602D4709cF7");
-const account: AccountHolder = { kind: "account", address: predictAccount(d.accounts!, owner), deployed: true, version: 9 };
+const account: AccountHolder = { kind: "account", address: predictAccount(d.accounts!, owner), deployed: true, version: 10 };
 
 describe("trims on only where they act (B:L-4)", () => {
   it("needs the account's trimmer to be the pinned contract, and trims not switched off", () => {
@@ -93,6 +93,13 @@ describe("an older account's trims act through its own factory (B:L-4)", () => {
     const cur = chain(pinned, theirs);
     await readTrimState(cur.client, account.address, nvda);
     expect(cur.asked.some((a) => a.startsWith("trimmerFor"))).toBe(false);
+  });
+
+  it("reads the contract the account still authorizes when its factory lists another (2026-10-24 #17)", async () => {
+    const s = await readTrimState(chain(theirs, pinned).client, account.address, nvda, prevFactory);
+    expect(s).toEqual({ trimmer: theirs, off: false, held: ownTrims });
+    expect(withOwnTrims({ snap }, s)).toEqual({ snap, heldTrims: ownTrims });
+    expect((await readTrimState(chain(theirs, pinned).client, account.address, nvda)).held).toEqual(ownTrims);
   });
 
   it("counts trims off where its factory names none", async () => {

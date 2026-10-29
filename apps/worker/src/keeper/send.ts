@@ -1,6 +1,6 @@
 // How the keeper sends: every step's transactions go through one sender per run, which bounds what an RPC's answers
 // can make it pay (gas and fee caps) and keeps its nonce in step with the chain.
-import { BaseError, NonceTooHighError, NonceTooLowError, type Address, type Hex, type PublicClient } from 'viem';
+import { BaseError, NonceTooHighError, NonceTooLowError, type Address, type Chain, type Hex, type PrivateKeyAccount, type PublicClient } from 'viem';
 
 /**
  * The most gas each kind of keeper transaction may take. An estimate past its cap is refused, so a lying RPC (or a
@@ -60,6 +60,18 @@ export interface KeeperTx {
 }
 
 export type Sender = (to: Address, data: Hex, kind: SendKind) => Promise<Hex>;
+
+/**
+ * Signs each of keeperSender's transactions here for `chain` and sends it raw: what is signed is exactly what
+ * keeperSender chose, the chain id included. viem's sendTransaction first asks the RPC to fill a transaction in
+ * (eth_fillTransaction) and signs the chain id it answers, and, with a fee payer's signature, its gas and fees too.
+ */
+export function signAndSend(client: Pick<PublicClient, 'sendRawTransaction'>, account: PrivateKeyAccount, chain: Chain) {
+  return async (tx: KeeperTx): Promise<Hex> => {
+    const serializedTransaction = await account.signTransaction({ ...tx, chainId: chain.id, type: 'eip1559' }, { serializer: chain.serializers?.transaction });
+    return client.sendRawTransaction({ serializedTransaction });
+  };
+}
 
 /** How long to wait for a receipt: `capMs`, but never past the minute's `deadline` (and at least a second). */
 export const receiptWait = (capMs: number, deadline?: number): number => Math.max(1_000, Math.min(capMs, (deadline ?? Infinity) - Date.now()));

@@ -266,7 +266,7 @@ contract V9ReviewGuardTest is V9PoolGuardBase {
         list[0] = SkateAccountFactory.Closure({
             from: uint40(THANKSGIVING_CLOSE), until: uint40(THANKSGIVING_CLOSE + 25 hours)
         });
-        factory.setClosures(list);
+        factory.setClosures(_withCalendar(list));
         assertFalse(factory.sessionClosed(), "Wednesday evening, before the closure");
 
         vm.warp(THANKSGIVING_CLOSE);
@@ -287,7 +287,7 @@ contract V9ReviewGuardTest is V9PoolGuardBase {
         // Only the owner schedules closures.
         vm.prank(keeper, keeper);
         vm.expectRevert(SkateAccountFactory.NotOwner.selector);
-        factory.setClosures(list);
+        factory.setClosures(_withCalendar(list));
     }
 
     /* A:F-01: the codeless-keeper check and a constructor */

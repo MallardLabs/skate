@@ -66,8 +66,14 @@ export interface ChainProfile {
   feedStaleAfterS: number;
 }
 
-/** Robinhood Chain (Arbitrum Orbit, ~0.11 s blocks): its public RPC answers 10M-block log ranges. */
-const ROBINHOOD: ChainProfile = { logRange: 10_000_000n, logReorgMargin: 2_000n, blocksPerHour: 32_768n, feedStaleAfterS: 30 * 60 };
+/**
+ * Robinhood Chain (Arbitrum Orbit, ~0.11 s blocks): its public RPC answers 10M-block log ranges. Its Chainlink feeds
+ * publish on a 0.5% move or a 24 h heartbeat, so a healthy one can be a day old: mainnet's rounds read on 2026-10-28 had
+ * NVDA up to 20 h apart in session and cbBTC up to 24 h, and USDG and syrupUSDG publish once a day. A feed looks frozen
+ * past that heartbeat and 2 h of grace, which is also how old the account factory's guard lets a feed be in session
+ * (SESSION_PRICE_AGE). The testnet feeds carry mainnet's own times, so the same bound holds there.
+ */
+const ROBINHOOD: ChainProfile = { logRange: 10_000_000n, logReorgMargin: 2_000n, blocksPerHour: 32_768n, feedStaleAfterS: 26 * 60 * 60 };
 /** Base (2 s blocks), through Tenderly's gateway. */
 const BASE: ChainProfile = { logRange: 1_000_000n, logReorgMargin: 150n, blocksPerHour: 1_800n, feedStaleAfterS: 6 * 60 * 60 };
 

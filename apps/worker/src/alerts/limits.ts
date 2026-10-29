@@ -8,9 +8,40 @@ export interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-/** Requests per key in the current window, in this isolate, for when ALERTS_LIMITER isn't bound. */
+/**
+ * Requests per key in the current window, in this isolate, for when ALERTS_LIMITER isn't bound. Kept in the order keys
+ * were last seen, oldest first, and at most MAX_KEYS: when full, the key quiet longest is let go, never one still
+ * trying, so filling the map can't restart the count of a client at its limit.
+ */
 const isolate = new Map<string, { window: number; count: number }>();
 const MAX_KEYS = 10_000;
+
+/**
+ * Who a request counts against: its CF-Connecting-IP, which Cloudflare's edge sets to the address that connected (a
+ * client can't choose it), with an IPv6 address cut to its /64, the block one connection usually holds. "unknown", one
+ * client for all, when the header is missing or isn't an IP: only off the edge (wrangler dev, tests).
+ */
+export function clientKey(request: Request): string {
+  const ip = request.headers.get('cf-connecting-ip')?.trim() ?? '';
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) return ip;
+  return ipv6Block(ip) ?? 'unknown';
+}
+
+/** An IPv6 address's /64 ("2001:db8:1:2::/64"), or the IPv4 address in an IPv4-mapped one; null for anything else. */
+function ipv6Block(ip: string): string | null {
+  if (ip.length > 45 || !ip.includes(':')) return null;
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
+  if (mapped) return mapped[1]!;
+  const halves = ip.split('::');
+  if (halves.length > 2) return null;
+  const parts = (s: string) => (s ? s.split(':') : []);
+  const [head, tail] = [parts(halves[0]!), parts(halves[1] ?? '')];
+  const fill = 8 - head.length - tail.length;
+  if (halves.length === 2 ? fill < 1 : fill !== 0) return null;
+  const groups = [...head, ...Array<string>(fill).fill('0'), ...tail];
+  if (!groups.every((g) => /^[0-9a-f]{1,4}$/i.test(g))) return null;
+  return `${groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':')}::/64`;
+}
 
 /**
  * Whether a request under `key` (e.g. "link:<ip>") is within the limit. Uses the ALERTS_LIMITER binding when bound
@@ -32,12 +63,14 @@ export async function withinLimit(
     }
   }
   const window = Math.floor(nowMs / 1000 / LINK_RATE_WINDOW_S);
-  if (isolate.size >= MAX_KEYS) isolate.clear();
   const e = isolate.get(key);
   const count = e?.window === window ? e.count : 0;
-  if (count >= (opts.limit ?? LINK_RATE_LIMIT)) return false;
-  isolate.set(key, { window, count: count + 1 });
-  return true;
+  const over = count >= (opts.limit ?? LINK_RATE_LIMIT);
+  // Moved to the end as the latest seen, refused or not; then the oldest goes if this key made one too many.
+  isolate.delete(key);
+  isolate.set(key, { window, count: over ? count : count + 1 });
+  if (isolate.size > MAX_KEYS) isolate.delete(isolate.keys().next().value!);
+  return !over;
 }
 
 /** Whether ALERTS_LIMITER is bound (then the KV counter after verification is skipped). */

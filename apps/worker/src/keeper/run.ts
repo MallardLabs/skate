@@ -1,15 +1,15 @@
-import { createWalletClient, encodeFunctionData, type Address, type Hex, type PrivateKeyAccount } from 'viem';
+import { encodeFunctionData, type Address, type Hex, type PrivateKeyAccount } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { robinhoodTestnet } from 'viem/chains';
 import { cacheGet, cachePut } from '../cache';
 import type { Env } from '../env';
 import type { FeedKey, KeeperAction, KeeperAlign, KeeperRunSummary } from '../types';
 import { keeperStore } from '../state';
-import { readFeeds, shortError, signingClient, signingTransport } from './chain';
-import { FEED_ABI, FEED_KEYS, feedMarketOpen, MARKET_MAKER_ABI, marketMaker, refreshSeconds, syrupApy, testnetFeeds } from './config';
-import { accruedRound, ANCHOR_WINDOW_S, decideUpdate, jumpBps, MAX_WINDOW_MOVE_BPS, type RoundData } from './decide';
+import { readFeeds, shortError, signingClient } from './chain';
+import { FEED_ABI, FEED_KEYS, MARKET_MAKER_ABI, marketMaker, syrupApy, testnetFeeds } from './config';
+import { accruedRound, ANCHOR_WINDOW_S, decideUpdate, jumpBps, MAINNET_HEARTBEAT_S, MAX_AHEAD_S, MAX_WINDOW_MOVE_BPS, type RoundData } from './decide';
 import { alertOperator, type OpsAlert } from './ops';
-import { keeperSender, receiptWait, type Sender } from './send';
+import { keeperSender, receiptWait, signAndSend, type Sender } from './send';
 
 const LAST_RUN_KEY = 'keeper:lastRun:v1';
 const RECEIPT_TIMEOUT_MS = 20_000;
@@ -61,8 +61,7 @@ export function keeperAddress(env: Pick<Env, 'KEEPER_PK'>): Address | null {
 /** A sender for `account` on the signing RPC (see ./send.ts), and the client its reads and receipts go through. */
 export function signingSender(env: Env, account: PrivateKeyAccount) {
   const client = signingClient(env);
-  const wallet = createWalletClient({ account, chain: robinhoodTestnet, transport: signingTransport(env) });
-  const send: Sender = keeperSender(client, account.address, (tx) => wallet.sendTransaction(tx));
+  const send: Sender = keeperSender(client, account.address, signAndSend(client, account, robinhoodTestnet));
   return { client, send };
 }
 
@@ -102,17 +101,20 @@ export async function runKeeper(env: Env, opts: { deadline?: number } = {}): Pro
   // mainnet's rounds only where two providers agree.
   const { client: publicClient, send } = signingSender(env, account);
   const store = keeperStore(env);
+  const readAnchors = () => store.get<Anchors>(ANCHORS_KEY);
   const [snapshot, saved] = await Promise.all([
     readFeeds(env, { testnet: publicClient, agree: true }),
-    store.get<Anchors>(ANCHORS_KEY).catch(() => null),
+    readAnchors().catch(readAnchors).then((anchors) => ({ anchors }), (err: unknown) => ({ err })),
   ]);
   const blockTs = snapshot.testnetBlockTimestamp;
   if (blockTs === null) return finish(account.address, [], 'testnet RPC unavailable (no latest block)');
-  const anchors: Anchors = saved ?? {};
+  // The bounds fail closed: without them an older round or a bigger move could be copied, and the put below would
+  // overwrite them. The read gets one retry; when both fail this minute copies nothing, and the next run reads again.
+  if ('err' in saved) return finish(account.address, [], `${ANCHORS_KEY} unreadable (${shortError(saved.err)}); copying nothing`);
+  const anchors: Anchors = saved.anchors ?? {};
   let anchorsChanged = false;
   const alerts: OpsAlert[] = [];
 
-  const refresh = BigInt(refreshSeconds(env));
   const nowMs = Date.now();
   const results: KeeperAction[] = [];
   const sent: { index: number; hash: Hex }[] = [];
@@ -130,8 +132,9 @@ export async function runKeeper(env: Env, opts: { deadline?: number } = {}): Pro
     let source = f.mainnet;
     let accrued = false;
     if (!source && f.testnet && f.key === 'SYRUPUSDG') {
-      // Mainnet exchange rate unreadable: keep the yield accruing rather than let a 24/7 stable look closed.
-      source = accruedRound(f.testnet, syrupApy(env), blockTs, refresh);
+      // Mainnet exchange rate unreadable: keep the yield accruing, a round a heartbeat as mainnet's own, rather than
+      // let the feed go stale while mainnet's doesn't.
+      source = accruedRound(f.testnet, syrupApy(env), blockTs, MAINNET_HEARTBEAT_S);
       accrued = true;
     }
     if (!source || !f.testnet) {
@@ -147,11 +150,14 @@ export async function runKeeper(env: Env, opts: { deadline?: number } = {}): Pro
       anchors[f.key] = anchor = { ...anchor, answer: f.testnet.answer.toString(), at: nowMs };
       anchorsChanged = true;
     }
+    // The newest mainnet round the feed took. One past the testnet clock is no round it took (an older keeper stored any
+    // agreed updatedAt) and would refuse every later one, so it counts as none until the next round taken replaces it.
+    const cursor = anchor?.mainnetAt !== undefined && anchor.mainnetAt <= Number(blockTs + MAX_AHEAD_S) ? anchor.mainnetAt : undefined;
     // A mainnet round the feed took (copied, or already holding its answer): no older round replaces it. An accrued
-    // round is the keeper's own, not mainnet's.
+    // round is the keeper's own, not mainnet's, and one ahead of the testnet clock was refused.
     const took = (round: RoundData, answer: string) => {
       const a = anchors[f.key];
-      if (accrued || (a?.mainnetAt !== undefined && a.mainnetAt >= Number(round.updatedAt))) return;
+      if (accrued || round.updatedAt > blockTs + MAX_AHEAD_S || (cursor !== undefined && cursor >= Number(round.updatedAt))) return;
       anchors[f.key] = { ...(a ?? { answer, at: nowMs }), mainnetAt: Number(round.updatedAt) };
       anchorsChanged = true;
     };
@@ -159,10 +165,8 @@ export async function runKeeper(env: Env, opts: { deadline?: number } = {}): Pro
       mainnet: source,
       testnet: f.testnet,
       testnetBlockTimestamp: blockTs,
-      marketOpen: feedMarketOpen(f.key, nowMs),
-      refreshSeconds: refresh,
       ...(anchor && { anchor: BigInt(anchor.answer) }),
-      ...(!accrued && anchor?.mainnetAt !== undefined && { lastMainnetAt: BigInt(anchor.mainnetAt) }),
+      ...(!accrued && cursor !== undefined && { lastMainnetAt: BigInt(cursor) }),
     });
     if (!decision.update) {
       if (source.answer === f.testnet.answer && source.decimals === f.testnet.decimals) took(source, f.testnet.answer.toString());

@@ -6,7 +6,7 @@
  *
  *   set -a; . contracts/.env; set +a; pnpm --filter @skate/sdk exec tsx scripts/account-smoke.ts
  */
-import { createPublicClient, createWalletClient, encodeFunctionData, http, parseEventLogs, type Hex, type PublicClient, type TransactionReceipt } from "viem";
+import { createPublicClient, createWalletClient, encodeFunctionData, parseEventLogs, type Hex, type PublicClient, type TransactionReceipt } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   accountOpenTx,
@@ -27,11 +27,12 @@ import {
   type AccountHolder,
   type TxRequest,
 } from "../src";
+import { testnetTransport } from "./testnet-rpc";
 
 const pk = (process.env.SMOKE_PK ?? process.env.DEPLOYER_PK) as Hex | undefined;
 if (!pk) throw new Error("Set SMOKE_PK or DEPLOYER_PK");
 const signer = privateKeyToAccount(pk);
-const transport = http(process.env.RH_TESTNET_RPC_URL ?? robinhoodTestnet.rpcUrls.default.http[0]);
+const transport = testnetTransport();
 const client = createPublicClient({ chain: robinhoodTestnet, transport, pollingInterval: 500 }) as PublicClient;
 const wallet = createWalletClient({ chain: robinhoodTestnet, transport, account: signer });
 

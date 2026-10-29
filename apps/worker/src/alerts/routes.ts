@@ -1,11 +1,11 @@
 // HTTP side of the alerts, all under /v1/alerts/ (alertsFetch routes them): config, telegram/nonce, telegram/link (POST
 // to ask for a link, GET for its state), telegram/unlink, telegram/threshold and telegram/webhook.
-import { getAddress, isAddress, isAddressEqual, isErc6492Signature, isHex, recoverMessageAddress, type Address, type Hex } from 'viem';
+import { getAddress, isAddress, isAddressEqual, isErc6492Signature, isHex, recoverMessageAddress, type Address, type Hex, type PublicClient } from 'viem';
 import type { Env } from '../env';
 import { json } from '../http';
 import type { AlertsConfigResponse, AlertsLinkResponse, AlertThreshold } from '../types';
 import { keeperChain } from '../keeper/chains';
-import { alertsReader, readOpenPositions } from './chain';
+import { alertsVerifier, readOpenPositions } from './chain';
 import {
   ALERTS_CHAIN_ID,
   ALERTS_CHAIN_IDS,
@@ -17,7 +17,7 @@ import {
   THRESHOLDS,
   type AlertsConfig,
 } from './config';
-import { hasRateLimiter, readJsonBody, withinLimit } from './limits';
+import { clientKey, hasRateLimiter, readJsonBody, withinLimit } from './limits';
 import { alertsMessage, LINK_SIGNATURE_MAX_S, type AlertsAction, type AlertsNonceResponse } from './message';
 import { issueNonce, nonceId, nonceValid } from './nonce';
 import { MESSAGES } from './rules';
@@ -86,8 +86,7 @@ export async function linkTelegram(request: Request, env: Env, nowMs = Date.now(
 async function linkStatus(request: Request, env: Env, nowMs: number): Promise<Response> {
   const cfg = alertsConfig(env);
   if (!cfg) return notConfigured();
-  const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
-  if (!(await withinLimit(env, `status:${ip}`, nowMs, { limit: LINK_STATUS_RATE_LIMIT, isolateOnly: true }))) {
+  if (!(await withinLimit(env, `status:${clientKey(request)}`, nowMs, { limit: LINK_STATUS_RATE_LIMIT, isolateOnly: true }))) {
     return json({ error: 'Too many requests. Try again in a few minutes.' }, { status: 429 });
   }
   const token = new URL(request.url).searchParams.get('token') ?? '';
@@ -126,7 +125,7 @@ async function readSigned(
 ): Promise<{ address: Address; threshold?: AlertThreshold } | Response> {
   const read = await readJsonBody(request, SIGNED_BODY_MAX_BYTES, { needLength: true });
   if (!read.ok) return json({ error: read.error }, { status: read.status });
-  const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
+  const ip = clientKey(request);
   if (!(await withinLimit(env, `${action}:${ip}`, nowMs))) {
     return json({ error: 'Too many requests. Try again in a few minutes.' }, { status: 429 });
   }
@@ -191,7 +190,8 @@ async function readSigned(
 /**
  * Whether `signature` is `address`'s over `message`: an EOA (or an EIP-7702 account) by ecrecover, without any RPC
  * call; a contract wallet by ERC-1271 on the chain it signed for (`chainId`), or ERC-6492 when it isn't deployed yet.
- * Null when the chain couldn't be asked.
+ * The chain's own RPC (its first read URL) decides; when it can't be asked, two of the other read RPCs must agree, so
+ * no one third-party fallback can say yes. Null when that can't be had.
  */
 async function signatureValid(env: Env, address: Address, message: string, signature: Hex, chainId = ALERTS_CHAIN_ID): Promise<boolean | null> {
   try {
@@ -201,7 +201,17 @@ async function signatureValid(env: Env, address: Address, message: string, signa
   }
   const chain = keeperChain(chainId);
   if (!chain) return null;
-  const client = alertsReader(env, chain);
+  const [own, ...others] = chain.readUrls(env);
+  const first = own ? await signedOn(alertsVerifier(own, chain), address, message, signature) : null;
+  if (first !== null) return first;
+  const answers = await Promise.all(others.map((url) => signedOn(alertsVerifier(url, chain), address, message, signature)));
+  const yes = answers.filter((a) => a === true).length;
+  const no = answers.filter((a) => a === false).length;
+  return yes >= 2 && no === 0 ? true : no >= 2 && yes === 0 ? false : null;
+}
+
+/** One RPC's answer to whether `address` signed `message` (see signatureValid); null when it couldn't be asked. */
+async function signedOn(client: PublicClient, address: Address, message: string, signature: Hex): Promise<boolean | null> {
   let code: Hex | undefined;
   try {
     code = await client.getCode({ address });

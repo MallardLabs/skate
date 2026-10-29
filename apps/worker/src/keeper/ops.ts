@@ -16,6 +16,8 @@ export interface OpsAlert {
   /** What it is about; one message per key per OPS_ALERT_EVERY_MS. */
   key: string;
   text: string;
+  /** How often it is sent again while it stays true (OPS_ALERT_EVERY_MS unless set). */
+  everyMs?: number;
 }
 
 /** The operator's Telegram chat id, when KEEPER_ALERT_CHAT and the bot token are both set. */
@@ -35,7 +37,7 @@ export async function alertOperator(env: Env, store: KeeperStore, alerts: readon
     const sent = (await store.get<Record<string, number>>(SENT_KEY)) ?? {};
     let changed = false;
     for (const a of alerts) {
-      if (nowMs - (sent[a.key] ?? 0) < OPS_ALERT_EVERY_MS) continue;
+      if (nowMs - (sent[a.key] ?? 0) < (a.everyMs ?? OPS_ALERT_EVERY_MS)) continue;
       const r = await sendMessage(chat.token, chat.chatId, a.text);
       if (!r.ok) {
         console.error('[ops] alert not sent:', r.error);

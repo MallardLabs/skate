@@ -14,6 +14,14 @@ export const alertsDue = (scheduledTimeMs: number): boolean => new Date(schedule
 export const ALERTS_MAX_SENDS = 25;
 /** A run starts no send this long after its reads are done. */
 export const ALERTS_RUN_BUDGET_MS = 20_000;
+/**
+ * A run reads its subscribers' wallets this many at a time, and starts no slice this long after the first: however
+ * many subscribe, the reads end in a few seconds (the "few seconds for its reads" of keeper/schedule.ts's
+ * ALERTS_RESERVE_MS), so the alerts can't hold the keeper's lease past the minute. Wallets left over are read first
+ * next run.
+ */
+export const ALERTS_READ_SLICE = 50;
+export const ALERTS_READ_BUDGET_MS = 5_000;
 /** A chat whose sends fail (other than blocked or gone) waits this long, doubling each time up to the cap. */
 export const SEND_BACKOFF_MS = 5 * 60 * 1000;
 export const SEND_BACKOFF_MAX_MS = 6 * 60 * 60 * 1000;
