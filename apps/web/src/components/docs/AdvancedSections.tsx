@@ -443,6 +443,7 @@ const FUNDING_METHOD = [
   ["What", "Each venue's average funding over 7, 30, 90, 180 or 365 days, per year. The same measure as a 30-day average."],
   ["From", "Its funding history, earnings and dividends, rate decisions, market closures and the venue's base rate."],
   ["Range", "The forecast's middle 80%."],
+  ["Dividends", "Binance pays them to longs, so its rates count them."],
   ["Refreshed", "Daily. A forecast counts for 3 days."],
   ["Fallback", "Without one, the 30-day average, or the 7-day one for a week."],
 ] as const;

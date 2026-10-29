@@ -41,29 +41,33 @@ export function intervalFromInfo(info: readonly BinanceFundingInfo[], symbol: st
 }
 
 /**
- * `rateType: "Special"` rows are one-off adjustments (e.g. corporate actions on TradFi perps), not market funding.
- * They're excluded from averages and surfaced as a note.
+ * `rateType: "Special"` rows are one-off corporate-action settlements on TradFi perps. On stock perps they are the
+ * dividend: Binance pays longs about 0.995× the dividend at 00:00 UTC on the ex-date (12 of 12 checked, fundstral's
+ * event study of 2026-10-29). That is cash a long received, so they count in the averages like any settlement:
+ * leaving them out overstated a Binance long's cost by about the dividend yield (0.4 to 1.1% a year on AAPL, MSFT and
+ * SPY). A note lists them. The settlement interval comes from the regular rows, since a Special shares their time.
  */
 export function normalizeBinanceHistory(rows: readonly BinanceFundingRow[]): FundingHistory {
   const points: FundingPoint[] = [];
+  const regular: FundingPoint[] = [];
   const special: BinanceFundingRow[] = [];
   for (const r of rows) {
-    if (r.rateType && r.rateType !== 'Regular') {
-      special.push(r);
-      continue;
-    }
     const rate = Number(r.fundingRate);
-    if (Number.isFinite(rate)) points.push({ time: r.fundingTime, rate });
+    if (!Number.isFinite(rate)) continue;
+    const p = { time: r.fundingTime, rate };
+    points.push(p);
+    if (r.rateType && r.rateType !== 'Regular') special.push(r);
+    else regular.push(p);
   }
   const notes = special.length
     ? [
-        `Excluded ${special.length} special settlement${special.length > 1 ? 's' : ''}: ` +
+        `Includes ${special.length} special settlement${special.length > 1 ? 's' : ''} (dividends and other corporate actions): ` +
           special
             .map((r) => `${(Number(r.fundingRate) * 100).toFixed(4)}% on ${new Date(r.fundingTime).toISOString().slice(0, 10)}`)
             .join(', '),
       ]
     : undefined;
-  return { points, intervalHours: inferIntervalHours(points, DEFAULT_INTERVAL), ...(notes && { notes }) };
+  return { points, intervalHours: inferIntervalHours(regular, DEFAULT_INTERVAL), ...(notes && { notes }) };
 }
 
 function loadIntervals(ctx?: WaitUntil): Promise<BinanceFundingInfo[]> {

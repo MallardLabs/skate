@@ -171,17 +171,24 @@ describe('binance', () => {
     expect(intervalFromInfo([{ symbol: 'XUSDT', fundingIntervalHours: 4 }], 'XUSDT')).toBe(4);
   });
 
-  it('excludes Special settlements and notes them', () => {
+  it('counts Special settlements (the dividend Binance pays longs) in the averages, and notes them', () => {
     const rows = binanceHistoryNvda as BinanceFundingRow[];
     const special = rows.filter((r) => r.rateType === 'Special');
     expect(special).toHaveLength(1);
     const h = normalizeBinanceHistory(rows);
-    expect(h.points).toHaveLength(rows.length - 1);
-    expect(h.points.some((p) => p.rate === Number(special[0]!.fundingRate))).toBe(false);
+    expect(h.points).toHaveLength(rows.length);
+    expect(h.points.some((p) => p.time === special[0]!.fundingTime && p.rate === Number(special[0]!.fundingRate))).toBe(true);
+    // The Special lands a second after the regular 00:00 settlement; the interval still reads 8h.
     expect(h.intervalHours).toBe(8);
-    expect(h.notes).toEqual([`Excluded 1 special settlement: -0.1117% on ${new Date(special[0]!.fundingTime).toISOString().slice(0, 10)}`]);
+    expect(h.notes).toEqual([
+      `Includes 1 special settlement (dividends and other corporate actions): -0.1117% on ${new Date(special[0]!.fundingTime).toISOString().slice(0, 10)}`,
+    ]);
     const now = rows.at(-1)!.fundingTime + 60_000;
-    expect(windowApr(h.points, now, 30, 8).apr).toBeCloseTo(refApr(h.points, now, 30), 12);
+    const apr30 = windowApr(h.points, now, 30, 8).apr!;
+    expect(apr30).toBeCloseTo(refApr(h.points, now, 30), 12);
+    // The long received the dividend: the 30-day average is lower by it, × 365 / 30 (about 1.36 points here).
+    const regularOnly = windowApr(h.points.filter((p) => p.time !== special[0]!.fundingTime), now, 30, 8).apr!;
+    expect(apr30 - regularOnly).toBeCloseTo((Number(special[0]!.fundingRate) * 365) / 30, 12);
   });
 });
 
