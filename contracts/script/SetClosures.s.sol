@@ -71,7 +71,11 @@ contract SetClosures is Script, SkateSystem {
 
     /// @dev A full-day holiday. The session shuts at 20:00 New York time the evening before (00:00 UTC in summer, 01:00
     /// in winter) and opens again at 20:00 on the day, so the closure runs from 00:00 UTC to 02:00 UTC the next day. A
-    /// Monday's starts with the weekend, Saturday 00:00 UTC: the feeds must have been fresh when a closure begins.
+    /// Monday's starts with the weekend, Saturday 00:00 UTC: the feeds must have been fresh when a closure begins. A
+    /// Friday's can't reach back that way: from Saturday 00:00 UTC the factory counts the weekend alone (its
+    /// `_closedSince` checks the weekend first), so over that weekend a stock feed must date from Thursday 22:00 UTC,
+    /// and stock opens are refused until Monday's session when the last round came earlier. Fills are off on weekends
+    /// anyway; only a later factory version can change the opens.
     function holiday(uint256 y, uint256 m, uint256 d) internal pure returns (SkateAccountFactory.Closure memory) {
         uint256 day = utc(y, m, d);
         // A Monday: no time since Monday 00:00 UTC, counted as the factory does (1 January 1970 was a Thursday).
