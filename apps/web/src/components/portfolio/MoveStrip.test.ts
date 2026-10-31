@@ -6,7 +6,7 @@ import { accountAbi, accountFactoryAbi, predictAccount, usdToOraclePrice, type A
 import { decodeFunctionData, getAddress } from "viem";
 import { describe, expect, it } from "vitest";
 import { d, nvda, snapAt } from "../trade/world.testkit";
-import { movePrepare, moveTerms } from "./MoveStrip";
+import { moveHint, movePrepare, moveTerms } from "./MoveStrip";
 
 const WAD = 10n ** 18n;
 const E18 = 10n ** 18n;
@@ -68,3 +68,19 @@ describe("a move that lands in the trim band says so (B:I-21)", () => {
 });
 
 void usdToOraclePrice;
+
+describe("trims the snapshot couldn't read may apply after a move (2026-10-29 final F-03)", () => {
+  const unknown = snapAt(10, { trims: null, trimsUnknown: true });
+
+  it("warns and offers trims off for a move with debt, wherever it lands", () => {
+    expect(moveTerms({ snap: unknown, position: position(0.5), fromWallet: true, idle: 10n ** 12n })).toMatchObject({ inBand: true, trimsUnknown: true });
+    expect(moveTerms({ snap: unknown, position: position(0.5), fromWallet: false, idle: 10n ** 12n }).inBand).toBe(true);
+    // No debt: nothing to trim.
+    expect(moveTerms({ snap: unknown, position: position(0), fromWallet: true, idle: 0n }).inBand).toBe(false);
+  });
+
+  it("says the trims couldn't be read, not that the move lands in the band", () => {
+    expect(moveHint({ blocked: null, inBand: true, trimsUnknown: true }, true, false)).toBe("Couldn't read this market's trims: they may start right after.");
+    expect(moveHint({ blocked: null, inBand: true, trimsUnknown: false }, true, false)).toBe("Lands in the trim band: trims can start right after.");
+  });
+});

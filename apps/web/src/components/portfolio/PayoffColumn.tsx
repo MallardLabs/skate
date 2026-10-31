@@ -14,7 +14,6 @@ export interface PositionShape {
   debt: bigint;
 }
 
-const usd = (raw: bigint) => toHuman(raw, 6);
 const perYear = (n: number) => `${fmtUsd(n, { cents: n > 0 && n < 10 })}/yr`;
 
 /** Before → after, or just the value when nothing changes. */
@@ -67,6 +66,8 @@ export function PayoffColumn({
   onShare,
 }: PreviewProps) {
   const symbol = snap.market.symbol;
+  // Loan-token amounts in dollars, at the market's loan decimals (D-07).
+  const usd = (raw: bigint) => toHuman(raw, snap.market.loan.decimals);
   const apr = snapBorrowApr(snap);
   const b = before.metrics;
   const a = after?.metrics;

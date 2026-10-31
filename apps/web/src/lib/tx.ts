@@ -17,7 +17,7 @@ import { useRefreshSkate } from "./skate";
 export type StepStatus = "todo" | "wallet" | "pending" | "done" | "error";
 
 export interface TxStep {
-  id: "approve" | "prepare" | "authorize" | "move" | "submit";
+  id: "approve" | "prepare" | "authorize" | "move" | "sweep" | "submit";
   label: string;
   hint: string;
   status: StepStatus;
@@ -60,6 +60,13 @@ export interface TxJob {
    * account, then let it take the old one's positions over).
    */
   prepare?: { label: string; txs: TxRequest[] };
+  /**
+   * Asked right before the main transaction is built: one to send first, or null for none, with its step added only
+   * then. A whole close from a skate9 account sells whatever UniversalRouter holds of the collateral along with the
+   * position, and someone's tokens parked there can drag the sale under its floor and revert it: this sweeps them to
+   * the wallet first (2026-10-29 final F-02).
+   */
+  sweep?: { label: string; hint: string; tx: () => Promise<TxRequest | null> };
   /**
    * Builds the transaction once the (optional) signatures are known. May re-read chain state and re-plan, so the
    * amounts are fresh at send time rather than when the user first looked at the preview.
@@ -152,6 +159,18 @@ export function planSteps(job: Pick<TxJob, "approve" | "authorizeNonce" | "move"
   if (job.move) steps.push({ id: "move", label: "Allow the move", hint: "Two free signatures", status: "todo" });
   steps.push({ id: "submit", label: job.submitLabel, hint: "One transaction", status: "todo" });
   return steps;
+}
+
+/**
+ * `steps` with step `id` patched. A step the job adds only once it's needed (sweep) isn't listed yet: its first patch,
+ * which carries its label, puts it just before the main transaction's.
+ */
+export function patchSteps(steps: TxStep[], id: TxStep["id"], p: Partial<TxStep>): TxStep[] {
+  if (steps.some((x) => x.id === id)) return steps.map((x) => (x.id === id ? { ...x, ...p } : x));
+  if (p.label === undefined) return steps;
+  const step: TxStep = { hint: "", status: "todo", ...p, id, label: p.label };
+  const at = steps.findIndex((x) => x.id === "submit");
+  return at < 0 ? [...steps, step] : [...steps.slice(0, at), step, ...steps.slice(at)];
 }
 
 /** A move's signatures were used (or overtaken) before it could land: v9 says NotAuthorized, v8's Morpho "unauthorized". */
@@ -282,6 +301,19 @@ export async function runJob(
 
     let move = job.move ? await signMove() : undefined;
 
+    // A failed read here fails the main step: nothing has been sent for it.
+    current = "submit";
+    const sweep = job.sweep ? await job.sweep.tx() : null;
+    if (sweep) {
+      current = "sweep";
+      patch("sweep", { label: job.sweep!.label, hint: job.sweep!.hint, status: "wallet" });
+      const gas = await estimateTxGas(job.client, job.user, sweep);
+      sameAccount();
+      const hash = await io.send(sweep, gas);
+      patch("sweep", { status: "pending", hash });
+      patch("sweep", { status: "done", slow: false, hash: await confirm("sweep", hash) });
+    }
+
     current = "submit";
     patch("submit", { status: "wallet" });
     let tx = await job.build(authorization, move);
@@ -365,11 +397,7 @@ export function useTxRunner(onSuccess?: () => void) {
   const [running, setRunning] = useState(false);
   const busy = useRef(false);
 
-  const patch = useCallback(
-    (id: TxStep["id"], p: Partial<TxStep>) =>
-      setSteps((s) => s?.map((x) => (x.id === id ? { ...x, ...p } : x)) ?? null),
-    [],
-  );
+  const patch = useCallback((id: TxStep["id"], p: Partial<TxStep>) => setSteps((s) => (s ? patchSteps(s, id, p) : null)), []);
 
   const reset = useCallback(() => setSteps(null), []);
 

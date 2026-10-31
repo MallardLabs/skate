@@ -15,7 +15,7 @@ import { zeroAddress } from "viem";
 import { cn } from "../../lib/cn";
 import { FUNDING_API_URL, FUNDING_FIXTURE } from "../../lib/env";
 import { fmtLev, fmtPct, fmtPrice, shortAddr } from "../../lib/format";
-import { isUsEquityOpen, useNow } from "../../lib/hours";
+import { isUsEquityOpen, useNowMs } from "../../lib/hours";
 import { marketMeta, MAX_EQUITY_LOSS_BPS, priceDigits, skateKeys, sortMarkets, useNetwork, useQuoter } from "../../lib/skate";
 import { useNativeYield } from "../../lib/yields";
 import { AnimatedNumber, AssetMark } from "../ui";
@@ -151,7 +151,7 @@ export function MarketCards({
   snaps: Record<string, MarketSnapshot> | undefined;
   explorer: string | null;
 }) {
-  const now = useNow(60_000);
+  const now = useNowMs(60_000);
   if (!deployment) return <p className="text-sm text-ink-3">No markets on this network.</p>;
   return (
     <ul className="flex flex-col gap-3">
@@ -482,7 +482,8 @@ export function SwapFlow() {
   );
 }
 
-const IMPACT_USDG = 10_000n * 10n ** 6n;
+/** The $10k buy each pool is quoted for, in the loan token's own decimals. */
+const impactIn = (mk: SkateMarket) => 10_000n * 10n ** BigInt(mk.loan.decimals);
 
 /** What a $10k USDG buy costs against the oracle in each pool, fee included, from the V4Quoter. */
 function useBuyCost(markets: SkateMarket[], snaps: Record<string, MarketSnapshot> | undefined) {
@@ -499,8 +500,8 @@ function useBuyCost(markets: SkateMarket[], snaps: Record<string, MarketSnapshot
           const snap = snaps![mk.symbol];
           if (!snap || snap.oraclePrice <= 0n) return [mk.symbol, null] as const;
           try {
-            const got = await quoter!.quote(mk.pool, mk.loan.address, IMPACT_USDG);
-            const fair = oracleAmountOut(IMPACT_USDG, snap.oraclePrice, "buyCollateral");
+            const got = await quoter!.quote(mk.pool, mk.loan.address, impactIn(mk));
+            const fair = oracleAmountOut(impactIn(mk), snap.oraclePrice, "buyCollateral");
             return [mk.symbol, fair > 0n ? Number(fair - got) / Number(fair) : null] as const;
           } catch {
             return [mk.symbol, null] as const;
@@ -622,6 +623,10 @@ const mevGuards = (v9: boolean): [string, string][] => [
   [
     "Stuck prices",
     "A sale is held to the oracle price less its limit. If a price sticks far above the market, selling waits. Repaying from your wallet always works.",
+  ],
+  [
+    "No price",
+    "If a market's oracle stops answering, Portfolio still lists its positions. Repay from your wallet, or sell it all with the quote less your slippage as the only limit (not on vault markets like spUSDG).",
   ],
   ["Liquidation", "Pools can't liquidate you. Morpho prices with the oracle."],
   ["Ordering", "Robinhood Chain's sequencer is first come, first served, with no public mempool. It can also refuse or filter transactions."],
@@ -756,8 +761,8 @@ const accountRules = (v9: boolean): [string, string][] => [
   [
     "Moving on",
     v9
-      ? "You can take back a newer version's permission at any time. Once skate9 stops naming that version, anyone can take it back."
-      : "You can take back a newer version's permission at any time.",
+      ? "You can take back a newer version's permission at any time. It covers all your markets, and after a move it stays on until you do. Once skate9 stops naming that version, anyone can take it back."
+      : "You can take back a newer version's permission at any time. It covers all your markets, and after a move it stays on until you do.",
   ],
   ["Exits", "Repaying from your wallet needs no price, no sale and no keeper."],
 ];

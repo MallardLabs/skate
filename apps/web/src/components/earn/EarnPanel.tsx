@@ -1,4 +1,4 @@
-import type { IncreasePlan, MarketSnapshot } from "@skate/sdk";
+import { toHuman, type IncreasePlan, type MarketSnapshot } from "@skate/sdk";
 import { cn } from "../../lib/cn";
 import { breakEvenBorrow, netApy } from "../../lib/earn";
 import { fmtPct, fmtToken, fmtUsd } from "../../lib/format";
@@ -33,10 +33,13 @@ export function EarnPanel({
   className?: string;
 }) {
   const met = plan.preview.metrics;
-  const debtUsd = Number(plan.preview.debt) / 1e6;
-  const swappedUsd = Number(plan.args.borrowAssets + plan.args.equityLoan) / 1e6;
+  // Loan-token amounts in dollars, at the market's loan decimals (D-07).
+  const loan = snap.market.loan;
+  const usd = (raw: bigint) => toHuman(raw, loan.decimals);
+  const debtUsd = usd(plan.preview.debt);
+  const swappedUsd = usd(plan.args.borrowAssets + plan.args.equityLoan);
   const swapFee = (swappedUsd * snap.swapFeeBps) / 10_000;
-  const skateFee = Number(plan.preview.skateFee ?? 0n) / 1e6;
+  const skateFee = usd(plan.preview.skateFee ?? 0n);
   const health = met.healthFactor;
   const net = netApy(yieldApy, snap.borrowApy, lev);
   const be = breakEvenBorrow(yieldApy, lev);
@@ -66,7 +69,7 @@ export function EarnPanel({
           </span>
         </Stat>
         <Stat label="Health" value={Number.isFinite(health) ? health.toFixed(2) : "—"} tone={health < 1.05 ? "down" : undefined} />
-        <Stat label="Debt" value={`${fmtToken(plan.preview.debt, 6, debtUsd < 10 ? 2 : 0)} USDG`} />
+        <Stat label="Debt" value={`${fmtToken(plan.preview.debt, loan.decimals, debtUsd < 10 ? 2 : 0)} ${loan.symbol}`} />
         <Stat
           label={
             <FeesLabel

@@ -1,4 +1,4 @@
-import type { IncreasePlan, MarketSnapshot } from "@skate/sdk";
+import { toHuman, type IncreasePlan, type MarketSnapshot } from "@skate/sdk";
 import { ArrowUpRight, ChevronDown } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useId, useState } from "react";
@@ -32,14 +32,16 @@ export function PositionPanel(p: {
 }) {
   const { snap, plan } = p;
   const met = plan.preview.metrics;
-  const equity = Number(met.equity) / 1e6;
-  const debtUsd = Number(plan.preview.debt) / 1e6;
-  const swappedUsd = Number(plan.args.borrowAssets + plan.args.equityLoan) / 1e6;
+  // Loan-token amounts, valued at $1 each (2026-10-29 final R-3: the token's own decimals, not 6).
+  const dec = snap.market.loan.decimals;
+  const equity = toHuman(met.equity, dec);
+  const debtUsd = toHuman(plan.preview.debt, dec);
+  const swappedUsd = toHuman(plan.args.borrowAssets + plan.args.equityLoan, dec);
   const swapFee = (swappedUsd * snap.swapFeeBps) / 10_000;
   const impact = Math.max(0, plan.preview.oracleDeviationBps - snap.swapFeeBps) / 10_000;
-  const worst = Number(plan.preview.worstCaseSwapCost > 0n ? plan.preview.worstCaseSwapCost : 0n) / 1e6;
+  const worst = toHuman(plan.preview.worstCaseSwapCost > 0n ? plan.preview.worstCaseSwapCost : 0n, dec);
   const yearly = debtUsd * snapBorrowApr(snap);
-  const skateFee = Number(plan.preview.skateFee ?? 0n) / 1e6;
+  const skateFee = toHuman(plan.preview.skateFee ?? 0n, dec);
   const health = met.healthFactor;
 
   return (
@@ -69,7 +71,7 @@ export function PositionPanel(p: {
           </span>
         </Stat>
         <Stat label="Health" value={Number.isFinite(health) ? health.toFixed(2) : "—"} tone={health < 1.05 ? "down" : undefined} />
-        <Stat label="Debt" value={`${fmtToken(plan.preview.debt, 6, debtUsd < 10 ? 2 : 0)} ${snap.market.loan.symbol}`} />
+        <Stat label="Debt" value={`${fmtToken(plan.preview.debt, dec, debtUsd < 10 ? 2 : 0)} ${snap.market.loan.symbol}`} />
         <Stat label="Borrow APY" value={fmtPct(snap.borrowApy)} />
         <Stat
           label={

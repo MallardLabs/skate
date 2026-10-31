@@ -6,18 +6,21 @@
 import {
   accountAbi,
   accountFactoryAbi,
+  ChunksHeldError,
   planChunks,
   planIncrease,
   predictAccount,
   type AccountHolder,
   type Holder,
   type MarketSnapshot,
+  type SessionCalendar,
   type UserPosition,
 } from "@skate/sdk";
 import { decodeFunctionData, getAddress, type Hex } from "viem";
 import { describe, expect, it } from "vitest";
+import { CHUNKS_PAUSED } from "../../lib/hours";
 import { increaseOptions, isCurrentHolder } from "../../lib/skate";
-import { buildAdd, chunkAsPlan, maySend, type AddOrder } from "./useTrade";
+import { buildAdd, chunkAsPlan, chunksHeldText, frozenNoticeSays, maySend, readsTrimState, type AddOrder } from "./useTrade";
 import { d, EMPTY, nvda, quoter, snapAt } from "./world.testkit";
 
 const owner = getAddress("0x48b8dEC6329b6514a56BF98aC2188602D4709cF7");
@@ -37,10 +40,16 @@ const order = (o: Partial<AddOrder> = {}): AddOrder => ({
   shown: { feeBps: 10, borrowAssets: 0n, leverage: 2 },
   ...o,
 });
-const reads = (snap: MarketSnapshot, position: UserPosition = EMPTY) => ({ snapshot: async () => snap, position: async () => position, quoter });
+const NO_CALENDAR: SessionCalendar = { closures: [], calendarEnd: null };
+const reads = (snap: MarketSnapshot, position: UserPosition = EMPTY, calendar: SessionCalendar = NO_CALENDAR) => ({
+  snapshot: async () => snap,
+  position: async () => position,
+  calendar: async () => calendar,
+  quoter,
+});
 
 /** What the preview showed for `o`: the same planner on the snapshot the user saw, as useTrade runs it. */
-async function shownFor(o: AddOrder, snap: MarketSnapshot, position: UserPosition = EMPTY): Promise<AddOrder["shown"]> {
+async function shownFor(o: AddOrder, snap: MarketSnapshot, position: UserPosition = EMPTY, calendar?: SessionCalendar): Promise<AddOrder["shown"]> {
   const p = {
     snap,
     position,
@@ -50,6 +59,7 @@ async function shownFor(o: AddOrder, snap: MarketSnapshot, position: UserPositio
     ...increaseOptions(snap),
     tradeFeeBps: snap.tradeFeeBps,
     quoter,
+    calendar,
   };
   if (o.chunked) {
     const c = (await planChunks(p))!;
@@ -194,5 +204,94 @@ describe("a chunk order's max slippage counts the first chunk's wider limit (202
     // Every chunk at the keeper's tolerance understated it.
     expect(plan.preview.worstCaseSwapCost).toBeGreaterThan((c.totalIn * BigInt(c.rest.maxOracleDeviationBps)) / 10_000n);
     expect(plan.preview.maxLossBps).toBe(c.firstMaxLossBps);
+  });
+});
+
+describe("a stock market's chunk order lasts through the closure ahead (2026-10-29 final F-05)", () => {
+  const utc = (y: number, m: number, day: number, h = 0) => Date.UTC(y, m - 1, day, h) / 1000;
+  // Good Friday 2027 as the factory holds it (NyseCalendar.holiday): Friday 00:00 to Saturday 02:00 UTC, then the weekend.
+  const calendar: SessionCalendar = { closures: [{ from: utc(2027, 3, 26), until: utc(2027, 3, 27, 2) }], calendarEnd: utc(2027, 12, 25, 2) };
+  const reopens = utc(2027, 3, 29, 2);
+  const placed = utc(2027, 3, 26, 1); // Thursday 21:00 in New York: the closure has begun
+  const stock = (t: number) =>
+    snapAt(10, { timestamp: BigInt(t), priceUpdatedAt: t, guard: { ...snapAt(10).guard!, session: true, pauseProbe: false, minChunk: 100n * USDG } });
+  const chunked = order({ chunked: true, amountRaw: 400_000n * USDG });
+  const restOf = (data: Hex) => {
+    const { functionName, args } = decodeFunctionData({ abi: accountAbi, data });
+    if (functionName !== "openChunked") throw new Error(functionName);
+    return args[1] as { chunks: number; deadline: number };
+  };
+
+  it("sends it with a deadline that leaves its fills open session after the reopen, from the factory's calendar", async () => {
+    const snap = stock(placed);
+    const shown = await shownFor(chunked, snap, EMPTY, calendar);
+    const { tx } = await buildAdd({ ...chunked, shown }, reads(snap, EMPTY, calendar));
+    const rest = restOf(tx.data);
+    // 3 days from placement would end Sunday 01:00 UTC, inside the closure, with only the first chunk filled.
+    expect(Number(rest.deadline)).toBeGreaterThan(reopens + rest.chunks * 60);
+    expect(Number(rest.deadline)).toBeLessThanOrEqual(placed + 7 * 86_400);
+  });
+
+  it("holds the chunks with a short reason when the calendar can't be read or the closure is too long", async () => {
+    const snap = stock(placed);
+    const shown = await shownFor(chunked, snap, EMPTY, calendar);
+    const unread = { ...reads(snap), calendar: async () => Promise.reject(new Error("HTTP request failed")) };
+    await expect(buildAdd({ ...chunked, shown }, unread)).rejects.toThrow();
+    const long: SessionCalendar = { ...calendar, closures: [{ from: placed - 3_600, until: placed + 8 * 86_400 }] };
+    await expect(buildAdd({ ...chunked, shown }, reads(snap, EMPTY, long))).rejects.toThrow(new ChunksHeldError("closure").message);
+  });
+
+  it("says why chunks aren't offered, in the SDK's words, once there's a reason to show", () => {
+    expect(chunksHeldText(null, new ChunksHeldError("closure"))).toBe("The market is closed too long for chunks to finish. Try after it opens.");
+    expect(chunksHeldText(null, new ChunksHeldError("unread"))).toBe("Couldn't read this market's hours. Try again.");
+    expect(chunksHeldText("calendar", null)).toBe(CHUNKS_PAUSED);
+    expect(chunksHeldText("guard", null)).toBe("Couldn't read this market's hours. Try again.");
+    // A calendar read that failed says so, not that the calendar ran out (2026-10-29 final R-5).
+    expect(chunksHeldText("failed", null)).toBe("Couldn't read this market's hours. Try again.");
+    // The calendar still loading, or a plan error that isn't a hold: nothing to say.
+    expect(chunksHeldText("unread", null)).toBeNull();
+    expect(chunksHeldText(null, new Error("Nothing to buy"))).toBeNull();
+  });
+});
+
+describe("one notice for a price the account won't add on (2026-10-29 final N-4)", () => {
+  const stale = { lead: "x", stale: true };
+  it("leaves it to the frozen-price notice for every answer of the open check but ok", () => {
+    for (const openCheck of ["stale", "paused", "pool", "refused", "unknown"] as const) {
+      expect(frozenNoticeSays(stale, { priceStale: false, openCheck }), openCheck).toBe(true);
+    }
+    expect(frozenNoticeSays(stale, { priceStale: true, openCheck: null })).toBe(true);
+  });
+
+  it("shows the plan's own problem otherwise", () => {
+    expect(frozenNoticeSays(stale, { priceStale: false, openCheck: "ok" })).toBe(false);
+    expect(frozenNoticeSays(stale, { priceStale: false, openCheck: null })).toBe(false);
+    expect(frozenNoticeSays({ lead: "x" }, { priceStale: true, openCheck: "pool" })).toBe(false);
+  });
+});
+
+describe("a chunk order holds its preview to the loan token's own decimals, as one trade does (2026-10-29 final D-07)", () => {
+  // The same market with an 18-decimal loan token: every borrow in this world is far under one whole token there.
+  const loan18 = { ...nvda, loan: { ...nvda.loan, decimals: 18 } };
+  const snap18 = snapAt(10, { market: loan18 });
+  // 40 NVDA the preview didn't have: the fresh plan borrows a few percent more, still under one whole token.
+  const more = { collateral: 40n * E18, debt: 0n, borrowShares: 0n };
+
+  it("lets a borrow under one whole 18-decimal token move like the single trade lets it", async () => {
+    // One trade of this size, and a chunk order (only a large one is cut into chunks).
+    for (const [chunked, amountRaw] of [[false, 3_000n * USDG], [true, 400_000n * USDG]] as const) {
+      const o = order({ market: loan18, chunked, amountRaw });
+      const shown = await shownFor(o, snap18);
+      await expect(buildAdd({ ...o, shown }, reads(snap18, more))).resolves.toBeDefined();
+    }
+  });
+});
+
+describe("the account's own trims switch is read when the trims are unknown (2026-10-29 final F-03)", () => {
+  it("reads it when the snapshot's trims are known or couldn't be read, and not when the market has none", () => {
+    expect(readsTrimState(snapAt(10, { trims: { preLltv: 7n * 10n ** 17n } as never }))).toBe(true);
+    expect(readsTrimState(snapAt(10, { trims: null, trimsUnknown: true }))).toBe(true);
+    expect(readsTrimState(snapAt(10))).toBe(false);
+    expect(readsTrimState(undefined)).toBe(false);
   });
 });

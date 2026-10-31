@@ -11,7 +11,7 @@ import { useMedia } from "../components/trade/lib";
 import type { WidgetView } from "../components/trade/TradeWidget";
 import { useTrade } from "../components/trade/useTrade";
 import { earnRefLeverage, netApy } from "../lib/earn";
-import { useLastSeen } from "../lib/lastSeen";
+import { isFiniteNumber, useLastSeen } from "../lib/lastSeen";
 import { useMarketRates } from "../lib/marketRates";
 import { useViewNetwork } from "../lib/network";
 import { isOpenForNew, isYieldMarket, sortMarkets, useNetwork, useSnapshots } from "../lib/skate";
@@ -71,7 +71,8 @@ function EarnMarket({ market, markets, onSelect }: { market: SkateMarket; market
   const edgeRates = useMarketRates();
   const rates = t.snap ?? (hasAmount ? undefined : edgeRates?.[market.symbol]);
   const liveApy = rates && !native.loading ? netApy(native.apy, rates.borrowApy, heroLev) : undefined;
-  const seenApy = useLastSeen(`earn-apy:${chainId}:${market.symbol}`, hasAmount ? undefined : liveApy);
+  // Only a number comes back: anything on this origin can write localStorage (2026-10-29 final F-08).
+  const seenApy = useLastSeen(`earn-apy:${chainId}:${market.symbol}`, hasAmount ? undefined : liveApy, true, isFiniteNumber);
   const heroApy = liveApy ?? (hasAmount ? undefined : seenApy) ?? null;
 
   const plan = t.plan;

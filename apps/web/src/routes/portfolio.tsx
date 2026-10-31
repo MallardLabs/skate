@@ -8,11 +8,12 @@ import { PermissionsStrip } from "../components/portfolio/Permissions";
 import { PositionRow } from "../components/portfolio/PositionRow";
 import { ClosedNotice, ConnectCard, EmptyCard, NetworkCard, RowsSkeleton } from "../components/portfolio/states";
 import { Totals, TotalsSkeleton } from "../components/portfolio/Totals";
+import { MarketReadStrip } from "../components/portfolio/Unpriced";
 import { ShareSheet, type ShareData } from "../components/ShareSheet";
 import { Notice } from "../components/ui";
 import { useViewNetwork } from "../lib/network";
 import { pnlFrom, useCostBasis, type PnlStatus } from "../lib/pnl";
-import { isYieldMarket, sortMarkets, useHoldings, useNetwork, usePositionRows, type MarketViews } from "../lib/skate";
+import { isYieldMarket, sortMarkets, useHoldings, useNetwork, usePositionRows, useUnpricedHoldings, type MarketViews } from "../lib/skate";
 import { useTitle } from "../lib/useTitle";
 
 /**
@@ -47,6 +48,11 @@ function Portfolio() {
   const positions = usePositionRows();
   // A holder whose read failed this round: its rows may be missing until the next one.
   const partial = useHoldings(somethingUnread).data === true;
+  // Positions on markets with no price show in MarketReadStrip, with their closes (2026-10-29 final F-01). A market or
+  // holder that couldn't be read may hold something: then there's no "nothing here" (R-1).
+  const held = useUnpricedHoldings().data;
+  const unpriced = held?.unpriced ?? [];
+  const unknown = partial || !!held?.unpricedUnread.length || !!held?.unreadMarkets.length;
   const [closed, setClosed] = useState<Closed | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [share, setShare] = useState<{ open: boolean; data: ShareData | null }>({ open: false, data: null });
@@ -100,6 +106,9 @@ function Portfolio() {
   let pnl = 0;
   let cost = 0;
   let pnlStatus: PnlStatus = "ready";
+  // Debt needs no price, so positions on markets without one count there; their value can't, which Totals says (R-2).
+  for (const v of rows ? unpriced : []) debt += toHuman(v.position.debt, v.market.loan.decimals);
+  const leftOut = [...new Set(unpriced.map((v) => v.market.symbol))];
   for (const r of rows ?? []) {
     const dec = r.view.market.loan.decimals;
     const eq = toHuman(r.metrics.equity, dec);
@@ -127,7 +136,7 @@ function Portfolio() {
         <RowsSkeleton />
       </div>
     );
-  else if (rows.length === 0) body = <EmptyCard />;
+  else if (rows.length === 0) body = unpriced.length || unknown ? null : <EmptyCard />;
   else
     body = (
       <>
@@ -138,6 +147,7 @@ function Portfolio() {
           pnl={pnlStatus === "ready" ? pnl : null}
           pnlPct={pnlStatus === "ready" && cost > 0 ? pnl / cost : null}
           pnlStatus={pnlStatus}
+          note={leftOut.length ? `Equity and exposure leave out ${leftOut.join(", ")}: no price right now.` : undefined}
         />
         <div className="flex flex-col gap-3">
           {GROUPS.map((g) => {
@@ -183,6 +193,7 @@ function Portfolio() {
       <h1 className="sr-only">Portfolio</h1>
       {closed && isConnected && <ClosedNotice {...closed} className="mb-5" />}
       {isConnected && status.kind === "ok" && <PermissionsStrip className="mb-5" />}
+      {isConnected && status.kind === "ok" && <MarketReadStrip className="mb-5" />}
       {isConnected && status.kind === "ok" && partial && (
         <Notice icon={TriangleAlert} lead="Couldn't read all your positions. Retrying…" className="mb-5" />
       )}

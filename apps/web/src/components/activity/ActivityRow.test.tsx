@@ -78,3 +78,30 @@ describe("a chunk order that ended early says what came back (2026-10-29 S-02)",
     expect(row()).toContain("in 3 chunks, stopped at 1<");
   });
 });
+
+describe("amounts in the market's own loan token (2026-10-29 final D-07)", () => {
+  const E = (n: bigint, d: number) => n * 10n ** BigInt(d);
+  // A loan token with 18 decimals, and Base's USDC: what the row says comes from the market, not a 6 or "USDG" literal.
+  const wide = { ...nvda, loan: { ...nvda.loan, decimals: 18 } };
+  const usdc = { ...nvda, loan: { ...nvda.loan, symbol: "USDC" } };
+
+  it("borrows, repays and fees", () => {
+    const texts = amountParts(item({ market: wide, debtDelta: E(180n, 18), fee: E(1n, 18) })).map((p) => p.text);
+    expect(texts).toContain("180 USDG borrowed");
+    expect(texts).toContain("1 USDG fee");
+    expect(amountParts(item({ market: usdc })).map((p) => p.text)).toContain("180 USDC borrowed");
+  });
+
+  it("a liquidation and a move", () => {
+    const liq = item({ market: wide, kind: "liquidation", liquidation: { liquidator: nvda.collateral.address, repaid: E(100n, 18), seized: E18, badDebt: E(2n, 18) } });
+    expect(amountParts(liq).map((p) => p.text)).toEqual(["−1 NVDA seized", "100 USDG repaid", "2 USDG bad debt", expect.stringMatching(/^by /)]);
+    const move = item({ market: wide, kind: "move", debtDelta: E(50n, 18) });
+    expect(amountParts(move).map((p) => p.text)).toContain("50 USDG debt");
+  });
+
+  it("each chunk's price", () => {
+    const part = { chunk: 1, txHash: `0x${"cd".repeat(32)}` as const, amountIn: E(100n, 18), collateral: E18 };
+    const html = renderToStaticMarkup(<ActivityRow item={item({ market: wide, chunks: { total: 3, parts: [part], ended: false, fills: [] } })} chainId={46630} index={0} />);
+    expect(html).toContain("at $100.00");
+  });
+});

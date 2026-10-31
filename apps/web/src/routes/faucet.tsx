@@ -1,4 +1,4 @@
-import { baseSepolia, skateFaucetAbi, tokenAbi } from "@skate/sdk";
+import { baseSepolia, skateFaucetAbi, tokenAbi, type SkateDeployment } from "@skate/sdk";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Fuel } from "lucide-react";
@@ -40,6 +40,10 @@ interface Token {
   decimals: number;
 }
 
+/** The deployment's loan token's decimals, from a market that lends it; 6 (USDG's) when none lists it. */
+const loanDecimalsOf = (d: Pick<SkateDeployment, "usdg" | "markets">): number =>
+  d.markets.find((m) => m.loan.address.toLowerCase() === d.usdg.toLowerCase())?.loan.decimals ?? 6;
+
 /** Mainnet is a read-only view; testnet is the full page. */
 function FaucetPage() {
   return useViewNetwork() === "mainnet" ? <MainnetOnlyTestnet /> : <Faucet />;
@@ -57,7 +61,8 @@ function Faucet() {
     () =>
       deployment
         ? [
-            { address: deployment.usdg, symbol: loanSymbol, name: loanName(loanSymbol), decimals: 6 },
+            // The loan token's decimals as its markets list them (6 for USDG and USDC).
+            { address: deployment.usdg, symbol: loanSymbol, name: loanName(loanSymbol), decimals: loanDecimalsOf(deployment) },
             ...sortMarkets(deployment.markets).map((mk) => ({
               address: mk.collateral.address,
               symbol: mk.symbol,

@@ -1,4 +1,12 @@
-import { leverageLimits, robinhoodMainnetView, toHuman, type MainnetMarketSnapshot, type MainnetVaultSnapshot, type MainnetWalletSnapshot } from "@skate/sdk";
+import {
+  leverageLimits,
+  robinhoodMainnetView,
+  toHuman,
+  type MainnetMarket,
+  type MainnetMarketSnapshot,
+  type MainnetVaultSnapshot,
+  type MainnetWalletSnapshot,
+} from "@skate/sdk";
 import { Bitcoin, Eye, Unplug, Wallet } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -17,7 +25,7 @@ import { fmtApy } from "../earn/fmt";
 import { LeverageReadout, LeverageRuler } from "../LeverageRuler";
 import { PayoffChart } from "../PayoffChart";
 import { StateCard, stateAction } from "../StateCard";
-import { EarnLine, Hero, type HeroItem } from "../trade/Hero";
+import { EarnLine, Hero, isHeroItems, type HeroItem } from "../trade/Hero";
 import { costCompare, fmtPct0, fmtPctTrim, useMedia } from "../trade/lib";
 import { CostPerYear } from "../trade/PositionPanel";
 import { MorphCard } from "../trade/TradeWidget";
@@ -33,7 +41,11 @@ import { ThesisLogo } from "./ThesisLogo";
 /** skate9's fee on each trade of a long (0.1%), for the preview and the cost comparison. */
 const LONG_FEE_BPS = 10;
 
-const usd = (raw: bigint) => toHuman(raw, 6);
+/** USDG, which every market in the view lends: its decimals from the view rather than a literal (2026-10-29 final D-07). */
+const USDG = robinhoodMainnetView.markets[0]!.loan;
+
+/** A raw loan-token amount in dollars: USDG's decimals unless the market's own loan token is at hand. */
+const usd = (raw: bigint, decimals: number = USDG.decimals) => toHuman(raw, decimals);
 
 const panelMotion = {
   desktop: { initial: { opacity: 0, x: -36 }, animate: { opacity: 1, x: 0 }, exit: { opacity: 0, x: -36 } },
@@ -137,12 +149,12 @@ function DepositInput({ value, onChange, balance }: { value: string; onChange: (
           <span className="flex shrink-0 items-center gap-1.5 text-ink-2">
             <Wallet width={14} height={14} aria-hidden className="text-ink-3" />
             <span className="sr-only">Balance</span>
-            <span className="num">{fmtToken(balance, 6, 2)}</span>
+            <span className="num">{fmtToken(balance, USDG.decimals, 2)}</span>
             <button
               type="button"
               aria-label="Use full balance of USDG"
               disabled={balance === 0n}
-              onClick={() => onChange(fmtToken(balance, 6, 6).replace(/,/g, ""))}
+              onClick={() => onChange(fmtToken(balance, USDG.decimals, 6).replace(/,/g, ""))}
               className="rounded-md bg-chip px-[7px] py-0.5 text-xs font-semibold text-ink transition-colors hover:bg-chip-hover disabled:text-ink-3"
             >
               Max
@@ -187,12 +199,12 @@ function Summary({ children }: { children: ReactNode }) {
   return <dl className="flex flex-col gap-3 rounded-tile border border-line px-4 py-3.5">{children}</dl>;
 }
 
-function Failed({ retry }: { retry: () => void }) {
+function Failed({ retry, title = "Couldn't read mainnet", body = "The network didn't answer." }: { retry: () => void; title?: string; body?: string }) {
   return (
     <StateCard
       icon={Unplug}
-      title="Couldn't read mainnet"
-      body="The network didn't answer."
+      title={title}
+      body={body}
       action={
         <button type="button" onClick={retry} className={stateAction()}>
           Try again
@@ -234,9 +246,13 @@ export function MainnetTrade() {
   const q = useOverview();
   // Started here, not in TradeView, so funding loads alongside the overview instead of after it.
   useFunding();
-  const seen = useLastSeen<HeroItem[]>(HERO_KEY, undefined);
+  // Anything on this origin can write the remembered headline: only reels of the app's shape come back (F-08).
+  const seen = useLastSeen<HeroItem[]>(HERO_KEY, undefined, true, isHeroItems);
   if (q.isError && !q.data) return <Failed retry={() => void q.refetch()} />;
   const snap = q.data?.markets.find((x) => x.market.leverageable);
+  // The market read on its own and failed (its oracle reverts, say): say so rather than load forever (F-09).
+  const lost = snap ? undefined : q.data?.unavailable.find((x) => x.market.leverageable);
+  if (lost) return <Failed retry={() => void q.refetch()} title={`Couldn't read ${lost.market.symbol}`} body="Its price or rate isn't available right now." />;
   if (!q.data || !snap) {
     const first = seen?.[0];
     const hero = seen && first ? <Hero items={seen} locked={undefined} symbol={first.symbol} reserve={false} earn={null} /> : undefined;
@@ -264,7 +280,7 @@ function TradeView({ snap, wallet }: { snap: MainnetMarketSnapshot; wallet: Main
   const cmp = useMemo(() => costCompare(rates, rows, lev), [rates, rows, lev]);
   const liveItems: HeroItem[] = useMemo(() => (refCmp && refCmp.save > 0 ? [{ symbol: sym, lev: refLev, save: refCmp.save }] : []), [refCmp, sym, refLev]);
   // As on testnet: the headline renders from the last values seen, then rolls to live ones once funding lands.
-  const items = useLastSeen(HERO_KEY, funding.data || funding.isError ? liveItems : undefined, !!funding.data) ?? NO_ITEMS;
+  const items = useLastSeen(HERO_KEY, funding.data || funding.isError ? liveItems : undefined, !!funding.data, isHeroItems) ?? NO_ITEMS;
 
   const equity = Number(amount) || 0;
   const has = equity > 0;
@@ -312,7 +328,7 @@ function TradeView({ snap, wallet }: { snap: MainnetMarketSnapshot; wallet: Main
             {liqPrice !== null ? fmtPrice(liqPrice) : "None"}
           </Row>
           <Row k="skate9 fee">{fmtUsd(skateFee, { cents: true })}</Row>
-          <Row k="Available to borrow">{fmtUsd(usd(snap.liquidity), { compact: true })}</Row>
+          <Row k="Available to borrow">{fmtUsd(usd(snap.liquidity, snap.market.loan.decimals), { compact: true })}</Row>
         </Summary>
       )}
       <ViewOnly />
@@ -360,6 +376,15 @@ export function MainnetEarn() {
   if (!q.data) return <Loading />;
   return <EarnView vault={q.data.vault} wallet={q.data.wallet} />;
 }
+
+/** "NVDA and Vintage BTC": the markets a read left out, by their short names. */
+const names = (xs: readonly { market: MainnetMarket }[]) => xs.map((x) => shortName(x.market)).join(" and ");
+
+/** A market's name without its maturity: "Vintage BTC" from "Vintage BTC (Oct 30)". */
+const shortName = (m: MainnetMarket) => m.symbol.replace(/ \(.*\)$/, "");
+
+/** NVIDIA's mark for the NVDA market, a coin for the rest. */
+const marketIcon = (m: MainnetMarket) => (m.collateral.symbol === "NVDA" ? <AssetMark symbol="NVDA" size={28} /> : <BtcMark />);
 
 /** "Oct 30" from "2026-10-30". */
 const fmtMaturity = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
@@ -412,7 +437,11 @@ export function EarnView({ vault, wallet }: { vault: MainnetVaultSnapshot; walle
           <span className="display glow num text-[44px]">{fmtApy(vault.apy)}</span>
           <span className="pb-2 text-[15px] font-semibold text-ink-3">APY</span>
         </p>
-        <p className="text-[13px] font-medium text-ink-3">Variable rate, no lockup.</p>
+        <p className="text-[13px] font-medium text-ink-3">
+          {vault.unavailable.length > 0
+            ? `Couldn't read ${names(vault.unavailable)}. The rate leaves ${vault.unavailable.length > 1 ? "them" : "it"} out.`
+            : "Variable rate, no lockup."}
+        </p>
       </div>
       {has && (
         <Summary>
@@ -439,21 +468,33 @@ export function EarnView({ vault, wallet }: { vault: MainnetVaultSnapshot; walle
 export function VaultPanel({ vault, minHeight }: { vault: MainnetVaultSnapshot; minHeight: number | null }) {
   const total = usd(vault.totalAssets);
   const idleWeight = total > 0 ? usd(vault.idle) / total : 0;
-  const lent = vault.allocations.reduce((s, a) => s + usd(a.supplied), 0);
-  const utilization = lent > 0 ? vault.allocations.reduce((s, a) => s + usd(a.supplied) * a.market.utilization, 0) / lent : null;
-  const ready = usd(vault.idle) + vault.allocations.reduce((s, a) => s + Math.min(usd(a.supplied), usd(a.market.liquidity)), 0);
+  const lentUsd = (a: { supplied: bigint; market: { market: MainnetMarket } }) => usd(a.supplied, a.market.market.loan.decimals);
+  const lent = vault.allocations.reduce((s, a) => s + lentUsd(a), 0);
+  const utilization = lent > 0 ? vault.allocations.reduce((s, a) => s + lentUsd(a) * a.market.utilization, 0) / lent : null;
+  // What a market that couldn't be read would let out is unknown: it's left out of what's ready, which then reads low.
+  const ready = usd(vault.idle) + vault.allocations.reduce((s, a) => s + Math.min(lentUsd(a), usd(a.market.liquidity, a.market.market.loan.decimals)), 0);
   const shades = ["bg-ink", "bg-ink/35", "bg-ink/20"];
-  const rows = [
-    ...vault.allocations.map((a, i) => ({
-      key: a.market.market.id,
-      icon: a.market.market.collateral.symbol === "NVDA" ? <AssetMark symbol="NVDA" size={28} /> : <BtcMark />,
-      name: a.market.market.symbol.replace(/ \(.*\)$/, ""),
+  const markets = [
+    ...vault.allocations.map((a) => ({
+      market: a.market.market,
       sub: a.market.market.matures ? `Fixed-term loans, end ${fmtMaturity(a.market.market.matures)}` : "Longs borrow here",
       weight: a.weight,
-      apy: a.market.supplyApy,
+      apy: a.market.supplyApy as number | null,
+    })),
+    // A listed market the view couldn't read (F-09): its share of the vault is known, its rate isn't.
+    ...vault.unavailable.map((a) => ({ market: a.market, sub: "Couldn't read this market", weight: a.weight, apy: null })),
+  ];
+  const rows = [
+    ...markets.map((x, i) => ({
+      key: x.market.id,
+      icon: marketIcon(x.market),
+      name: shortName(x.market),
+      sub: x.sub,
+      weight: x.weight,
+      apy: x.apy,
       shade: shades[i] ?? "bg-ink/20",
     })),
-    { key: "idle", icon: <AssetMark symbol="USDG" size={28} />, name: "Idle", sub: "Ready for withdrawals", weight: idleWeight, apy: 0, shade: "bg-ink/10" },
+    { key: "idle", icon: <AssetMark symbol="USDG" size={28} />, name: "Idle", sub: "Ready for withdrawals", weight: idleWeight, apy: 0 as number | null, shade: "bg-ink/10" },
   ];
   return (
     <Panel label="Where the vault lends" minHeight={minHeight}>
@@ -479,7 +520,7 @@ export function VaultPanel({ vault, minHeight }: { vault: MainnetVaultSnapshot; 
             </span>
             <span className="text-right">
               <span className="num block text-sm font-semibold">{fmtPct0(r.weight)}</span>
-              <span className="num block text-xs font-medium text-ink-3">{fmtApy(r.apy)} APY</span>
+              <span className="num block text-xs font-medium text-ink-3">{r.apy === null ? "Rate unknown" : `${fmtApy(r.apy)} APY`}</span>
             </span>
           </li>
         ))}
@@ -537,6 +578,8 @@ export function MainnetPortfolio() {
   if (q.isError && !q.data) return <Failed retry={() => void q.refetch()} />;
   const w = q.data?.wallet;
   const held = w?.positions.filter((p) => p.supplied > 0n || p.collateral > 0n || p.debt > 0n) ?? [];
+  // Positions on markets the view couldn't read (F-09): there, with nothing to value them by.
+  const unread = w?.unavailable.filter((p) => p.supplyShares > 0n || p.collateral > 0n || p.borrowShares > 0n) ?? [];
   return (
     <div className="flex flex-col items-center gap-5 pt-1 sm:gap-6">
       <h1 className="text-center text-[13px] font-medium text-ink-2 sm:text-lg">Your mainnet holdings</h1>
@@ -549,16 +592,25 @@ export function MainnetPortfolio() {
               <Stat label={q.data?.vault.curatorName ? `${q.data.vault.curatorName} vault` : "Vault"} value={fmtUsd(usd(w.vaultAssets))} />
               <Stat label="USDG in wallet" value={fmtUsd(usd(w.usdgBalance))} />
             </dl>
-            {held.length > 0 && (
+            {held.length + unread.length > 0 && (
               <ul className="mt-6 divide-y divide-line">
-                {held.map((p) => (
+                {held.map((p) => {
+                  const dec = p.market.loan.decimals;
+                  return (
+                    <li key={p.market.id} className="py-3">
+                      <p className="text-sm font-semibold">{p.market.symbol}</p>
+                      <dl className="mt-2 grid grid-cols-3 gap-x-3">
+                        <Stat label="Lent" value={fmtUsd(usd(p.supplied, dec))} />
+                        <Stat label="Collateral" value={fmtUsd(usd(p.metrics.collateralValue, dec))} />
+                        <Stat label="Debt" value={fmtUsd(usd(p.debt, dec))} />
+                      </dl>
+                    </li>
+                  );
+                })}
+                {unread.map((p) => (
                   <li key={p.market.id} className="py-3">
                     <p className="text-sm font-semibold">{p.market.symbol}</p>
-                    <dl className="mt-2 grid grid-cols-3 gap-x-3">
-                      <Stat label="Lent" value={fmtUsd(usd(p.supplied))} />
-                      <Stat label="Collateral" value={fmtUsd(usd(p.metrics.collateralValue))} />
-                      <Stat label="Debt" value={fmtUsd(usd(p.debt))} />
-                    </dl>
+                    <p className="mt-1 text-xs font-medium text-ink-3">Couldn't read this market. Retrying.</p>
                   </li>
                 ))}
               </ul>

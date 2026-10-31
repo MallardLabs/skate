@@ -397,3 +397,71 @@ describe("every wallet prompt comes from the job's user (2026-10-29 S-06)", () =
     expect(same.asked.map((a) => ({ ...a, from: a.from?.toLowerCase() }))).toEqual([{ method: "eth_sendTransaction", from: user.toLowerCase() }]);
   });
 });
+
+describe("a whole close clears the swap router first when something is parked there (2026-10-29 final F-02)", () => {
+  const SWEEP: TxRequest = { to: d.uniswap.universalRouter, data: "0x5555" };
+  const sweepOf = (tx: () => Promise<TxRequest | null>) => ({ label: "Clear the swap route", hint: "NVDA left there comes to you.", tx });
+  /** Runs a job, adding a step it reports that isn't listed yet before the main one, as the app's runner does. */
+  async function runAdding(j: TxJob, io: TxIo) {
+    let steps: TxStep[] = planSteps(j);
+    const patch = (id: TxStep["id"], p: Partial<TxStep>) => {
+      if (!steps.some((s) => s.id === id)) steps = [...steps.slice(0, -1), { id, label: "", hint: "", status: "todo", ...p }, steps[steps.length - 1]!];
+      else steps = steps.map((s) => (s.id === id ? { ...s, ...p } : s));
+    };
+    const hash = await runJob(j, io, patch);
+    return { hash, steps };
+  }
+
+  it("sends the sweep and waits for it before building and sending the close", async () => {
+    const { calls, client, io } = setup();
+    let sentBeforeBuild = -1;
+    const j = job(client, {
+      sweep: sweepOf(async () => SWEEP),
+      build: () => {
+        sentBeforeBuild = calls.sent.length;
+        return TX;
+      },
+    });
+    const { hash, steps } = await runAdding(j, io);
+    expect(hash).toBe(HASH);
+    expect(calls.sent).toEqual([SWEEP, TX]);
+    expect(sentBeforeBuild).toBe(1);
+    expect(steps.map((s) => [s.id, s.status])).toEqual([
+      ["sweep", "done"],
+      ["submit", "done"],
+    ]);
+    expect(steps[0]!.label).toBe("Clear the swap route");
+  });
+
+  it("adds no step and sends nothing more when the router holds none", async () => {
+    const { calls, client, io } = setup();
+    const { steps } = await runAdding(job(client, { sweep: sweepOf(async () => null) }), io);
+    expect(calls.sent).toEqual([TX]);
+    expect(steps.map((s) => s.id)).toEqual(["submit"]);
+  });
+
+  it("sends nothing when the router's balance can't be read", async () => {
+    const { calls, client, io } = setup();
+    const { hash, steps } = await runAdding(
+      job(client, {
+        sweep: sweepOf(async () => {
+          throw new Error("HTTP request failed. Status: 503");
+        }),
+      }),
+      io,
+    );
+    expect(hash).toBeNull();
+    expect(calls.sent).toEqual([]);
+    expect(steps.at(-1)).toMatchObject({ id: "submit", status: "error", error: "Network didn't respond. Try again." });
+  });
+
+  it("lists a step the runner adds once it's needed just before the main one", async () => {
+    const { patchSteps } = await import("./tx");
+    const steps = planSteps({ approve: { token: user, symbol: "USDG", amount: 1n, unlimited: false, spender: user }, submitLabel: "Close" });
+    const next = patchSteps(steps, "sweep", { label: "Clear the swap route", hint: "x", status: "wallet" });
+    expect(next.map((s) => s.id)).toEqual(["approve", "sweep", "submit"]);
+    expect(patchSteps(next, "sweep", { status: "done" })[1]).toMatchObject({ id: "sweep", status: "done", label: "Clear the swap route" });
+    // A patch with no label for a step that isn't there changes nothing.
+    expect(patchSteps(steps, "sweep", { status: "done" })).toEqual(steps);
+  });
+});

@@ -9,7 +9,7 @@ import {
   walletConnectWallet,
 } from "@rainbow-me/rainbowkit/wallets";
 import { baseSepolia, localAnvil, robinhoodMainnet, robinhoodTestnet } from "@skate/sdk";
-import { createWalletClient, type Chain } from "viem";
+import { createWalletClient, isAddressEqual, type Account, type Address, type Chain, type LocalAccount, type Transport } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { createConfig, createConnector, type CreateConnectorFn } from "wagmi";
 import { mock } from "wagmi/connectors";
@@ -111,6 +111,25 @@ const devKeyIcon =
   );
 
 /**
+ * The dev key's wallet client. The runner pins every prompt to the job's address (tx.ts makeIo, 2026-10-29 S-06), and
+ * viem hands an address to the RPC to sign (eth_sendTransaction, eth_signTypedData_v4), which a public node refuses.
+ * For its own address this client signs with the key and sends raw instead; any other address it refuses, as a wallet
+ * would (2026-10-29 final F-14). Production connectors have no getClient, so wagmi never reaches this.
+ */
+export function devKeyClient(account: LocalAccount, chain: Chain, transport: Transport) {
+  const own = (a: Account | Address | null | undefined): LocalAccount => {
+    const address = typeof a === "string" ? a : a?.address;
+    if (address !== undefined && !isAddressEqual(address, account.address)) throw new Error(`The dev key can't sign for ${address}.`);
+    return account;
+  };
+  return createWalletClient({ account, chain, transport }).extend((c) => ({
+    sendTransaction: ((args: Parameters<typeof c.sendTransaction>[0]) => c.sendTransaction({ ...args, account: own(args.account) })) as typeof c.sendTransaction,
+    writeContract: ((args: Parameters<typeof c.writeContract>[0]) => c.writeContract({ ...args, account: own(args.account) })) as typeof c.writeContract,
+    signTypedData: ((args: Parameters<typeof c.signTypedData>[0]) => c.signTypedData({ ...args, account: own(args.account) })) as typeof c.signTypedData,
+  }));
+}
+
+/**
  * Dev-only wallet for testnet: wagmi's mock connector for connect/chain plumbing, but transactions and signatures go
  * through a viem wallet client holding the throwaway DEV_WALLET_PK, so they're signed locally and sent raw. Only
  * listed when that key is set, which only `vite serve` can do.
@@ -147,7 +166,7 @@ const devKeyWallet = (): Wallet => {
           },
           async getClient({ chainId } = {}) {
             const chain = config.chains.find((c) => c.id === chainId) ?? config.chains[0];
-            return createWalletClient({ account, chain, transport: rpcTransport(chain, buildRpc(chain)) });
+            return devKeyClient(account, chain, rpcTransport(chain, buildRpc(chain)));
           },
         } as typeof base;
       }),

@@ -118,7 +118,7 @@ export function DepositTile({ t }: { t: Trade }) {
 function TokenSelect({ t }: { t: Trade }) {
   const [open, setOpen] = useState(false);
   const options: { value: DepositAsset; symbol: string; name: string; balance?: bigint; decimals: number }[] = [
-    { value: "loan", symbol: t.market.loan.symbol, name: loanName(t.market.loan.symbol), balance: t.wallet?.loanBalance, decimals: 6 },
+    { value: "loan", symbol: t.market.loan.symbol, name: loanName(t.market.loan.symbol), balance: t.wallet?.loanBalance, decimals: t.market.loan.decimals },
     {
       value: "collateral",
       symbol: t.market.collateral.symbol,

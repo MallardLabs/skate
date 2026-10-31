@@ -3,14 +3,15 @@ import { AnimatePresence, LayoutGroup, m, useReducedMotion } from "motion/react"
 import { useEffect, useState } from "react";
 import { cn } from "../../lib/cn";
 import { fmtUsd } from "../../lib/format";
-import { clock, useCancelOrder, useNow, useOrders, type IslandOrder } from "../../lib/orders";
+import { useViewNetwork } from "../../lib/network";
+import { clock, useCancelOrder, useNowS, useOrders, type IslandOrder } from "../../lib/orders";
 import { AssetMark } from "../ui";
 
 /**
  * The island: chunk orders fill in the background, so after signing the order shrinks into a black capsule at the
  * bottom of the screen and the widget is free again. A ring around the token shows progress. Tap it and it morphs
  * into a small card (springs, like the iPhone's Dynamic Island); tap again and it folds back. Done fades away on its
- * own; stopped stays until tapped.
+ * own; stopped (or ended, how unknown) stays until tapped. Older accounts' orders that can't be read say so.
  */
 
 /** Island colors are fixed: it's black in light and dark mode alike, like the hardware it borrows from. */
@@ -52,6 +53,7 @@ function Ring({ o, size }: { o: IslandOrder; size: number }) {
 function compactMeta(o: IslandOrder, now: number): { text: string; tone?: "green" | "dim" } {
   if (o.status === "done") return { text: o.saving && o.saving >= 1 ? `Saved ${fmtUsd(o.saving, { cents: o.saving < 10 })}` : "Done", tone: "green" };
   if (o.status === "stopped") return { text: "Stopped", tone: "dim" };
+  if (o.status === "ended") return { text: "Ended", tone: "dim" };
   if (o.status === "paused") return { text: "Paused", tone: "dim" };
   return { text: clock(Math.max(0, (o.doneAt ?? now) - now)) };
 }
@@ -112,6 +114,8 @@ export function orderSub(o: IslandOrder, now: number): string {
   if (o.status === "filling") return `${clock(Math.max(0, (o.doneAt ?? now) - now))} left`;
   if (o.status === "paused") return o.why ?? "Paused until the price moves";
   if (o.status === "done") return "Done";
+  // No OrderEnded could be read: how far it got is what was last seen, and nothing is claimed about the rest.
+  if (o.status === "ended") return `Ended at ${o.filled} of ${o.total}`;
   const back = o.refunded ? `, ${fmtUsd(o.refunded)} returned` : "";
   return `Stopped at ${o.filled} of ${o.total}${back}`;
 }
@@ -180,9 +184,17 @@ function OrderCard({ o, now, onCollapse, onDismiss }: { o: IslandOrder; now: num
   );
 }
 
+/**
+ * The island, on the views that trade. The read-only Mainnet view reads the testnet's orders but must never prompt the
+ * wallet, and Cancel would switch it to the testnet and sign: no island there (2026-10-29 final F-12).
+ */
 export function ChunkIsland() {
-  const { orders, dismiss } = useOrders();
-  const now = useNow();
+  return useViewNetwork() === "mainnet" ? null : <Island />;
+}
+
+function Island() {
+  const { orders, dismiss, unread } = useOrders();
+  const now = useNowS();
   const reduced = useReducedMotion();
   const [open, setOpen] = useState(false);
   // A pop when something changes (a chunk fills, the order pauses or finishes), like the island acknowledging it.
@@ -202,7 +214,7 @@ export function ChunkIsland() {
     >
       <LayoutGroup>
         <AnimatePresence>
-          {orders.length > 0 && (
+          {(orders.length > 0 || unread) && (
             <m.div
               key="island"
               layout
@@ -218,7 +230,12 @@ export function ChunkIsland() {
             >
               <m.div key={pulse} initial={false} animate={reduced ? undefined : { scale: [1, 1.035, 1] }} transition={{ duration: 0.35 }}>
                 <AnimatePresence mode="popLayout" initial={false}>
-                  {open ? (
+                  {orders.length === 0 ? (
+                    // Nothing to open: only that older accounts' orders couldn't be read.
+                    <m.p key="unread" layout className="flex h-11 items-center px-4 text-sm font-medium whitespace-nowrap text-[#B4B4BC]">
+                      {unread}
+                    </m.p>
+                  ) : open ? (
                     <m.div
                       key="open"
                       layout
@@ -233,6 +250,7 @@ export function ChunkIsland() {
                           <OrderCard o={o} now={now} onCollapse={() => setOpen(false)} onDismiss={() => dismiss(o.key)} />
                         </div>
                       ))}
+                      {unread && <p className="border-t border-white/10 pt-4 text-[13px] font-medium text-[#8A8A93]">{unread}</p>}
                     </m.div>
                   ) : (
                     <m.button

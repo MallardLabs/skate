@@ -102,7 +102,8 @@ export function simulate(i: SimInput): SimResult {
   const D = Math.max(i.equity, 0);
   const b = L - 1; // debt per $ of deposit
   const t = i.holdDays / 365;
-  const interestPct = b * i.borrowApr * t;
+  // Compounded, as Morpho accrues it and the Holding cost bar beside it charges (loopCost, D-15).
+  const interestPct = b * Math.expm1(i.borrowApr * t);
   const liqDrop = skateLiqDrop(L, i.lltv);
   const health = b > 0 ? (L * i.lltv) / b : Number.POSITIVE_INFINITY;
   // By the end of the period the debt has grown by the interest, so the line sits closer.
