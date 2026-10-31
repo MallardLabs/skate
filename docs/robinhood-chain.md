@@ -32,7 +32,7 @@ Morpho [DOC + CHAIN]:
 | Bundler3 | `0x6478e9393d4C5bB4d53ee881d1DE78786A0344a6` |
 | GeneralAdapter1 | `0xc5E188541D107e8B79e43478bDE365F1406665D6` |
 
-No swap adapter (Paraswap etc.) is deployed for Robinhood, so bundles pay UniversalRouter directly and call `execute` with a V4_SWAP that settles the router's balance (the same call on testnet and mainnet).
+No swap adapter (Paraswap etc.) is deployed for Robinhood, so bundles pay UniversalRouter directly and call `execute` with a V4_SWAP that settles the exact amount paid, then a SWEEP that sends back what's left (the same call on testnet and mainnet).
 
 Uniswap [DOC + CHAIN]: v3 Factory `0x1f7d7550b1b028f7571e69a784071f0205fd2efa`, QuoterV2 `0x33e885ed0ec9bf04ecfb19341582aadcb4c8a9e7`, SwapRouter02 `0xcaf681a66d020601342297493863e78c959e5cb2`; v4 PoolManager `0x8366a39cc670b4001a1121b8f6a443a643e40951`, Quoter `0x8dc178efb8111bb0973dd9d722ebeff267c98f94`; UniversalRouter `0x8876789976decbfcbbbe364623c63652db8c0904` (2.1.2: `0x204FAca1764B154221e35c0d20aBb3c525710498`).
 

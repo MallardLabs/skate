@@ -38,6 +38,7 @@ These match [fees-interest.md](fees-interest.md).
 | Interest borrowers pay per year at 6% (context only) | $600k | $6M |
 
 Extra assumptions:
+- Interest is simple, as in fees-interest.md and `packages/sdk/src/feeRoutes.ts`. The app's own comparison (`compare.ts`) compounds it as Morpho's debt does, which adds about 0.5% to 60 days of interest at 6%.
 - Adjustments between open and close are ignored, which understates volume a little.
 - All debt is in the stock and BTC markets. Earn is modelled on its own.
 - Gas on Robinhood Chain is about 0.01–0.02 gwei. A whole open costs well under $0.10, so gas is ignored except where a fee exists to cover it.
@@ -61,7 +62,7 @@ Two things follow.
 
 ### How it works in this codebase
 
-Every action is one Bundler3 multicall built in `packages/sdk/src/bundles.ts`. Swaps go through UniversalRouter 2.1.1 with one `V4_SWAP` command: `SETTLE` → `SWAP_EXACT_IN_SINGLE` → `TAKE` (to GeneralAdapter1). A buy settles exactly the amount sent and sweeps any unused input back to the payer, so USDG someone else left on the router can't join it; a sale settles the router's whole balance, which can only add to the proceeds. This is `encodeRouterSwap` in `packages/sdk/src/swap.ts`. The router has built-in fee commands, so the fee can ride in the same call:
+Every action is one Bundler3 multicall built in `packages/sdk/src/bundles.ts`. Swaps go through UniversalRouter 2.1.1 with one `V4_SWAP` command: `SETTLE` → `SWAP_EXACT_IN_SINGLE` → `TAKE` (to GeneralAdapter1). A buy, and a sale of a set amount, settle exactly the amount sent and sweep any unused input back to the payer, so tokens someone else left on the router can't join them. Parked collateral wouldn't just add to a sale's proceeds: the router holds the swap's average price to `minHopPriceX36`, and enough of it drags that under the floor and reverts the sale. Only a whole account close settles the router's whole balance, since the account fixes its size when it lands, so the app sweeps the router's collateral to the wallet first (`sweepRouterTx`). This is `encodeRouterSwap` in `packages/sdk/src/swap.ts`. The router has built-in fee commands, so the fee can ride in the same call:
 
 | Action | Where the fee goes | Router command |
 |---|---|---|
@@ -285,9 +286,8 @@ Today the "% cheaper" figure compares yearly interest with yearly funding only. 
 - **Why a skate9 fee breaks it:** the fee wouldn't show in the headline at all.
 
 Changes needed with any trade fee:
-1. **Add the fee to the cost model.** `loopCost` in `packages/sdk/src/compare.ts` charges `swapCostBps` on the borrowed amount only. Add a `feeBps` input charged on notional (L × equity) per side.
-   - Separately, fix the pool-fee base: a USDG deposit swaps the whole notional, not just the debt, so today's figure understates it.
-   - `breakEvenDays` reads `loopCost`, so it picks up both automatically.
+1. **Add the fee to the cost model.** Done. `loopCost` in `packages/sdk/src/compare.ts` charges `swapCostBps` on the whole notional (L × equity) each way, since a USDG deposit swaps all of it, not just the debt (D-03). `loopCostWithFee` in `apps/web/src/lib/compare.ts` adds skate9's `tradeFeeBps` on the same base.
+   - `compareVenues` nets the fee off the perp's taker fees for `breakEvenDays`, so break-even days include it.
 2. **Base "% cheaper" on total cost over a stated hold, not on carry alone.**
    - `compareVenues` already returns `loop.total` and `perp.total`, with taker fees on the perp side.
    - Pick the hold: the headline could say "held 60 days", or keep a year. Over a year a 5 bps fee barely shows; over 60 days it matters (see [the constraint](#the-constraint-how-much-fee-the-edge-can-carry)). This is a product decision.

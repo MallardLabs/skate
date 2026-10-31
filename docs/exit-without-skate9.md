@@ -107,7 +107,11 @@ cast send $ACCOUNT "reduce(((address,address,address,address,uint256),uint256,ui
 
 In order: borrow shares to burn, collateral to sell, the least USDG the sale must return, how far under the oracle value it may fill (in bps, at most 2,000), whether to send what's left to your wallet, a deadline (unix seconds), and the route. For Uniswap's UniversalRouter the route is `(router, router, true, <execute calldata>)`: the account sends the collateral to the router first, then calls it. Building that calldata by hand is fiddly; the repay paths need none.
 
+Anyone can leave collateral in the router, and a sale that settles the router's whole balance sells it too, which can drag the sale under the route's per-unit price floor. So settle exactly what the account sends and sweep the rest back to the account, as the app does for a partial sale. A whole account close settles the balance, so the app first sweeps the router to your wallet (anyone can).
+
 A sale must fill at the oracle value less your limit. If the oracle price sticks far above the market (a frozen feed), no route can meet that and `reduce` reverts. Repaying from your wallet doesn't depend on it.
+
+If the oracle can't price the sale at all (it reverts or answers zero), a version 9 or later account still sells the whole position: every borrow share and all the collateral (`$(cast max-uint)` for both, as above). It takes skate9's fee in collateral first, and only `$MIN_OUT` and the route's own limits bound the sale. A partial sale reverts, since Morpho checks the position's health with the oracle while any debt is left. The app offers this as Sell all on a market with no price, beside Repay and close.
 
 ## 5. Withdraw, sell, repay
 
@@ -156,7 +160,7 @@ cast call $ACCOUNT "successor()(address)"
 cast send $ACCOUNT "revokeSuccessor()" --account me
 ```
 
-Do it after the last market has moved; until then each market needs it. From version 9, anyone can send it once skate9's factory no longer names that successor.
+Do it after the last market has moved; until then each market needs it. The permission covers every market of the old account and stays on until you send this: no account version takes it back on its own. The app offers it in Portfolio once the old account is empty. From version 9, anyone can send it once skate9's factory no longer names that successor.
 
 ## 10. Tokens left in the account
 
@@ -170,5 +174,6 @@ cast send $ACCOUNT "sweep(address)" $TOKEN --account me
 
 - **The chain.** Every exit needs Robinhood Chain to include your transaction.
 - **A stuck price.** Blocks selling (`reduce`), not repaying.
+- **Collateral left in the router.** Can block a sale that settles the router's whole balance until someone sweeps it out. Not repaying.
 - **skate9's factory owner.** It can drop a swap router at once, which stops `reduce` through it. It can't stop `repay`, withdrawals, `cancelOrder`, `setTrims` or `sweep`.
 - **A new wallet.** Your account belongs to the wallet that created it, for good. To move a position to another wallet, close it and open it again from the new wallet, paying fees and swap costs both ways.

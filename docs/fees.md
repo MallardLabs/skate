@@ -22,9 +22,10 @@ If skate9's fee address can't receive a token (for example if it were frozen), t
 
 **When the fee changes** (account v8): a lower fee applies from the next trade. A higher one only applies `FEE_DELAY` after it's set (7 days on mainnet, an hour on testnet), so every user sees it coming; until then the old fee stays in force. From account v9 a market's first fee waits `FEE_DELAY` too: v8 applied it at once, so collateral someone had put on a market before it was configured could pay it with no notice. To open a market at its fee, set it unlisted with the fee and list it once `FEE_DELAY` has passed. On top of that:
 - an open, and a move in from the wallet, name the highest fee they accept (`maxFeeBps`, the fee the app sized the trade with) and revert above it; from v9 an open also names the highest LTV it may leave the position at (`maxLtv`);
-- a chunk order's fills never pay more than its first chunk did (the order keeps that fee), and do pay less if it drops.
+- from v11 a buy's oracle floor is on what the route swapped: after a cut lands between planning and the trade, the USDG the route didn't use comes back and a tight buy no longer reverts over it (on v10 it could). The floor checked before the route assumes the highest fee the buy accepts, which is why the app signs `maxFeeBps` at the fee it planned with;
+- a chunk order's fills never pay more than its first chunk did (the order keeps that fee), and do pay less if it drops. On a v11 account the keeper sizes each fill on the order's own fee, so the route swaps what the order was sized for; when the fee in force is lower, the difference comes back and goes to the owner in the loan token, and a scheduled rise needs nothing special. On older accounts the keeper sizes on the fee in force (never above the order's) and holds a fill while a rise is due, until it's in force, a few minutes at most.
 
-Exits carry no cap: one would either block the exit or let anyone pass 0 and skip the fee. The delay protects them.
+Exits carry no cap: one would either block the exit or let anyone pass 0 and skip the fee. The delay protects them. The app sizes an exit for a rise due before it lands; when it can't read the schedule it uses today's fee and says it couldn't check, rather than refuse the exit.
 
 Nothing is ever left owed. Near the leverage cap the opening fee is still taken in the same transaction: Morpho checks the position's health with the fee in its debt, so an open the fee would tip past liquidation reverts instead. The app's slider stops 5 LTV points short of that.
 
