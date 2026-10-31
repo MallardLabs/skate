@@ -99,7 +99,7 @@ describe('trims on Base Sepolia', () => {
     expect(fns).toContain('mint');
     expect(fns.indexOf('mint')).toBeLessThan(fns.indexOf('preLiquidate'));
     expect(sends(s).find((t) => t.fn === 'mint')!.to).toBe(lc(s.d.usdg));
-    expect(summary).toMatchObject({ counts: { trimmed: 1, short: 0 }, reserveUsdg: 0 });
+    expect(summary).toMatchObject({ counts: { trimmed: 1, short: 0 }, reserveLoan: 0 });
     expect(sends(s).filter((t) => t.fn === 'preLiquidate').map((t) => t.to)).toEqual([lc(marketOf(s, 'NVDA').preLiquidation!)]);
     const keys = [...kv.store.keys()];
     expect(keys).toContain('84532:trims:summary:v1');

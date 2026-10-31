@@ -26,24 +26,38 @@ export interface WindowApr {
  * Summing settlements (instead of averaging rows) makes venues with different and changing intervals comparable,
  * and naturally weights off-hours/weekend periods by how long they actually last.
  * If history starts inside the window, the divisor is the span actually covered; each settlement pays for the
- * interval that precedes it, so coverage starts one interval before the earliest settlement.
+ * interval that precedes it, so coverage starts one interval before the earliest settlement and ends at the latest
+ * one, as the interval running now isn't paid yet (2026-10-29 D-04). When the latest is more than an interval old
+ * (the venue stopped settling), coverage runs to one interval ago.
  */
 export function windowApr(points: readonly FundingPoint[], nowMs: number, days: number, intervalHours: number): WindowApr {
   const windowMs = days * DAY_MS;
   const start = nowMs - windowMs;
   let sum = 0;
   let earliest = Infinity;
+  let latest = -Infinity;
   let count = 0;
   for (const p of points) {
     if (p.time <= start || p.time > nowMs) continue;
     sum += p.rate;
     count++;
     if (p.time < earliest) earliest = p.time;
+    if (p.time > latest) latest = p.time;
   }
   if (count === 0) return { apr: null, coveredDays: 0 };
-  const coveredMs = Math.min(windowMs, nowMs - (earliest - intervalHours * HOUR_MS));
+  const interval = intervalHours * HOUR_MS;
+  const coveredMs = Math.min(windowMs, Math.max(latest, nowMs - interval) - (earliest - interval));
   const coveredDays = coveredMs / DAY_MS;
   return { apr: (sum * 365) / coveredDays, coveredDays };
+}
+
+/**
+ * A settlement interval a venue reports, if it is one: whole hours from 1 to 24, as inferIntervalHours infers them;
+ * otherwise `fallback`. A 0, a negative or a fractional answer would annualize to Infinity, flip a rate's sign or step
+ * the next settlement wrong (2026-10-29 D-23).
+ */
+export function validIntervalHours(hours: number | null | undefined, fallback: number): number {
+  return typeof hours === 'number' && Number.isInteger(hours) && hours >= 1 && hours <= 24 ? hours : fallback;
 }
 
 /**

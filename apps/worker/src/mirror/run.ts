@@ -254,11 +254,16 @@ interface TestnetMarket {
   collateralAllowance: bigint;
 }
 
+/**
+ * The testnet side: the loan token's (its feed, the keeper's balance and allowance, the IRM's cap), which every step
+ * needs, so a failed one throws; and each market's, where a failed read leaves that market out of the run (`failed`),
+ * not every market (2026-10-29 final review, T-1).
+ */
 async function readTestnet(client: PublicClient, d: SkateDeployment, keeper: Address, now: bigint) {
   const loan = d.markets[0]!.loan;
   const ms = d.markets.filter((m) => m.mirror);
-  const reads: unknown[] = await client.multicall({
-    allowFailure: false,
+  const results = await client.multicall({
+    allowFailure: true,
     contracts: [
       { address: loan.feed, abi: FEED_ABI, functionName: 'latestRoundData' },
       { address: loan.address, abi: MIRROR_ABI, functionName: 'balanceOf', args: [keeper] },
@@ -279,10 +284,19 @@ async function readTestnet(client: PublicClient, d: SkateDeployment, keeper: Add
       ]),
     ] as never[],
   });
+  const loanFailed = results.slice(0, 5).find((r) => r.status !== 'success');
+  if (loanFailed) throw loanFailed.error;
+  const reads = results.map((r) => r.result) as unknown[];
   const asRound = (r: unknown, decimals: unknown): Round => ({ answer: (r as readonly bigint[])[1]!, updatedAt: (r as readonly bigint[])[3]!, decimals: decimals as number });
   const markets = new Map<string, TestnetMarket>();
+  const failed = new Map<string, string>();
   ms.forEach((m, i) => {
     const at = 5 + i * 8;
+    const f = results.slice(at, at + 8).find((r) => r.status !== 'success');
+    if (f) {
+      failed.set(m.symbol, shortError(f.error));
+      return;
+    }
     const t = reads[at + 2] as readonly bigint[];
     const rate = reads[at + 4] as bigint;
     const p = reads[at + 3] as readonly bigint[];
@@ -304,6 +318,7 @@ async function readTestnet(client: PublicClient, d: SkateDeployment, keeper: Add
     loanAllowance: reads[2] as bigint,
     maxRate: reads[3] as bigint,
     markets,
+    failed,
   };
 }
 
@@ -353,11 +368,14 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
   let main: Awaited<ReturnType<typeof readMainnet>>;
   let test: Awaited<ReturnType<typeof readTestnet>>;
   try {
-    [main, test] = await Promise.all([readMainnet(mainnetUrls, d, BigInt(Math.floor(Date.now() / 1000))), readTestnet(client, d, keeper, now)]);
+    // Both sides accrued to one time, the testnet block's, so their totals compare (2026-10-29 D-09).
+    [main, test] = await Promise.all([readMainnet(mainnetUrls, d, now), readTestnet(client, d, keeper, now)]);
   } catch (err) {
     return finish(`reads failed: ${shortError(err)}`);
   }
-  const ms = d.markets.filter((m) => m.mirror);
+  // A market whose testnet side couldn't be read sits this run out; the others go on.
+  for (const [market, error] of test.failed) actions.push({ market, action: 'read', error: `testnet: ${error}` });
+  const ms = d.markets.filter((m) => m.mirror && test.markets.has(m.symbol));
   const loan = d.markets[0]!.loan;
 
   // 1. Feed rounds, the loan token's too.
@@ -453,6 +471,7 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
       keeper: { supply: keeperSupply, borrow: keeperBorrow },
       collateralValue: (t.collateral * t.price) / ORACLE_PRICE_SCALE,
       lltv: m.params.lltv,
+      loanDecimals: m.loan.decimals,
     });
     const mp = params(m);
     if (plan.supply > 0n && (await haveLoan(m.symbol, plan.supply))) {
@@ -467,7 +486,10 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
     }
     if (plan.borrow > 0n) {
       if (plan.collateralValue > 0n) {
-        // A little over the value, so the oracle moving before it lands doesn't leave it short.
+        // A little over the value, so the oracle moving before it lands doesn't leave it short. `t.price` is from before
+        // step 1 copied this run's rounds (2026-10-29 D-09): a feed moves at most 25% a copy (decideFeed), so a borrow
+        // sized at the old price lands at most a third over KEEPER_TOPUP_LTV_SHARE (a quarter of the way to
+        // liquidation), under KEEPER_MAX_LTV_SHARE, and Morpho checks it at the new price.
         const amount = (plan.collateralValue * ORACLE_PRICE_SCALE * 101n) / (t.price * 100n) + 1n;
         const minted = await act(m.symbol, 'mint collateral', m.collateral.address, encodeFunctionData({ abi: MIRROR_ABI, functionName: 'mint', args: [keeper, amount] }), 'mint', String(amount));
         const approved =

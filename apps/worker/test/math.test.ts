@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { rollForward } from '../src/funding';
-import { annualize, DAY_MS, HOUR_MS, inferIntervalHours, nextHour, windowApr, type FundingPoint } from '../src/funding/math';
+import { annualize, DAY_MS, HOUR_MS, inferIntervalHours, nextHour, validIntervalHours, windowApr, type FundingPoint } from '../src/funding/math';
 
 const NOW = Date.UTC(2026, 9, 5, 6, 30); // 2026-10-05 06:30 UTC
 
@@ -84,5 +84,23 @@ describe('interval helpers', () => {
     expect(rollForward(t, 8, t)).toBe(t + 8 * HOUR_MS);
     expect(rollForward(t, 1, t + 2.5 * HOUR_MS)).toBe(t + 3 * HOUR_MS);
     expect(rollForward(null, 1, t)).toBeNull();
+  });
+});
+
+describe('windowApr on a short history (2026-10-29 D-04)', () => {
+  it("covers what the settlements paid for, not the interval running now", () => {
+    // Six settlements 8 h apart, the latest 4 h ago: they paid for 48 h, not the 52 h to now.
+    const latest = NOW - 4 * HOUR_MS;
+    const pts = Array.from({ length: 6 }, (_, i) => ({ time: latest - i * 8 * HOUR_MS, rate: 0.0001 }));
+    const r = windowApr(pts, NOW, 7, 8);
+    expect(r.coveredDays).toBeCloseTo(2, 10);
+    expect(r.apr).toBeCloseTo(annualize(0.0001, 8), 10);
+  });
+});
+
+describe('validIntervalHours (2026-10-29 D-23)', () => {
+  it('takes whole hours from 1 to 24, and the fallback for anything else', () => {
+    expect([4, 1, 24].map((h) => validIntervalHours(h, 8))).toEqual([4, 1, 24]);
+    expect([0, -4, 2.5, 25, NaN, null, undefined].map((h) => validIntervalHours(h, 8))).toEqual([8, 8, 8, 8, 8, 8, 8]);
   });
 });

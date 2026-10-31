@@ -3,7 +3,7 @@ import { cached, type WaitUntil } from '../cache';
 import { errorMessage } from '../http';
 import type { FundingResponse, Venue, VenueFunding } from '../types';
 import { arcus } from '../venues/arcus';
-import { binance } from '../venues/binance';
+import { binance, INTERVAL_UNKNOWN_NOTE } from '../venues/binance';
 import { bitget } from '../venues/bitget';
 import { hyperliquid } from '../venues/hyperliquid';
 import { lighter } from '../venues/lighter';
@@ -29,6 +29,8 @@ export const HISTORY_FAIL_S = 600;
 export interface HistoryAprs {
   apr7d: number | null;
   apr30d: number | null;
+  /** The settlement interval the history shows (hours), for a row whose current call failed (2026-10-29 D-22). */
+  intervalHours?: number;
   notes?: string[];
 }
 
@@ -78,7 +80,7 @@ export async function venueFunding(adapter: VenueAdapter, asset: string, market:
       currentApr: null,
       apr7d: hist.apr7d,
       apr30d: hist.apr30d,
-      intervalHours: adapter.defaultIntervalHours,
+      intervalHours: hist.intervalHours ?? adapter.defaultIntervalHours,
       nextFundingTime: null,
       markPrice: null,
       ...withNotes(hist.notes),
@@ -87,13 +89,18 @@ export async function venueFunding(adapter: VenueAdapter, asset: string, market:
   }
 
   const cur: CurrentFunding = current.value;
+  // Binance answers without an interval when /fundingInfo fails; its 8h stand-in would show, and step the next
+  // settlement, wrong for a 4h or 1h symbol, so take the interval history settles at, as a failed call does.
+  const intervalHours = cur.notes?.includes(INTERVAL_UNKNOWN_NOTE)
+    ? (hist.intervalHours ?? adapter.defaultIntervalHours)
+    : cur.intervalHours;
   return {
     ...base,
     currentApr: cur.currentApr,
     apr7d: hist.apr7d,
     apr30d: hist.apr30d,
-    intervalHours: cur.intervalHours,
-    nextFundingTime: rollForward(cur.nextFundingTime, cur.intervalHours, Date.now()),
+    intervalHours,
+    nextFundingTime: rollForward(cur.nextFundingTime, intervalHours, Date.now()),
     markPrice: cur.markPrice,
     ...withNotes([...(cur.notes ?? []), ...(hist.notes ?? [])]),
   };
@@ -106,7 +113,7 @@ export async function historyAprs(adapter: VenueAdapter, market: VenueMarket, no
   const w30 = windowApr(history.points, nowMs, 30, history.intervalHours);
   const notes = [...(history.notes ?? [])];
   if (w30.apr !== null && w30.coveredDays < 29) notes.push(`Only ${w30.coveredDays.toFixed(1)} days of funding history`);
-  return { apr7d: w7.apr, apr30d: w30.apr, ...withNotes(notes) };
+  return { apr7d: w7.apr, apr30d: w30.apr, intervalHours: history.intervalHours, ...withNotes(notes) };
 }
 
 /** A cached current result may outlive its `nextFundingTime`; step it forward by whole intervals. */

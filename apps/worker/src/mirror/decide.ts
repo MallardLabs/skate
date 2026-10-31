@@ -59,6 +59,8 @@ export interface PositionInput {
   collateralValue: bigint;
   /** The market's LLTV, WAD. */
   lltv: bigint;
+  /** The loan token's decimals (6 when not given: USDC, USDG), for the gap the keeper leaves alone (2026-10-29 D-07). */
+  loanDecimals?: number;
 }
 
 export interface PositionPlan {
@@ -72,10 +74,14 @@ export interface PositionPlan {
   target: Totals;
 }
 
-/** Below this the keeper leaves a gap alone: the larger of 10 USDC and 0.5% of the target. */
-export function tolerance(target: bigint): bigint {
+/**
+ * Below this the keeper leaves a gap alone: the larger of 10 whole loan tokens (10 USDC at `loanDecimals` 6) and 0.5%
+ * of the target.
+ */
+export function tolerance(target: bigint, loanDecimals = 6): bigint {
   const pct = target / 200n;
-  return pct > 10_000_000n ? pct : 10_000_000n;
+  const floor = 10n * 10n ** BigInt(loanDecimals);
+  return pct > floor ? pct : floor;
 }
 
 /** The keeper borrows at most this share of its collateral's value at LLTV (half the way to liquidation)... */
@@ -98,15 +104,15 @@ export function decidePosition(p: PositionInput): PositionPlan {
 
   let supply = p.testnet.supply;
   let borrow = p.testnet.borrow;
-  if (p.keeper.supply + tolerance(target.supply) < target.supply) {
+  if (p.keeper.supply + tolerance(target.supply, p.loanDecimals) < target.supply) {
     plan.supply = target.supply - p.keeper.supply;
     supply += plan.supply;
   }
-  if (p.keeper.borrow > target.borrow + tolerance(target.borrow)) {
+  if (p.keeper.borrow > target.borrow + tolerance(target.borrow, p.loanDecimals)) {
     plan.repayAll = target.borrow === 0n;
     plan.borrow = target.borrow - p.keeper.borrow;
     borrow += plan.borrow;
-  } else if (p.keeper.borrow + tolerance(target.borrow) < target.borrow) {
+  } else if (p.keeper.borrow + tolerance(target.borrow, p.loanDecimals) < target.borrow) {
     const liquidity = supply > borrow ? supply - borrow : 0n;
     const want = target.borrow - p.keeper.borrow;
     const amount = want < liquidity ? want : liquidity;
@@ -122,7 +128,7 @@ export function decidePosition(p: PositionInput): PositionPlan {
       borrow += amount;
     }
   }
-  if (p.keeper.supply > target.supply + tolerance(target.supply)) {
+  if (p.keeper.supply > target.supply + tolerance(target.supply, p.loanDecimals)) {
     const liquidity = supply > borrow ? supply - borrow : 0n;
     const want = p.keeper.supply - target.supply;
     const amount = want < liquidity ? want : liquidity;

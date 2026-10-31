@@ -110,10 +110,18 @@ describe('trims trust only the pinned trim contract (A:F-13, B:M-6)', () => {
 describe('a market that fails or pauses (B:L-30, A:H623, B:L-7)', () => {
   it("one market's failing snapshot doesn't stop trims on the others", async () => {
     const s = inBand();
-    s.revertPrice.add('syrupUSDG');
+    s.failMarket.add('syrupUSDG');
     await run(s);
     expect(sends(s).filter((t) => t.fn === 'preLiquidate')).toHaveLength(1);
     expect(errors.some((e) => e.includes('[trims] syrupUSDG snapshot failed'))).toBe(true);
+  });
+
+  it("leaves out a market whose oracle can't price it, and trims the others (2026-10-29 final F-01)", async () => {
+    const s = inBand();
+    s.revertPrice.add('syrupUSDG');
+    const summary = await run(s);
+    expect(sends(s).filter((t) => t.fn === 'preLiquidate')).toHaveLength(1);
+    expect(summary.skipped).toContainEqual({ symbol: 'syrupUSDG', reason: 'no oracle price' });
   });
 
   it('trims nothing on a market whose price is paused', async () => {
@@ -121,6 +129,21 @@ describe('a market that fails or pauses (B:L-30, A:H623, B:L-7)', () => {
     s.checkOpenError.NVDA = 'PricePaused';
     await run(s);
     expect(sends(s).filter((t) => t.fn === 'preLiquidate')).toEqual([]);
+  });
+
+  it("trims nothing on a market whose open check can't be read: the price may be paused (2026-10-29 final F-11)", async () => {
+    const s = inBand();
+    s.failCheckOpen.add('NVDA');
+    const summary = await run(s);
+    expect(sends(s).filter((t) => t.fn === 'preLiquidate')).toEqual([]);
+    expect(summary.skipped).toContainEqual({ symbol: 'NVDA', reason: 'price unknown' });
+  });
+
+  it('still trims when the open check reverts for another reason than a paused price (2026-10-29 final F-11)', async () => {
+    const s = inBand();
+    s.checkOpenError.NVDA = 'PoolBelowOracle';
+    await run(s);
+    expect(sends(s).filter((t) => t.fn === 'preLiquidate')).toHaveLength(1);
   });
 });
 
@@ -212,7 +235,7 @@ describe('USDG for the rate keeper, and the riskiest trims first (A:F-14, B:L-3)
     s.usdg.set(lc(KEEPER), 2_000n * 10n ** 6n);
     const summary = await run(s, { TRIMS_USDG_RESERVE: '1000' });
     expect(sends(s).filter((t) => t.fn === 'preLiquidate')).toEqual([]);
-    expect(summary).toMatchObject({ counts: { short: 1, trimmed: 0 }, keeperUsdg: 2_000, reserveUsdg: 1_000 });
+    expect(summary).toMatchObject({ counts: { short: 1, trimmed: 0 }, keeperLoan: 2_000, reserveLoan: 1_000 });
   });
 
   it("keeps back what one run of the rate keeper's repays could need", async () => {
@@ -222,7 +245,7 @@ describe('USDG for the rate keeper, and the riskiest trims first (A:F-14, B:L-3)
     s.positions.set(`${lc(cb.id)}:${lc(KEEPER)}`, [0n, 500_000n * 10n ** 6n * 10n ** 6n, 10n ** 10n]);
     s.usdg.set(lc(KEEPER), 501_000n * 10n ** 6n);
     const summary = await run(s, { RATE_TARGETS: '{"cbBTC":0.05}' });
-    expect(summary).toMatchObject({ reserveUsdg: 500_000, counts: { short: 1 } });
+    expect(summary).toMatchObject({ reserveLoan: 500_000, counts: { short: 1 } });
     expect(sends(s).filter((t) => t.fn === 'preLiquidate')).toEqual([]);
   });
 
@@ -259,13 +282,13 @@ describe("each run's summary, in KEEPER KV and to the operator (B:L-2)", () => {
 
   it('keeps counts, balances, borrowers, pages, factories and markets left out', async () => {
     const s = inBand();
-    s.revertPrice.add('syrupUSDG');
+    s.failMarket.add('syrupUSDG');
     const kv = fakeKv();
     await run(s, { KEEPER: kv });
     const saved = JSON.parse(kv.store.get('trims:summary:v1')!.value);
     expect(saved).toMatchObject({
       counts: { trimmed: 1, short: 0, failed: 0, synced: 0 },
-      keeperUsdg: 1_000_000,
+      keeperLoan: 1_000_000,
       keeperEth: 0.01,
       borrowers: 1,
       pages: { read: 1, total: 1 },
@@ -285,7 +308,8 @@ describe("each run's summary, in KEEPER KV and to the operator (B:L-2)", () => {
   it('tells the operator about a short trim, a previous factory with no accounts and a failed snapshot, once an hour', async () => {
     const s = inBand();
     s.usdg.set(lc(KEEPER), 100n * 10n ** 6n);
-    s.revertPrice.add('MSTR');
+    s.failMarket.add('MSTR');
+    s.revertPrice.add('cbBTC');
     const texts = withTelegram(s);
     const kv = fakeKv();
     await runTrims({ KEEPER_PK, ...OPS, KEEPER: asKv(kv) } as never, { deployment: s.d });
@@ -293,9 +317,10 @@ describe("each run's summary, in KEEPER KV and to the operator (B:L-2)", () => {
       expect.stringContaining('1 trim short of USDG'),
       expect.stringContaining(`previous factory (v${s.d.previousAccounts!.version}) lists no accounts`),
       expect.stringContaining("couldn't read MSTR"),
+      'No oracle price on cbBTC: no trims there.',
     ]);
     await runTrims({ KEEPER_PK, ...OPS, KEEPER: asKv(kv) } as never, { deployment: s.d });
-    expect(texts).toHaveLength(3);
+    expect(texts).toHaveLength(4);
   });
 
   it('tells the operator when the keeper runs low on ETH', async () => {

@@ -1,6 +1,7 @@
 import {
   accountAbi,
   deployments,
+  isPriced,
   morphoAbi,
   positionMetrics,
   predictAccount,
@@ -10,7 +11,7 @@ import {
   type SkateDeployment,
   type UserPosition,
 } from '@skate/sdk';
-import { createPublicClient, numberToHex, type Address, type PublicClient, type Transport } from 'viem';
+import { createPublicClient, numberToHex, shouldThrow, type Address, type PublicClient, type Transport } from 'viem';
 import type { Env } from '../env';
 import { publicTransport } from '../http';
 import { keeperTransport, shortError } from '../keeper/chain';
@@ -37,10 +38,11 @@ const MULTICALL = { multicall: { batchSize: 32_768 } };
 
 /**
  * A chain's client for the alerts cron: the keeper's transport over its read RPCs, with its retries. Health readings
- * trust that list, as every display read does: the operator chose those providers, and a reading signs nothing.
+ * trust that list, as every display read does: the operator chose those providers, and a reading signs nothing. An
+ * entry that answers for another chain is refused (http.ts chainChecked), as for every public read.
  */
 export function alertsClient(env: Env, chain: KeeperChain = ROBINHOOD_TESTNET): PublicClient {
-  return createPublicClient({ chain: chain.chain, transport: keeperTransport(chain.readUrls(env)), batch: MULTICALL }) as PublicClient;
+  return createPublicClient({ chain: chain.chain, transport: keeperTransport(chain.readUrls(env), false, true), batch: MULTICALL }) as PublicClient;
 }
 
 /** A chain's client for reads a request waits on (/status): no retries (see publicTransport), the same trust as above. */
@@ -60,22 +62,26 @@ export const VERIFY_GAS = 3_000_000n;
  * (ERC-1271, ERC-6492). routes.ts signatureValid takes the chain's own RPC's answer (the first read URL), else two of
  * the others agreeing, so no single third-party fallback says yes. Never the keeper's private RPC: anyone can ask for a
  * check, and that quota is the keeper's. Every eth_call it makes carries VERIFY_GAS (viem's verifyMessage takes no gas
- * of its own).
+ * of its own). `onFailure` hears of each request that failed for a reason other than a revert (the RPC down or
+ * refusing, a timeout, gas running out): viem's verifyMessage turns those into "not signed", which they aren't.
  */
-export function alertsVerifier(url: string, chain: KeeperChain = ROBINHOOD_TESTNET): PublicClient {
-  return createPublicClient({ chain: chain.chain, transport: gasCapped(publicTransport(url), VERIFY_GAS) }) as PublicClient;
+export function alertsVerifier(url: string, chain: KeeperChain = ROBINHOOD_TESTNET, onFailure?: () => void): PublicClient {
+  return createPublicClient({ chain: chain.chain, transport: gasCapped(publicTransport(url), VERIFY_GAS, onFailure) }) as PublicClient;
 }
 
-/** `transport` with every eth_call's gas set to `gas`. */
-function gasCapped(transport: Transport, gas: bigint): Transport {
+/** `transport` with every eth_call's gas set to `gas`, telling `onFailure` of each request that failed short of a revert. */
+function gasCapped(transport: Transport, gas: bigint, onFailure?: () => void): Transport {
   return (params) => {
     const t = transport(params);
     const request = (async (args: Parameters<typeof t.request>[0], options?: Parameters<typeof t.request>[1]) => {
       const p = args.params as unknown[] | undefined;
-      if (args.method === 'eth_call' && Array.isArray(p) && p[0] && typeof p[0] === 'object') {
-        return t.request({ ...args, params: [{ ...(p[0] as object), gas: numberToHex(gas) }, ...p.slice(1)] }, options);
+      const capped = args.method === 'eth_call' && Array.isArray(p) && p[0] && typeof p[0] === 'object';
+      try {
+        return await t.request(capped ? { ...args, params: [{ ...(p![0] as object), gas: numberToHex(gas) }, ...p!.slice(1)] } : args, options);
+      } catch (err) {
+        if (!shouldThrow(err as Error)) onFailure?.();
+        throw err;
       }
-      return t.request(args, options);
     }) as typeof t.request;
     return { ...t, request };
   };
@@ -119,8 +125,9 @@ export async function readHealth(
   const snapshots = await Promise.allSettled(d.markets.map((m) => readMarketSnapshot(client, d, m)));
   const snaps: MarketSnapshot[] = [];
   snapshots.forEach((r, i) => {
-    if (r.status === 'fulfilled') snaps.push(r.value);
-    else errors.push(`${d.markets[i]!.symbol}: ${shortError(r.reason)}`);
+    // A market whose oracle or feed can't price it has no health to judge: left out like one that couldn't be read.
+    if (r.status === 'fulfilled' && isPriced(r.value)) snaps.push(r.value);
+    else errors.push(`${d.markets[i]!.symbol}: ${r.status === 'rejected' ? shortError(r.reason) : 'no oracle price'}`);
   });
 
   const byAddress = new Map<Address, PositionHealth[]>();
@@ -140,8 +147,13 @@ export async function readHealth(
           if (!open.length) return healths[0]!;
           const { h, i } = open.reduce((a, b) => (b.h.healthFactor < a.h.healthFactor ? b : a));
           const holder = holders[i]!;
-          if (holder === wallet || !snap.trims || !Number.isFinite(h.healthFactor)) return h;
-          return (await trimsAllowed(client, d, snap, holder)) ? { ...h, trimsAt: trimLine(snap) } : h;
+          if (holder === wallet || !Number.isFinite(h.healthFactor)) return h;
+          if (snap.trims) return (await trimsAllowed(client, d, snap, holder, snap.trims.address)) ? { ...h, trimsAt: trimLine(snap) } : h;
+          // Trims the snapshot couldn't read, or a contract the deployment doesn't pin yet (as after a retune), may
+          // still act: the alert keeps its margin over the earliest line any trim contract may start at (2026-10-29
+          // final review, F-03).
+          if (snap.trimsUnknown && (await trimsAllowed(client, d, snap, holder))) return { ...h, trimsAt: earliestTrimLine(snap), trimsUnknown: true };
+          return h;
         }),
       );
       byAddress.set(wallet, perMarket.filter((p): p is PositionHealth => p !== null).map(keyed));
@@ -153,13 +165,23 @@ export async function readHealth(
 /** Health where the market's trims start: Morpho's LLTV over the trim contract's preLltv. */
 const trimLine = (snap: MarketSnapshot): number => Number(snap.market.params.lltv) / Number(snap.trims!.preLltv);
 
+/** How far under the LLTV the factory lets a trim contract start (SkateAccountFactory.MAX_TRIM_EARLY, WAD), v10 and v11. */
+export const MAX_TRIM_EARLY = 3n * 10n ** 16n;
+
+/** The highest health trims may start at on the market, whatever contract the factory lists: the earliest line it allows. */
+const earliestTrimLine = (snap: MarketSnapshot): number => {
+  const lltv = snap.market.params.lltv;
+  return Number(lltv) / Number(lltv - MAX_TRIM_EARLY);
+};
+
 /**
- * Whether the market's trim contract can act on `account`: Morpho authorizes it and the account hasn't turned trims
- * off, as the trimmer checks. A read that fails counts as allowed, so the alert comes early rather than late.
+ * Whether the market's trim contract (`trimmer`; unknown when undefined) can act on `account`: Morpho authorizes it and
+ * the account hasn't turned trims off, as the trimmer checks. A read that fails counts as allowed, so the alert comes
+ * early rather than late; so does an unknown trimmer's authorization.
  */
-async function trimsAllowed(client: PublicClient, d: SkateDeployment, snap: MarketSnapshot, account: Address): Promise<boolean> {
+async function trimsAllowed(client: PublicClient, d: SkateDeployment, snap: MarketSnapshot, account: Address, trimmer?: Address): Promise<boolean> {
   const [authorized, off] = await Promise.allSettled([
-    client.readContract({ address: d.morpho, abi: morphoAbi, functionName: 'isAuthorized', args: [account, snap.trims!.address] }),
+    trimmer ? client.readContract({ address: d.morpho, abi: morphoAbi, functionName: 'isAuthorized', args: [account, trimmer] }) : Promise.resolve(true),
     client.readContract({ address: account, abi: accountAbi, functionName: 'trimsOff', args: [snap.market.id] }),
   ]);
   if (authorized.status === 'fulfilled' && !authorized.value) return false;

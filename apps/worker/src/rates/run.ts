@@ -22,7 +22,8 @@ export async function getLastRatesRun(): Promise<RatesRunSummary | null> {
   return lastRun;
 }
 
-const usdg = (raw: bigint) => Number(raw) / 1e6;
+/** A loan-token amount in whole tokens, at its market's decimals (2026-10-29 D-07). */
+const whole = (raw: bigint, decimals: number) => Number(raw) / 10 ** decimals;
 
 /**
  * The rate keeper's step: for each market in RATE_TARGETS, borrow or repay USDG from the keeper's own position
@@ -105,6 +106,7 @@ export async function runRates(env: Env, opts: { deployment?: SkateDeployment | 
       moves.push({ market, action: 'hold', reason: decision.reason, borrowApy: decision.borrowApy });
       continue;
     }
+    let repaidAll = false;
     try {
       let hash: Hex;
       if (decision.action === 'borrow') {
@@ -122,6 +124,7 @@ export async function runRates(env: Env, opts: { deployment?: SkateDeployment | 
         }
         // Clearing the whole debt goes by shares (no dust left), when the keeper can cover a little interest on top.
         const all = decision.amount >= s.keeperDebt && usdgLeft > s.keeperDebt + s.keeperDebt / 1000n;
+        repaidAll = all;
         const data = encodeFunctionData({
           abi: MORPHO_RATES_ABI,
           functionName: 'repay',
@@ -130,11 +133,11 @@ export async function runRates(env: Env, opts: { deployment?: SkateDeployment | 
         hash = await sendTx(d.morpho, data, 'repay');
       }
       await confirmed(hash);
-      usdgLeft = decision.action === 'borrow' ? usdgLeft + decision.amount : usdgLeft - decision.amount;
+      usdgLeft = usdgAfter(usdgLeft, decision.action, decision.amount, repaidAll ? s.keeperDebt : null);
       moves.push({
         market,
         action: decision.action,
-        amount: usdg(decision.amount),
+        amount: whole(decision.amount, s.market.loan.decimals),
         txHash: hash,
         borrowApy: decision.borrowApy,
         expectedApy: decision.expectedApy,
@@ -145,6 +148,18 @@ export async function runRates(env: Env, opts: { deployment?: SkateDeployment | 
   }
 
   return finish(account.address, moves);
+}
+
+/**
+ * The keeper's USDG after a move: a borrow adds what it took, a repay takes what it paid. A repay by shares
+ * (`repaidAllDebt`: the debt as read) paid the debt as it stood when it landed, a little over the read's: counted at the
+ * most it could be, the 0.1% over the debt the keeper had to hold to send it (2026-10-29 D-11), so a later market's
+ * repay this run can't ask for more than is left.
+ */
+export function usdgAfter(left: bigint, action: 'borrow' | 'repay', amount: bigint, repaidAllDebt: bigint | null = null): bigint {
+  if (action === 'borrow') return left + amount;
+  const paid = repaidAllDebt === null ? amount : repaidAllDebt + repaidAllDebt / 1000n;
+  return left > paid ? left - paid : 0n;
 }
 
 const pct = (x: number) => `${(x * 100).toFixed(2)}%`;

@@ -143,11 +143,24 @@ describe("the factory's trim line margin (2026-10-29 S-08)", () => {
 describe('an unreadable market (A:H626)', () => {
   it("waits without a failure's backoff", async () => {
     const s = withOrder();
-    s.revertPrice.add('NVDA');
+    s.failMarket.add('NVDA');
     const { actions, kv } = await run(s);
     expect(actions).toEqual([expect.objectContaining({ action: 'waiting', reason: 'market unreadable' })]);
     const entry = Object.values(backoffOf(kv))[0];
     expect(entry === undefined || entry.until - Number(s.now) < BACKOFF_S).toBe(true);
+  });
+
+  it("waits on a market whose oracle can't price it, and still ends an order that ends (2026-10-29 final F-01)", async () => {
+    const s = withOrder();
+    s.revertPrice.add('NVDA');
+    const { actions, kv } = await run(s);
+    expect(fills(s)).toEqual([]);
+    expect(actions).toEqual([expect.objectContaining({ action: 'waiting', reason: 'no oracle price' })]);
+    expect(backoffOf(kv)).toEqual({});
+    // Delisted meanwhile: the fill would end it, which needs no price.
+    s.checkOpenError.NVDA = 'MarketNotListed';
+    await run(s);
+    expect((fills(s)[0]!.args[2] as { target: Address }).target).toBe(zeroAddress);
   });
 });
 
@@ -238,6 +251,80 @@ describe('account v9 (v9-support)', () => {
   });
 });
 
+describe('the holiday calendar on v10 and v11 (2026-10-29 final F-11, F-20)', () => {
+  it("tells the operator when it runs out soon or can't be read, from v10 on", async () => {
+    for (const version of [10, 11]) {
+      errors = [];
+      const s = withOrder({ version });
+      s.factories.get(lc(s.d.accounts!.factory))!.calendarEnd = s.now + 86_400n;
+      await run(s);
+      expect(errors.filter((e) => e.startsWith('[ops]'))).toEqual([expect.stringContaining('The holiday calendar runs out on')]);
+      errors = [];
+      s.factories.get(lc(s.d.accounts!.factory))!.calendarEnd = null;
+      await run(s);
+      expect(errors.filter((e) => e.startsWith('[ops]'))).toEqual(["[ops] Can't read when the holiday calendar runs out. Check calendarEnd."]);
+    }
+    // v9 has no calendar.
+    errors = [];
+    await run(withOrder({ version: 9 }));
+    expect(errors.filter((e) => e.startsWith('[ops]'))).toEqual([]);
+  });
+});
+
+describe('a fee rise scheduled before the fill lands (2026-10-29 final D-02, N-3)', () => {
+  /** A due NVDA order on a `version` account whose cap allows 100 bps, with a rise to 50 bps `due` by the fill's deadline (null: none). */
+  const withRise = (version: number, due: boolean | null) => {
+    const s = withOrder({ version });
+    // Fake orders lock the fee at placement (10 bps); the cap is raised to 100 here.
+    s.orders.get(lc(A))![0]!.order.feeBps = 100;
+    if (due !== null) s.nextFee.NVDA = { bps: 50, from: Number(s.now) + (due ? 120 : 3_600) };
+    return s;
+  };
+
+  it("sizes a v11 fill on the order's own fee, whether or not a rise is due (round 3)", async () => {
+    const minOut = async (due: boolean | null, feeBps = 100) => {
+      const s = withRise(11, due);
+      s.orders.get(lc(A))![0]!.order.feeBps = feeBps;
+      const { actions } = await run(s);
+      expect(actions).not.toContainEqual(expect.objectContaining({ reason: 'fee rise due' }));
+      return fills(s)[0]!.args[1] as bigint;
+    };
+    const [none, later, due] = [await minOut(null), await minOut(false), await minOut(true)];
+    expect(later).toBe(none);
+    expect(due).toBe(none);
+    // 2,000 USDG put in: 1,980 swapped at the order's 100 bps, though 10 is in force, against 1,998 on an order
+    // placed at 10. The floor comes down with it.
+    expect(Number(none) / Number(await minOut(null, 10))).toBeCloseTo(1_980 / 1_998, 6);
+  });
+
+  it('holds a v10 fill until the rise is in force, with no backoff, and fills it on today\'s fee otherwise', async () => {
+    const s = withRise(10, true);
+    const { actions, kv } = await run(s);
+    expect(fills(s)).toEqual([]);
+    expect(actions).toEqual([expect.objectContaining({ symbol: 'NVDA', action: 'waiting', reason: 'fee rise due' })]);
+    expect(backoffOf(kv)).toEqual({});
+    // A rise due after the deadline doesn't hold it, and it isn't sized on it.
+    const [later, none] = [withRise(10, false), withRise(10, null)];
+    await run(later);
+    await run(none);
+    expect(fills(later)[0]!.args[1]).toBe(fills(none)[0]!.args[1]);
+  });
+});
+
+describe("an unread guard holds the fill (2026-10-29 final F-06)", () => {
+  it("doesn't fill a market whose guard couldn't be read, and fills the others", async () => {
+    const s = withOrder({ version: 10 });
+    s.failGuard.add('NVDA');
+    addAccount(s, B);
+    setPosition(s, 'cbBTC', B, 10n ** 8n, 4_000n);
+    addOrder(s, B, 'cbBTC');
+    const { actions, kv } = await run(s);
+    expect(fills(s).map((t) => t.to)).toEqual([lc(B)]);
+    expect(actions.find((x) => x.symbol === 'NVDA')).toMatchObject({ action: 'waiting', reason: 'guard unknown' });
+    expect(backoffOf(kv)).toEqual({});
+  });
+});
+
 describe("Base's stock feeds stop on Friday evening, before the factory's session closes (2026-10-29 T-01)", () => {
   /** Base Sepolia's settings, on the fake chain (which answers as chain 46630). */
   const FAKE_BASE: KeeperChain = { ...BASE_SEPOLIA, chain: robinhoodTestnet, readUrls: () => [PRIMARY], signingUrl: () => PRIMARY, signingUrls: () => [PRIMARY] };
@@ -324,10 +411,21 @@ describe('a fill key of its own (B:I-9)', () => {
 
 describe('a nonce the chain refuses (B:L-29)', () => {
   it('waits for the next run instead of backing off as a failure', async () => {
+    // "Too high" twice: tried again with a fresh nonce, refused again.
     const s = withOrder();
     s.refuseNonce = 2;
+    s.refuseNonceAs = 'nonce too high';
     const { actions, kv } = await run(s);
     expect(actions).toEqual([expect.objectContaining({ action: 'waiting', reason: 'nonce refused' })]);
+    expect(backoffOf(kv)).toEqual({});
+  });
+
+  it("doesn't send again after \"nonce too low\": it waits for the next run to read the order (2026-10-29 final N-9)", async () => {
+    const s = withOrder();
+    s.refuseNonce = 1;
+    const { actions, kv } = await run(s);
+    expect(fills(s)).toEqual([]);
+    expect(actions).toEqual([expect.objectContaining({ action: 'waiting', reason: 'send unknown' })]);
     expect(backoffOf(kv)).toEqual({});
   });
 });

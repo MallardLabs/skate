@@ -4,6 +4,8 @@ import {
   chunkOrdersFrom,
   deployments,
   fillChunkTx,
+  fillHeldForFeeRise,
+  isPriced,
   liveOrdersAbiFor,
   marketLeg,
   marketQuoter,
@@ -18,8 +20,10 @@ import {
   TRIM_LINE_MARGIN,
   type AccountsDeployment,
   type AccountVersion,
+  type AnyMarketSnapshot,
   type ChunkOrder,
   type MarketSnapshot,
+  type OpenCheck,
   type Quoter,
   type SkateDeployment,
   type SkateMarket,
@@ -31,7 +35,7 @@ import { shortError } from '../keeper/chain';
 import { chainAlerts, chainSigningSender, chainStore, chainTag, ROBINHOOD_TESTNET, type KeeperChain } from '../keeper/chains';
 import { alertOperator, eth, KEEPER_ETH_FLOOR_WEI, type OpsAlert } from '../keeper/ops';
 import { keeperAccount } from '../keeper/run';
-import { NonceError, receiptWait, type SendKind } from '../keeper/send';
+import { NonceError, receiptWait, SendUnknownError, type SendKind } from '../keeper/send';
 import { keeperStore, nextEntry, rotateStart, type KeeperStore } from '../state';
 import { readHeads, sequencerGate } from './sequencer';
 
@@ -54,7 +58,8 @@ import { readHeads, sequencerGate } from './sequencer';
  *
  * Fills pause while the sequencer is down and for an hour after it resumes (./sequencer.ts), on a market that keeps
  * exchange hours while the v9 factory says its session is closed, and on Base from the Friday evening its stock feeds
- * stop until that close (weekendFeedsStopped); expiries still run. Nothing is sent when the filler's ETH is under
+ * stop until that close (weekendFeedsStopped); expiries still run. A fill on an account before v11 also waits while a
+ * scheduled fee rise could come before it lands (planFill). Nothing is sent when the filler's ETH is under
  * KEEPER_ETH_FLOOR_WEI, so the feeds and trims keep their gas, and no fill when the fill key (KEEPER_FILL_PK, else
  * KEEPER_PK) isn't the factory's keeper or has code (v9 accepts only a plain address).
  *
@@ -62,7 +67,8 @@ import { readHeads, sequencerGate } from './sequencer';
  * possible until it looks fillable: each market's snapshot is read once a run (and once more if that fails, which
  * only makes its orders wait), an order the position can't back waits without a quote, an order that waits on its own
  * terms (its LTV ceiling or oracle tolerance) is skipped for WAIT_BACKOFF_S, doubling each time in a row up to
- * BACKOFF_S, and an order whose fill failed is skipped for BACKOFF_S. A nonce the chain refused twice only waits.
+ * BACKOFF_S, and an order whose fill failed is skipped for BACKOFF_S. A nonce the chain refused twice only waits, and
+ * so does a send that may have landed (keeper/send.ts SendUnknownError).
  *
  * It runs on each chain it's given (keeper/chains.ts): Robinhood Chain testnet in the keeper chain, Base Sepolia in the
  * mirror chain, each with its own deployment, signing RPC, sequencer gate and KEEPER KV keys.
@@ -101,6 +107,8 @@ const FILLS_PER_ACCOUNT = 1;
 const ORDERS_FROM_VERSION = 7;
 /** Factories with checkFill: from v11 on (v10, live on the testnets, has none). */
 const CHECK_FILL_FROM_VERSION = 11;
+/** How long a fill's route may wait to land (its leg's deadline), from the block the run read. */
+const FILL_DEADLINE_S = 300n;
 /** The factory's SessionClosed() error, as a fill's estimate reverts with it. */
 const SESSION_CLOSED = toFunctionSelector('SessionClosed()');
 const WAD = 10n ** 18n;
@@ -185,9 +193,9 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
       : Promise.resolve(false),
     current.version >= 10
       ? client.readContract({ address: current.factory, abi: accountFactoryAbi, functionName: 'calendarEnd' }).catch(() => null)
-      : Promise.resolve(null),
+      : Promise.resolve(undefined),
   ]);
-  const calendar = calendarAlert(calendarEnd, now);
+  const calendar = calendarEnd === undefined ? null : calendarAlert(calendarEnd, now);
   if (calendar) await alertOperator(env, store, chainAlerts(chain, [calendar]));
   if (balance === null || balance < KEEPER_ETH_FLOOR_WEI) {
     const text = balance === null ? "Chunk fills stopped: the keeper's ETH can't be read." : `Chunk fills stopped: the keeper has ${eth(balance)} ETH.`;
@@ -267,6 +275,11 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
   const failed = (t: Task, err: unknown) => {
     if (err instanceof NonceError) {
       actions.push(waiting(t, 'nonce refused'));
+      return;
+    }
+    // The send may have landed: the next run reads what the order holds then, and fills or ends it from there.
+    if (err instanceof SendUnknownError) {
+      actions.push(waiting(t, 'send unknown'));
       return;
     }
     // The session closed (or the calendar ran out) between the run's read and the fill: a closed market's wait, not a
@@ -353,9 +366,13 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
         actions.push({ account: e.account, symbol: o.market.symbol, action: 'expired', chunk: t.chunk, txHash, reason: ends });
         continue;
       }
-      const reason = fillsOff ?? (!gate.fill ? (gate.reason ?? 'sequencer') : null) ?? holdReason(snap, sessionClosed, feedsStopped);
-      if (reason) {
-        actions.push(waiting(t, reason));
+      // A market whose oracle or feed can't price it can't be bought on (its orders still end through NO_ROUTE above).
+      const reason =
+        fillsOff ??
+        (!gate.fill ? (gate.reason ?? 'sequencer') : null) ??
+        (isPriced(snap) ? holdReason(snap, sessionClosed, feedsStopped, current.version >= 9) : 'no oracle price');
+      if (reason || !isPriced(snap)) {
+        actions.push(waiting(t, reason ?? 'no oracle price'));
         continue;
       }
       const account = e.account.toLowerCase();
@@ -364,21 +381,24 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
         continue;
       }
       const position = { ...read, debt: toAssetsUp(read.borrowShares, snap.state.totalBorrowAssets, snap.state.totalBorrowShares) };
-      const plan = await planFill(quoter, o, snap, position);
+      const deadline = block.timestamp + FILL_DEADLINE_S;
+      const plan = await planFill(quoter, o, snap, position, deadline);
       if ('wait' in plan) {
-        // The order's own terms hold it (its LTV ceiling or oracle tolerance): try it less often each time.
-        strike(backoff, key, now);
+        // The order's own terms hold it (its LTV ceiling or oracle tolerance): try it less often each time. A fee rise
+        // due before the fill could land holds it for at most FILL_DEADLINE_S: the next run after it tries again.
+        if (!plan.hold) strike(backoff, key, now);
         actions.push(waiting(t, plan.wait));
         continue;
       }
       const { minOut, swapIn } = plan;
-      // swapIn is exactly what the account sends the route (the chunk less skate9's fee): the vault router needs it.
+      // swapIn is exactly what the route swaps (the chunk less skate9's fee at fillFeeBps): the vault router needs it. On
+      // a v11 account after a fee cut the account sends a little more, which comes back and goes to the owner.
       const leg = marketLeg(
         d,
         o.market,
         o.market.loan.address,
         e.account,
-        { minAmountOut: minOut, minPriceX36: oracleFloorX36(snap.oraclePrice, 'buyCollateral', o.maxOracleDeviationBps), deadline: block.timestamp + 300n },
+        { minAmountOut: minOut, minPriceX36: oracleFloorX36(snap.oraclePrice, 'buyCollateral', o.maxOracleDeviationBps), deadline },
         swapIn,
       );
       const tx = fillChunkTx(e.account, o.market, minOut, leg);
@@ -417,11 +437,12 @@ export const CALENDAR_WARN_S = 30 * 86_400;
 
 /**
  * The operator's warning about the holiday calendar: from calendarEnd a v10 factory stops keeper fills on stock
- * markets until SetClosures sends the next dates. Sent daily from CALENDAR_WARN_S before; none while it can't be read
- * (fills then wait on sessionClosed anyway).
+ * markets until SetClosures sends the next dates. Sent daily from CALENDAR_WARN_S before. `end` null: it couldn't be
+ * read, so the run can't tell whether the end is near; that is said daily too, under its own key (2026-10-29 final
+ * review, F-11).
  */
 export function calendarAlert(end: bigint | null, now: number): OpsAlert | null {
-  if (end === null) return null;
+  if (end === null) return { key: 'chunks:calendarUnread', text: "Can't read when the holiday calendar runs out. Check calendarEnd.", everyMs: 86_400_000 };
   const left = Number(end) - now;
   if (left > CALENDAR_WARN_S) return null;
   const day = new Date(Number(end) * 1000).toISOString().slice(0, 10);
@@ -442,24 +463,39 @@ export function weekendFeedsStopped(chain: Pick<KeeperChain, 'fridayFeedsStopUtc
   return t.getUTCDay() === 5 && t.getUTCHours() >= chain.fridayFeedsStopUtcHour;
 }
 
+/** Why a fill waits on each of the open check's answers but "ok" (a stale feed's is 'price frozen'). */
+const OPEN_CHECK_HOLDS: Partial<Record<OpenCheck, string>> = {
+  paused: 'price paused',
+  pool: 'pool under the oracle',
+  refused: 'open check refused',
+  unknown: 'open check unknown',
+  unlisted: 'market delisted',
+};
+
 /**
  * Why the market holds every fill right now, or null: its exchange shut (v9), or its chain's stock feeds stopped
- * before that (weekendFeedsStopped); its price frozen or paused; its pool off.
+ * before that (weekendFeedsStopped); its price frozen or paused; its pool off. `sessions`: the factory's guards say
+ * which markets keep exchange hours (v9 on).
  */
-function holdReason(snap: MarketSnapshot, sessionClosed: boolean | null, feedsStopped: boolean): string | null {
+function holdReason(snap: MarketSnapshot, sessionClosed: boolean | null, feedsStopped: boolean, sessions: boolean): string | null {
+  // A guard that couldn't be read might keep exchange hours: it holds as if it did, closed or not (2026-10-29 final
+  // review, F-06). Every listed market has one from v9 on, so null there means the read failed, whether or not the
+  // snapshot says guardUnknown.
+  if (snap.guardUnknown || (sessions && snap.guard === null)) return 'guard unknown';
   // An unreadable session flag counts as closed: a fill would revert SessionClosed.
   if (snap.guard?.session && sessionClosed !== false) return 'market closed';
   // A fill would price against the feed's last round while the market trades on.
   if (snap.guard?.session && feedsStopped) return 'feeds stopped for the weekend';
+  // Every answer of the open check but 'ok' holds the fill; each says which (2026-10-29 final N-4).
   const blocked = snap.openCheck !== null ? snap.openCheck !== 'ok' : snap.priceStale;
-  if (blocked) return snap.openCheck === 'paused' ? 'price paused' : 'price frozen';
+  if (blocked) return snap.openCheck ? (OPEN_CHECK_HOLDS[snap.openCheck] ?? 'price frozen') : 'price frozen';
   if (snap.poolDeviationBps > Number(RECOVERED_BPS)) return `pool ${snap.poolDeviationBps} bps off the oracle`;
   return null;
 }
 
 /** Each market's snapshot, read once a run; one that fails is read once more, then its orders wait. */
-function snapshots(client: PublicClient, d: SkateDeployment): (m: SkateMarket) => Promise<MarketSnapshot | null> {
-  const memo = new Map<string, Promise<MarketSnapshot | null>>();
+function snapshots(client: PublicClient, d: SkateDeployment): (m: SkateMarket) => Promise<AnyMarketSnapshot | null> {
+  const memo = new Map<string, Promise<AnyMarketSnapshot | null>>();
   const retried = new Set<string>();
   return (m) => {
     const id = m.id.toLowerCase();
@@ -654,17 +690,27 @@ export function ltvCeiling(snap: Pick<MarketSnapshot, 'market'> & Partial<Pick<M
  * and swaps the rest, so the quote, the minimum out and the oracle floor are all on that net amount, while the whole
  * borrow joins the debt. An honest quote sits within the pool fee, the recovery gate and the slippage of the oracle:
  * one further under (a bad read, or an RPC that lies) waits, and no fill takes less than that bound.
+ *
+ * `deadline` (unix s): when the fill's route stops landing. The route settles exactly `swapIn`. On a v11 account that's
+ * sized on the order's own fee (fillFeeBps, round 3), which no fill pays more than, so a scheduled rise needs nothing
+ * and a lower fee in force leaves a surplus that comes back to the owner. An older account is sized on today's fee and
+ * floors the buy on all it sent, so a fill landing after a scheduled rise would ask for more than the account sends
+ * (2026-10-29 final review, D-02): it waits for the rise instead (`hold`: the schedule holds it, not the order's own
+ * terms; N-3). Without a deadline, today's fee (the order's own on v11).
  */
 export async function planFill(
   quoter: Pick<Quoter, 'quote'>,
   o: ChunkOrder,
-  snap: Pick<MarketSnapshot, 'oraclePrice' | 'market' | 'tradeFeeBps' | 'swapFeeBps'> & Partial<Pick<MarketSnapshot, 'trims' | 'trimsUnknown' | 'swapFeePips'>>,
+  snap: Pick<MarketSnapshot, 'oraclePrice' | 'market' | 'tradeFeeBps' | 'swapFeeBps'> &
+    Partial<Pick<MarketSnapshot, 'trims' | 'trimsUnknown' | 'swapFeePips' | 'nextFeeBps' | 'nextFeeFrom'>>,
   position: { collateral: bigint; debt: bigint },
-): Promise<{ minOut: bigint; swapIn: bigint } | { wait: string }> {
+  deadline?: bigint,
+): Promise<{ minOut: bigint; swapIn: bigint } | { wait: string; hold?: true }> {
   // Without the trim line a fill could land past it.
   if (snap.trimsUnknown) return { wait: 'trims unknown' };
+  if (deadline !== undefined && fillHeldForFeeRise(o, snap, deadline)) return { wait: 'fee rise due', hold: true };
   const { borrow } = nextChunk(o);
-  const swapIn = nextChunkSwapIn(o, snap.tradeFeeBps);
+  const swapIn = deadline === undefined ? nextChunkSwapIn(o, snap.tradeFeeBps) : nextChunkSwapIn(o, snap, deadline);
   if (!canBack(position, snap, o, borrow, swapIn)) return { wait: 'over the LTV ceiling' };
   const quoted = await quoter.quote(o.market.pool, o.market.loan.address, swapIn);
   const fair = oracleAmountOut(swapIn, snap.oraclePrice, 'buyCollateral');

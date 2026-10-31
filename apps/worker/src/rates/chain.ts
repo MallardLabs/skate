@@ -1,4 +1,5 @@
 import {
+  accrue,
   deployments,
   irmAbi,
   morphoAbi,
@@ -92,19 +93,25 @@ export async function readRates(
       return [];
     }
     const value = (k: number) => (reads[k] as { result: unknown }).result;
-    const [totalSupply, , totalBorrow, totalBorrowShares, lastUpdate] = value(0) as readonly bigint[];
+    const stored = value(0) as readonly bigint[];
+    const [totalSupply, , totalBorrow, totalBorrowShares, lastUpdate] = stored;
     const storedRateAtTarget = value(1) as bigint;
     const [, borrowShares, collateral] = value(2) as readonly [bigint, bigint, bigint];
     const price = value(3) as bigint;
 
-    // Interest since the last interaction, at the IRM's average rate over the gap (as Morpho will book it).
+    // Interest since the last interaction, at the IRM's average rate over the gap, booked as Morpho books it: the
+    // SDK's accrue, its three-term Taylor series in bigints (an expm1 in floats ran high and lost precision past 2^53:
+    // 2026-10-29 D-10).
     const elapsed = block.timestamp > lastUpdate! ? Number(block.timestamp - lastUpdate!) : 0;
     const err = irmError(totalSupply! === 0n ? 0 : Number((totalBorrow! * WAD) / totalSupply!) / 1e18);
     const { rateAtTarget, avgRate } = irmRates(Number(storedRateAtTarget) / 1e18, err, elapsed);
-    const growth = Math.expm1(avgRate * elapsed);
-    const interest = BigInt(Math.floor(Number(totalBorrow!) * growth));
-    const supply = totalSupply! + interest;
-    const borrow = totalBorrow! + interest;
+    const booked = accrue(
+      { totalSupplyAssets: stored[0]!, totalSupplyShares: stored[1]!, totalBorrowAssets: stored[2]!, totalBorrowShares: stored[3]!, lastUpdate: stored[4]!, fee: stored[5]! },
+      BigInt(Math.round(avgRate * 1e18)),
+      block.timestamp,
+    );
+    const supply = booked.totalSupplyAssets;
+    const borrow = booked.totalBorrowAssets;
     const utilization = supply === 0n ? 0 : Number((borrow * WAD) / supply) / 1e18;
     const borrowApy = rateToApy(curve(rateAtTarget, irmError(utilization)));
 

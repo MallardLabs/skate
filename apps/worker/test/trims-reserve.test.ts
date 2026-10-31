@@ -83,7 +83,7 @@ describe("a keeper debt that can't be read (2026-10-24 #26)", () => {
     vi.stubGlobal('fetch', failingAggregate(s, fn));
     const summary = await runTrims({ KEEPER_PK, TESTNET_RPC_URL: PRIMARY, RATE_TARGETS: '{"cbBTC":0.05}', KEEPER: asKv(fakeKv()) } as never, { deployment: s.d });
     expect(trimsOf(s)).toEqual([]);
-    expect(summary).toMatchObject({ counts: { short: 1, trimmed: 0 }, keeperUsdg: 501_000, reserveUsdg: 501_000 });
+    expect(summary).toMatchObject({ counts: { short: 1, trimmed: 0 }, keeperLoan: 501_000, reserveLoan: 501_000 });
     expect(summary.actions[0]).toMatchObject({ action: 'short', reason: 'rate reserve unreadable' });
   });
 
@@ -92,7 +92,7 @@ describe("a keeper debt that can't be read (2026-10-24 #26)", () => {
     owing(s);
     vi.stubGlobal('fetch', fakeFetch(s, { [PRIMARY]: {} }));
     const summary = await runTrims({ KEEPER_PK, TESTNET_RPC_URL: PRIMARY, RATE_TARGETS: '{"cbBTC":0.05}', KEEPER: asKv(fakeKv()) } as never, { deployment: s.d });
-    expect(summary).toMatchObject({ reserveUsdg: 500_000, counts: { short: 1 } });
+    expect(summary).toMatchObject({ reserveLoan: 500_000, counts: { short: 1 } });
   });
 
   it('minds only the markets the rate keeper targets', () => {
@@ -142,7 +142,7 @@ describe('USDG a pending trim may still pull (2026-10-24 #27)', { timeout: 60_00
     addRiskier(s);
     const second = await runOn(s, kv, { TRIMS_USDG_RESERVE: '5000' });
     expect(trimsOf(s)).toEqual([lc(A)]);
-    expect(second).toMatchObject({ counts: { short: 2, trimmed: 0 }, keeperUsdg: 7_000, reserveUsdg: 5_000 });
+    expect(second).toMatchObject({ counts: { short: 2, trimmed: 0 }, keeperLoan: 7_000, reserveLoan: 5_000 });
   });
 
   it("doesn't hold back what's left of an approval once nothing is pending (control)", async () => {

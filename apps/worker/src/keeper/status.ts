@@ -44,10 +44,11 @@ export async function keeperStatus(env: Env, ctx?: WaitUntil): Promise<KeeperSta
       }),
     ),
   ]);
+  const nowMs = Date.now();
   return {
-    updatedAt: Date.now(),
+    updatedAt: nowMs,
     lastRun,
-    feeds,
+    feeds: agedFeeds(feeds, nowMs),
     rates,
     trims,
     sequencer: sequencerStatus(sequencer ?? {}),
@@ -55,6 +56,21 @@ export async function keeperStatus(env: Env, ctx?: WaitUntil): Promise<KeeperSta
     mirror,
     chains: Object.fromEntries(others),
   };
+}
+
+/**
+ * Feed statuses read up to STATUS_TTL_S + STATUS_STALE_S ago (cached), with their ages brought to `nowMs`, the
+ * response's updatedAt: a cached read's ages were as of when it was read (2026-10-29 D-21).
+ */
+export function agedFeeds(feeds: readonly KeeperFeedStatus[], nowMs: number): KeeperFeedStatus[] {
+  return feeds.map((f) => {
+    const since = f.readAt === undefined ? 0 : Math.max(0, Math.floor((nowMs - f.readAt) / 1000));
+    return {
+      ...f,
+      mainnetAgeSeconds: f.mainnetAgeSeconds === null ? null : f.mainnetAgeSeconds + since,
+      testnetAgeSeconds: f.testnetAgeSeconds === null ? null : f.testnetAgeSeconds + since,
+    };
+  });
 }
 
 /** The chunk keeper's gate as it stands now, from what it last recorded. */
@@ -101,7 +117,9 @@ async function readStatus(env: Env): Promise<KeeperFeedStatus[]> {
     mainnetAgeSeconds: f.mainnet ? nowS - Number(f.mainnet.updatedAt) : null,
     testnetAgeSeconds: f.testnet ? testnetNowS - Number(f.testnet.updatedAt) : null,
     testnetStale: f.testnet ? isStale(f.testnet.updatedAt, testnetNowS, STALE_AFTER_S) : null,
-    inSync: !!(f.mainnet && f.testnet && f.mainnet.answer === f.testnet.answer),
+    // The same answer at another scale is another price (2026-10-29 D-21).
+    inSync: !!(f.mainnet && f.testnet && f.mainnet.answer === f.testnet.answer && f.mainnet.decimals === f.testnet.decimals),
+    readAt: nowMs,
     ...(f.error && { error: f.error }),
   }));
 }

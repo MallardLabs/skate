@@ -394,6 +394,43 @@ describe('chunk fills after the trade fee', () => {
     expect(quoter.asked).toEqual([usdg(2_000) - 200_000n]);
   });
 
+  it("sizes a v11 fill on the order's own fee, after a cut or with a rise due (2026-10-29 final, round 3)", async () => {
+    const snap = { market, oraclePrice, swapFeeBps: 5, tradeFeeBps: 10, nextFeeBps: 50, nextFeeFrom: 1_000 };
+    const v11 = (feeBps: number): ChunkOrder => ({ ...order(usdg(1_000), usdg(1_000), 0n, feeBps), version: 11 });
+    // 2,000 USDG put in at the order's 30 bps: 1,994 swapped, though 10 is in force and 50 is due by the deadline.
+    const quoter = fakeQuoter();
+    expect(await planFill(quoter, v11(30), snap, position, 1_300n)).toMatchObject({ swapIn: usdg(1_994) });
+    expect(quoter.asked).toEqual([usdg(1_994)]);
+    // Not due by the deadline, a schedule that couldn't be read, or no deadline: the same.
+    expect(await planFill(fakeQuoter(), v11(30), snap, position, 999n)).toMatchObject({ swapIn: usdg(1_994) });
+    const unread = { ...snap, nextFeeBps: null, nextFeeFrom: null };
+    expect(await planFill(fakeQuoter(), v11(30), unread, position, 1_300n)).toMatchObject({ swapIn: usdg(1_994) });
+    expect(await planFill(fakeQuoter(), v11(30), snap, position)).toMatchObject({ swapIn: usdg(1_994) });
+    // A cap of 100 bps: 1,980.
+    expect(await planFill(fakeQuoter(), v11(100), snap, position, 1_300n)).toMatchObject({ swapIn: usdg(1_980) });
+  });
+
+  it("sizes a fill before v11 on the fee in force, capped at the order's, as before", async () => {
+    const snap = { market, oraclePrice, swapFeeBps: 5, tradeFeeBps: 10, nextFeeBps: 0, nextFeeFrom: 0 };
+    for (const version of [10, undefined]) {
+      const o = (feeBps: number): ChunkOrder => ({ ...order(usdg(1_000), usdg(1_000), 0n, feeBps), version });
+      expect(await planFill(fakeQuoter(), o(30), snap, position, 1_300n)).toMatchObject({ swapIn: usdg(1_998) });
+      expect(await planFill(fakeQuoter(), o(5), snap, position, 1_300n)).toMatchObject({ swapIn: usdg(1_999) });
+    }
+  });
+
+  it('holds an older account\'s fill while a fee rise is due by its deadline, without a quote (2026-10-29 final N-3)', async () => {
+    const snap = { market, oraclePrice, swapFeeBps: 5, tradeFeeBps: 10, nextFeeBps: 50, nextFeeFrom: 1_000 };
+    for (const version of [10, undefined]) {
+      const quoter = fakeQuoter();
+      const o: ChunkOrder = { ...order(usdg(1_000), usdg(1_000), 0n, 100), version };
+      expect(await planFill(quoter, o, snap, position, 1_300n)).toEqual({ wait: 'fee rise due', hold: true });
+      expect(quoter.asked).toEqual([]);
+      // Not due by the deadline: today's fee, as before.
+      expect(await planFill(fakeQuoter(), o, snap, position, 999n)).toMatchObject({ swapIn: usdg(1_998) });
+    }
+  });
+
   it('quotes the whole chunk with no fee', async () => {
     const quoter = fakeQuoter();
     await planFill(quoter, order(usdg(1_000), usdg(1_000)), { market, oraclePrice, swapFeeBps: 5, tradeFeeBps: 0 }, position);

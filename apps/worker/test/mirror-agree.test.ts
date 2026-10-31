@@ -1,7 +1,7 @@
 // The Base mirror signs mainnet's values only where two Base RPCs agree (lead #28 of the 2026-10-24 audit, the mirror's
 // variant), reading the values that move every block at one block on both, so two honest RPCs a few blocks apart
 // still agree. A value they don't agree on is skipped and logged; the rest of the run goes on.
-import { deployments, mirrorRouterAbi, morphoAbi, oracleAbi, type SkateDeployment } from '@skate/sdk';
+import { accrue, deployments, mirrorRouterAbi, morphoAbi, oracleAbi, type SkateDeployment } from '@skate/sdk';
 import {
   decodeFunctionData,
   encodeFunctionResult,
@@ -34,6 +34,7 @@ const ABI = [
     'function rateOf(bytes32 id) view returns (uint256)',
     'function MAX_RATE() view returns (uint256)',
     `function setRates(${MP}[] mps, uint256[] rates)`,
+    `function borrow(${MP} marketParams, uint256 assets, uint256 shares, address onBehalf, address receiver) returns (uint256, uint256)`,
     'function multiplier() view returns (uint256)',
     'function updateMultiplier(uint256 newMultiplier)',
     'function mint(address to, uint256 amount)',
@@ -113,8 +114,11 @@ function testnetAnswer(d: SkateDeployment, fn: string, to: string, args: readonl
   switch (fn) {
     case 'latestRoundData':
       return [1n, lc(to) === lc(d.markets[0]!.loan.feed) ? 100_000_000n : m!.symbol === 'AAPLc' ? 229n * 10n ** 8n : 105n * 10n ** 8n, NOW - 600n, NOW - 600n, 1n];
-    case 'decimals':
-      return 8;
+    case 'decimals': {
+      // Feeds 8; each token its own, as the deployment records them.
+      const token = d.markets.find((x) => lc(x.collateral.address) === lc(to))?.collateral ?? (lc(to) === lc(d.markets[0]!.loan.address) ? d.markets[0]!.loan : null);
+      return token ? token.decimals : 8;
+    }
     case 'balanceOf':
       return 10n ** 30n;
     case 'allowance':
@@ -145,8 +149,18 @@ function testnetAnswer(d: SkateDeployment, fn: string, to: string, args: readonl
 
 const MULTICALL3 = '0xca11bde05977b3631167028862be2a173976ca11';
 
-/** A fetch over Base mainnet RPCs (`rpcs`) and the Base Sepolia one, keeping every mainnet eth_call's block and every send. */
-function chains(d: SkateDeployment, rpcs: Record<string, Rpc>) {
+/**
+ * A fetch over Base mainnet RPCs (`rpcs`) and the Base Sepolia one, keeping every mainnet eth_call's block and every send.
+ * `testnetReverts`: Base Sepolia calls that revert; `testnetLiar`: Base Sepolia answers other than testnetAnswer's;
+ * `testnetTime`: the Base Sepolia block's timestamp.
+ */
+function chains(
+  d: SkateDeployment,
+  rpcs: Record<string, Rpc>,
+  testnetReverts: (fn: string, to: string) => boolean = () => false,
+  testnetLiar?: Liar,
+  testnetTime: bigint = NOW,
+) {
   const sent: Sent[] = [];
   const mainnetCalls: { url: string; fn: string; block: string }[] = [];
   const requests: Record<string, number> = {};
@@ -157,7 +171,11 @@ function chains(d: SkateDeployment, rpcs: Record<string, Rpc>) {
     const a = (args ?? []) as readonly unknown[];
     const item = ABI.filter((x) => x.type === 'function' && x.name === functionName);
     const r = (value: unknown) => encodeFunctionResult({ abi: item, functionName, result: value } as never);
-    if (url === SEPOLIA) return r(testnetAnswer(d, functionName, to, a));
+    if (url === SEPOLIA) {
+      if (testnetReverts(functionName, lc(to))) throw new Error('execution reverted');
+      const lie = testnetLiar?.(functionName, lc(to), a);
+      return r(lie !== undefined ? lie : testnetAnswer(d, functionName, to, a));
+    }
     const rpc = rpcs[url]!;
     const b = block === 'latest' ? rpc.head : BigInt(block);
     if (b > rpc.head) throw Object.assign(new Error('header not found'), { rpc: -32000 });
@@ -171,7 +189,7 @@ function chains(d: SkateDeployment, rpcs: Record<string, Rpc>) {
       case 'eth_blockNumber':
         return numberToHex(url === SEPOLIA ? 1_000n : rpcs[url]!.head);
       case 'eth_getBlockByNumber':
-        return { number: '0x3e8', hash: keccak256(toHex('b')), parentHash: keccak256(toHex('p')), timestamp: numberToHex(NOW), baseFeePerGas: '0x989680', gasLimit: '0x4000000', gasUsed: '0x0', transactions: [], logsBloom: `0x${'00'.repeat(256)}`, miner: KEEPER, difficulty: '0x0', extraData: '0x', nonce: '0x0000000000000000', sha3Uncles: keccak256(toHex('u')), size: '0x1', stateRoot: keccak256(toHex('s')), transactionsRoot: keccak256(toHex('t')), receiptsRoot: keccak256(toHex('r')), uncles: [], mixHash: keccak256(toHex('m')) };
+        return { number: '0x3e8', hash: keccak256(toHex('b')), parentHash: keccak256(toHex('p')), timestamp: numberToHex(url === SEPOLIA ? testnetTime : NOW), baseFeePerGas: '0x989680', gasLimit: '0x4000000', gasUsed: '0x0', transactions: [], logsBloom: `0x${'00'.repeat(256)}`, miner: KEEPER, difficulty: '0x0', extraData: '0x', nonce: '0x0000000000000000', sha3Uncles: keccak256(toHex('u')), size: '0x1', stateRoot: keccak256(toHex('s')), transactionsRoot: keccak256(toHex('t')), receiptsRoot: keccak256(toHex('r')), uncles: [], mixHash: keccak256(toHex('m')) };
       case 'eth_maxPriorityFeePerGas':
         return '0x0';
       case 'eth_getTransactionCount':
@@ -305,6 +323,18 @@ describe('the mainnet values the Base mirror copies', () => {
     expect(f.mainnetCalls.filter((c) => c.url === B && c.fn === 'market')).toEqual([]);
   });
 
+  it("copies the other markets when one market's testnet read fails (2026-10-29 final T-1)", async () => {
+    // AAPLc's testnet oracle reverts; deSPXA's reads are fine.
+    const f = chains(d, { [A]: { head: H0 }, [B]: { head: H0 } }, (fn, to) => fn === 'price' && to === lc(aapl.params.oracle));
+    vi.stubGlobal('fetch', f.fetch);
+    const summary = await runMirror(env([A, B]), d);
+    expect(summary.error).toBeUndefined();
+    expect(feedsSet(f.sent).sort()).toEqual([lc(d.markets[0]!.loan.feed), lc(despxa.collateral.feed)].sort());
+    expect(ratesSet(f.sent)).toEqual([{ markets: [lc(despxa.collateral.address)], rates: [expect.any(BigInt)] }]);
+    expect(summary.actions).toContainEqual(expect.objectContaining({ market: 'AAPLc', action: 'read', error: expect.stringContaining('testnet') }));
+    expect(f.sent.some((t) => t.to === lc(aapl.collateral.feed) || t.to === lc(aapl.collateral.address))).toBe(false);
+  });
+
   it('takes the one reader when only one is configured', async () => {
     const f = chains(d, { [A]: { head: H0 } });
     vi.stubGlobal('fetch', f.fetch);
@@ -335,6 +365,40 @@ describe('the mainnet values the Base mirror copies', () => {
     expect(actions).toEqual([expect.objectContaining({ market: 'AAPLc', action: 'quote', detail: 'decimals mismatch (mainnet 18, testnet 8): oracle price' })]);
     const [set] = f.sent.filter((t) => t.fn === 'setQuotes');
     expect((set!.args[1] as { mid: bigint }[])[0]!.mid).toBe(10n ** 36n);
+  });
+
+  it("checks the testnet tokens' own decimals, not the deployment's record of them (2026-10-29 final D-07)", async () => {
+    // Mainnet and the deployment agree (AAPLc 8, USDC 6), but the testnet token itself answers otherwise.
+    for (const [token, testnet, mainnet] of [
+      [aapl.collateral.address, 18, 8],
+      [d.markets[0]!.loan.address, 18, 6],
+    ] as const) {
+      const f = chains(d, { [A]: { head: H0 }, [B]: { head: H0 } }, undefined, (fn, to) => (fn === 'decimals' && to === lc(token) ? testnet : undefined));
+      vi.stubGlobal('fetch', f.fetch);
+      const velora: string[] = [];
+      const fetchFn = (async (url: string) => (velora.push(url), Response.json({ priceRoute: { destAmount: '1' } }))) as typeof fetch;
+      const actions = await runMirrorQuotes(env([A, B]), d, { fetchFn });
+      expect(velora).toEqual([]);
+      expect(actions).toEqual([expect.objectContaining({ market: 'AAPLc', action: 'quote', detail: `decimals mismatch (mainnet ${mainnet}, testnet ${testnet}): oracle price` })]);
+    }
+  });
+
+  it("sizes the keeper's position from mainnet's totals accrued to the testnet block's time, not the worker clock (2026-10-29 D-09)", async () => {
+    // The testnet block a year past the worker clock: a year of interest on mainnet's borrow is far past the tolerance.
+    const T = NOW + 365n * 86_400n;
+    const f = chains(d, { [A]: { head: H0 }, [B]: { head: H0 } }, undefined, undefined, T);
+    vi.stubGlobal('fetch', f.fetch);
+    const summary = await runMirror(env([A, B]), d);
+    expect(summary.error).toBeUndefined();
+    const at = BigInt(f.mainnetCalls.find((c) => c.fn === 'market')!.block);
+    const [s, ss, b, bs, last, fee] = mainnetAnswer(d, 'market', aapl.mirror!.marketId, [aapl.mirror!.marketId], at) as bigint[];
+    const mainnet = accrue({ totalSupplyAssets: s!, totalSupplyShares: ss!, totalBorrowAssets: b!, totalBorrowShares: bs!, lastUpdate: last!, fee: fee! }, mainnetAnswer(d, 'borrowRateView', MAINNET_IRM, [], at) as bigint, T);
+    const [ts, tss, tb, tbs, tlast, tfee] = testnetAnswer(d, 'market', aapl.id, [aapl.id]) as bigint[];
+    const testnet = accrue({ totalSupplyAssets: ts!, totalSupplyShares: tss!, totalBorrowAssets: tb!, totalBorrowShares: tbs!, lastUpdate: tlast!, fee: tfee! }, RATE / 2n, T);
+    // The keeper holds every testnet share, so it supplies and borrows mainnet's accrued totals less the testnet's.
+    const forAapl = (fn: string) => f.sent.find((t) => t.fn === fn && lc((t.args[0] as { collateralToken: string }).collateralToken) === lc(aapl.collateral.address));
+    expect(forAapl('supply')?.args[1]).toBe(mainnet.totalSupplyAssets - testnet.totalSupplyAssets);
+    expect(forAapl('borrow')?.args[1]).toBe(mainnet.totalBorrowAssets - testnet.totalBorrowAssets);
   });
 
   it('asks each mainnet RPC a few times a run', async () => {

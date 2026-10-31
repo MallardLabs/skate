@@ -134,3 +134,20 @@ describe('decidePosition', () => {
     expect(tolerance(1_000_000n * USDC)).toBe(5_000n * USDC);
   });
 });
+
+describe("the gap the mirror leaves alone, in the loan token's units (2026-10-29 D-07)", () => {
+  it('is 10 whole tokens at the loan token\'s decimals', () => {
+    const e18 = 10n ** 18n;
+    const input = {
+      mainnet: { supply: 100n * e18, borrow: 0n },
+      testnet: { supply: 95n * e18, borrow: 0n },
+      keeper: { supply: 95n * e18, borrow: 0n },
+      collateralValue: 0n,
+      lltv: 86n * 10n ** 16n,
+    };
+    // 5 tokens short of 100: inside 10 tokens at 18 decimals, left alone; the 6-decimal default would supply it.
+    expect(decidePosition({ ...input, loanDecimals: 18 }).supply).toBe(0n);
+    expect(tolerance(100n * e18, 18)).toBe(10n * e18);
+    expect(tolerance(100n * 10n ** 6n)).toBe(10n * 10n ** 6n);
+  });
+});

@@ -2,7 +2,7 @@ import { alertsFetch } from './alerts/routes';
 import { parseAssets, SUPPORTED_ASSETS } from './assets';
 import type { Env } from './env';
 import { getFunding } from './funding';
-import { CORS_HEADERS, json } from './http';
+import { CORS_HEADERS, json, logError } from './http';
 import { runChain } from './keeper/schedule';
 import { keeperStatus } from './keeper/status';
 import { runMirrorChain } from './mirror/run';
@@ -45,8 +45,8 @@ export default {
           return json({ error: 'Not found' }, { status: 404 });
       }
     } catch (err) {
-      // The detail goes to the logs only: an error can carry an RPC URL, a request body or a key.
-      console.error('[worker]', url.pathname, err);
+      // The detail goes to the logs only, and redacted there: an error can carry an RPC URL, a request body or a key.
+      console.error('[worker]', url.pathname, logError(err));
       return json({ error: 'Internal error' }, { status: 500 });
     }
   },

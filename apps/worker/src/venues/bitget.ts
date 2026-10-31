@@ -1,5 +1,5 @@
 import { fetchJson, num, UpstreamError } from '../http';
-import { annualize, inferIntervalHours, type FundingPoint } from '../funding/math';
+import { annualize, inferIntervalHours, validIntervalHours, type FundingPoint } from '../funding/math';
 import { MAX_PAGES, type CurrentFunding, type VenueAdapter } from './types';
 
 const BASE = 'https://api.bitget.com/api/v2/mix/market';
@@ -41,7 +41,7 @@ export function unwrap<T>(env: BitgetEnvelope<T>): T {
 export function normalizeBitgetCurrent(rate: BitgetEnvelope<BitgetCurrentRate[]>, ticker: BitgetEnvelope<BitgetTicker[]> | null): CurrentFunding {
   const r = unwrap(rate)[0];
   if (!r) throw new UpstreamError('bitget: empty funding response');
-  const intervalHours = num(r.fundingRateInterval) ?? DEFAULT_INTERVAL;
+  const intervalHours = validIntervalHours(num(r.fundingRateInterval), DEFAULT_INTERVAL);
   const t = ticker ? unwrap(ticker)[0] : undefined;
   const fr = num(r.fundingRate); // decimal per settlement
   return {

@@ -3,6 +3,7 @@ import {
   accountFactoryAbi,
   collateralValue,
   deployments,
+  isPriced,
   morphoAbi,
   planTrim,
   preLiquidationAbi,
@@ -11,12 +12,14 @@ import {
   tokenAbi,
   WAD,
   type AccountVersion,
+  type AnyMarketSnapshot,
   type MarketSnapshot,
+  type MarketSnapshotBase,
   type SkateDeployment,
   type SkateMarket,
   type TrimPlan,
 } from '@skate/sdk';
-import { encodeFunctionData, parseAbi, parseAbiItem, zeroAddress, type Address, type Hex, type PublicClient } from 'viem';
+import { BaseError, ContractFunctionRevertedError, encodeFunctionData, parseAbi, parseAbiItem, zeroAddress, type Address, type Hex, type PublicClient } from 'viem';
 import type { Env } from '../env';
 import { shortError } from '../keeper/chain';
 import { chainAlerts, chainSigningSender, chainStore, chainTag, ROBINHOOD_TESTNET, type KeeperChain } from '../keeper/chains';
@@ -116,16 +119,43 @@ export interface TrimsOptions {
 
 /**
  * Why a market can't be trimmed this run, or null when it can. Only the trim contract the deployment pins is trusted:
- * the keeper approves and calls what it trims through.
+ * the keeper approves and calls what it trims through. `openCheck`: the factory's open check asked again where the
+ * snapshot has none (openCheckAgain), overriding the snapshot's.
  */
-export function trimSkipReason(snap: Pick<MarketSnapshot, 'market' | 'trims' | 'trimsUnknown' | 'openCheck'>): string | null {
+export function trimSkipReason(
+  snap: Pick<MarketSnapshotBase, 'market' | 'trims' | 'trimsUnknown' | 'openCheck'> & { priceUnavailable?: boolean },
+  openCheck: 'paused' | 'unread' | null = null,
+): string | null {
+  // preLiquidate prices the seized collateral with the oracle: one that can't price the market has no trim to give.
+  if (snap.priceUnavailable) return 'no oracle price';
   if (snap.trimsUnknown) return 'trims unknown';
   if (!snap.trims) return 'no trims';
   const pin = snap.market.preLiquidation;
   if (!pin || snap.trims.address.toLowerCase() !== pin.toLowerCase()) return 'trim contract not pinned';
   // While the issuer pauses its price the oracle is frozen: a trim would take collateral at a stale price.
-  if (snap.openCheck === 'paused') return 'price paused';
+  if (snap.openCheck === 'paused' || openCheck === 'paused') return 'price paused';
+  // A check that couldn't be had may be hiding that pause (2026-10-29 final review, F-11).
+  if (openCheck === 'unread') return 'price unknown';
   return null;
+}
+
+/**
+ * The factory's open check on `market`, asked again for a snapshot that has none or couldn't read it ('unknown': no
+ * revert came back; a pool off the oracle and any other refusal are named, 'pool' and 'refused', and hold no trim):
+ * 'paused' for PricePaused, null for any other revert with an error in it, and 'unread' for everything else. viem
+ * takes a node's internal error (-32603) for a revert too, so one without revert data counts as unread, as does a feed
+ * that reverts with nothing to say.
+ */
+export async function openCheckAgain(client: PublicClient, d: SkateDeployment, market: SkateMarket): Promise<'paused' | 'unread' | null> {
+  if (!d.accounts) return null;
+  try {
+    await client.readContract({ address: d.accounts.factory, abi: accountFactoryAbi, functionName: 'checkOpen', args: [market.params] });
+    return null;
+  } catch (err) {
+    const reverted = err instanceof BaseError ? err.walk((e) => e instanceof ContractFunctionRevertedError) : null;
+    if (!(reverted instanceof ContractFunctionRevertedError) || !reverted.raw || reverted.raw === '0x') return 'unread';
+    return reverted.data?.errorName === 'PricePaused' ? 'paused' : null;
+  }
 }
 
 /** A trim the run found: whose, how far along the band (`risk`, LTV over LLTV, WAD), and the account's version. */
@@ -134,7 +164,8 @@ type Planned = { snap: TrimSnap; account: Address; plan: TrimPlan; risk: bigint;
 type Positions = readonly ({ status: 'success'; result: readonly [bigint, bigint, bigint] } | { status: 'failure' } | undefined)[];
 
 const short = (a: Address) => a.slice(0, 10);
-const wholeUsdg = (raw: bigint) => Number(raw / 10n ** 6n);
+/** A loan-token amount in whole tokens, at `decimals` (the deployment's loan token: 2026-10-29 D-07). */
+const whole = (raw: bigint, decimals: number) => Number(raw / 10n ** BigInt(decimals));
 /** A testnet mock loan token's mint (the keeper is one of its minters on chains that let it mint). */
 const MINT_ABI = parseAbi(['function mint(address to, uint256 amount)']);
 
@@ -149,8 +180,8 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
     durationMs: 0,
     counts: { trimmed: 0, short: 0, failed: 0, synced: 0 },
     actions: [],
-    keeperUsdg: null,
-    reserveUsdg: 0,
+    keeperLoan: null,
+    reserveLoan: 0,
     keeperEth: null,
     borrowers: 0,
     pages: { read: 0, total: 0 },
@@ -186,11 +217,17 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
     return finish(env, store, { ...summary, error: `${rpc} unavailable: ${shortError(err)}` }, [], d, chain);
   }
   summary.factories = factories.map((f, i) => ({ version: f.version, accounts: counts[i]! }));
-  summary.keeperUsdg = funds.usdg === null ? null : wholeUsdg(funds.usdg);
+  const loanDecimals = d.markets[0]?.loan.decimals ?? 6;
+  summary.keeperLoan = funds.usdg === null ? null : whole(funds.usdg, loanDecimals);
   summary.keeperEth = funds.eth === null ? null : eth(funds.eth);
   summary.skipped = read.failed.map((symbol) => ({ symbol, reason: 'snapshot failed' }));
-  const snaps = read.snaps.filter((s): s is TrimSnap => {
-    const reason = trimSkipReason(s);
+  // A snapshot whose open check couldn't be read ('unknown'), or that has none, asks once more: only a read that fails
+  // again, or a pause, holds the trims. The chain's other answers ('pool', 'refused') never do.
+  const checked = await Promise.all(
+    read.snaps.map((s) => ((s.openCheck === null || s.openCheck === 'unknown') && s.trims && !s.trimsUnknown && isPriced(s) ? openCheckAgain(client, d, s.market) : null)),
+  );
+  const snaps = read.snaps.filter((s, i): s is TrimSnap => {
+    const reason = trimSkipReason(s, checked[i]);
     if (reason && reason !== 'no trims') {
       console.warn(`${tag} ${s.market.symbol} left out: ${reason}`);
       summary.skipped.push({ symbol: s.market.symbol, reason });
@@ -203,9 +240,9 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   const loan = d.loanSymbol ?? 'USDG';
   // Only a chain with a rate keeper needs USDG kept back for its repays. Null: the keeper's debt on a market the rate
   // keeper targets couldn't be read, so how much is unknown, and all of it is kept back this run.
-  const reserve = chain.rateKeeper ? trimsReserve(env, funds) : 0n;
+  const reserve = chain.rateKeeper ? trimsReserve(env, funds, loanDecimals) : 0n;
   if (reserve === null) console.error(`${tag} the keeper's debt where the rate keeper works is unreadable: keeping all its ${loan} back this run`);
-  summary.reserveUsdg = reserve === null ? (summary.keeperUsdg ?? 0) : wholeUsdg(reserve);
+  summary.reserveLoan = reserve === null ? (summary.keeperLoan ?? 0) : whole(reserve, loanDecimals);
 
   // Allowances the keeper gave contracts no market pins (an older trim contract, or one a lying RPC named once).
   await revokeUnpinned(client, send, d, keeper.address, store, end, chain).catch((err) => console.error(`${tag} approvals unreadable:`, shortError(err)));
@@ -313,7 +350,7 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   // The closest to liquidation first, while the USDG past the rate keeper's reserve lasts.
   const ready = planned.filter((_, t) => state[t]!.allowed).sort((a, b) => (b.risk > a.risk ? 1 : b.risk < a.risk ? -1 : 0));
   // What an earlier run's trim whose receipt never came may still pull is spent already, as far as this run goes.
-  if (funds.committed) console.warn(`${tag} keeper transactions still pending: ${wholeUsdg(funds.committed)} ${loan} the trim contracts may still take is held back`);
+  if (funds.committed) console.warn(`${tag} keeper transactions still pending: ${whole(funds.committed, loanDecimals)} ${loan} the trim contracts may still take is held back`);
   let usdg = funds.usdg === null || funds.committed === null ? null : funds.usdg > funds.committed ? funds.usdg - funds.committed : 0n;
   // A chain whose mock loan token the keeper mints: it mints what the run's trims need instead of reporting them short.
   if (chain.mintsLoan && usdg !== null && ready.length) {
@@ -348,7 +385,7 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
     try {
       const data = encodeFunctionData({ abi: preLiquidationAbi, functionName: 'preLiquidate', args: [account, 0n, plan.repaidShares, '0x'] });
       const hash = await send(snap.trims.address, data, 'trim');
-      sent.push({ index: act(account, symbol, 'trimmed', { repaid: Number(plan.repaidAssets) / 1e6 }), hash });
+      sent.push({ index: act(account, symbol, 'trimmed', { repaid: Number(plan.repaidAssets) / 10 ** snap.market.loan.decimals }), hash });
     } catch (err) {
       act(account, symbol, 'failed', { reason: shortError(err) });
     }
@@ -468,7 +505,7 @@ export function trimAlerts(s: TrimsRunSummary, failedSnaps: readonly string[], d
   if (s.counts.short) {
     out.push({
       key: 'trims:short',
-      text: `${plural(s.counts.short, 'trim')} short of ${loan}. The keeper holds ${s.keeperUsdg ?? '?'} ${loan}, ${s.reserveUsdg} kept for rates.`,
+      text: `${plural(s.counts.short, 'trim')} short of ${loan}. The keeper holds ${s.keeperLoan ?? '?'} ${loan}, ${s.reserveLoan} kept for rates.`,
     });
   }
   if (s.counts.failed) {
@@ -482,8 +519,10 @@ export function trimAlerts(s: TrimsRunSummary, failedSnaps: readonly string[], d
     }
   }
   if (failedSnaps.length) out.push({ key: 'trims:snapshots', text: `Trims couldn't read ${failedSnaps.join(', ')}.` });
-  if (s.keeperUsdg !== null && s.keeperUsdg < s.reserveUsdg) {
-    out.push({ key: 'keeper:usdg', text: `Keeper USDG is under what the rate keeper needs: ${s.keeperUsdg} of ${s.reserveUsdg}.` });
+  const unpriced = s.skipped.filter((x) => x.reason === 'no oracle price').map((x) => x.symbol);
+  if (unpriced.length) out.push({ key: 'trims:unpriced', text: `No oracle price on ${unpriced.join(', ')}: no trims there.` });
+  if (s.keeperLoan !== null && s.keeperLoan < s.reserveLoan) {
+    out.push({ key: 'keeper:usdg', text: `Keeper ${loan} is under what the rate keeper needs: ${s.keeperLoan} of ${s.reserveLoan}.` });
   }
   if (s.keeperEth !== null && s.keeperEth < eth(KEEPER_ETH_LOW_WEI)) {
     out.push({ key: 'keeper:eth', text: `Keeper ETH is low: ${s.keeperEth} ETH.` });
@@ -554,14 +593,14 @@ async function pendingPulls(client: PublicClient, d: SkateDeployment, keeper: Ad
 }
 
 /**
- * The keeper's USDG the trims leave alone: TRIMS_USDG_RESERVE (whole USDG) when set; otherwise what one run of the
+ * The keeper's USDG the trims leave alone: TRIMS_USDG_RESERVE (whole tokens, at `loanDecimals`) when set; otherwise what one run of the
  * rate keeper could repay: per market it targets, the keeper's debt there or the most one run moves (a tenth of the
  * market's supply), whichever is less. Null when the debt on a market it targets couldn't be read: a failed read
  * mustn't shrink the reserve, so the run keeps all the USDG back.
  */
-export function trimsReserve(env: Pick<Env, 'TRIMS_USDG_RESERVE' | 'RATE_TARGETS'>, funds: Pick<Funds, 'markets'>): bigint | null {
+export function trimsReserve(env: Pick<Env, 'TRIMS_USDG_RESERVE' | 'RATE_TARGETS'>, funds: Pick<Funds, 'markets'>, loanDecimals = 6): bigint | null {
   const fixed = Number(env.TRIMS_USDG_RESERVE?.trim() || NaN);
-  if (Number.isFinite(fixed) && fixed >= 0) return BigInt(Math.floor(fixed)) * 10n ** 6n;
+  if (Number.isFinite(fixed) && fixed >= 0) return BigInt(Math.floor(fixed)) * 10n ** BigInt(loanDecimals);
   let targets: ReturnType<typeof rateTargets> = null;
   try {
     targets = rateTargets(env as Env);
@@ -581,7 +620,7 @@ export function trimsReserve(env: Pick<Env, 'TRIMS_USDG_RESERVE' | 'RATE_TARGETS
 }
 
 /** Every market's snapshot, each on its own: one that fails is logged and left out, and the others go on. */
-async function readSnapshots(client: PublicClient, d: SkateDeployment, tag = '[trims]'): Promise<{ snaps: MarketSnapshot[]; failed: string[] }> {
+async function readSnapshots(client: PublicClient, d: SkateDeployment, tag = '[trims]'): Promise<{ snaps: AnyMarketSnapshot[]; failed: string[] }> {
   const results = await Promise.all(
     d.markets.map((m) =>
       readMarketSnapshot(client, d, m).catch((err) => {
@@ -591,7 +630,7 @@ async function readSnapshots(client: PublicClient, d: SkateDeployment, tag = '[t
     ),
   );
   return {
-    snaps: results.filter((r): r is MarketSnapshot => typeof r !== 'string'),
+    snaps: results.filter((r): r is AnyMarketSnapshot => typeof r !== 'string'),
     failed: results.filter((r): r is string => typeof r === 'string'),
   };
 }

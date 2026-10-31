@@ -90,7 +90,9 @@ export function decideUpdate({ mainnet, testnet, testnetBlockTimestamp, anchor, 
   }
   if (anchor !== undefined && anchor > 0n) {
     const move = jumpBps(anchor, mainnet.answer);
-    if (move > MAX_WINDOW_MOVE_BPS) {
+    // Exact, as the jump bound above: the floored `move` let a move up to a bp past the bound through (2026-10-29 D-16).
+    const off = mainnet.answer > anchor ? mainnet.answer - anchor : anchor - mainnet.answer;
+    if (off * 10_000n > anchor * MAX_WINDOW_MOVE_BPS) {
       return { update: false, reason: `answer moves ${Number(move) / 100}% in this window (max ${Number(MAX_WINDOW_MOVE_BPS) / 100}% per ${ANCHOR_WINDOW_S / 3_600} h)`, moveBps: move };
     }
   }

@@ -113,8 +113,10 @@ export interface KeeperFeedStatus {
   testnetAgeSeconds: number | null;
   /** Testnet round past the 24h heartbeat and grace (26 h), i.e. what the SDK reports as `priceStale` (null when not configured). */
   testnetStale: boolean | null;
-  /** Testnet carries the same answer as mainnet. */
+  /** Testnet carries the same answer as mainnet, at the same decimals. */
   inSync: boolean;
+  /** When the feeds were read (unix ms): the ages are brought from then to the response's updatedAt. */
+  readAt?: number;
   error?: string;
 }
 
@@ -235,9 +237,12 @@ export interface TrimsRunSummary {
   counts: { trimmed: number; short: number; failed: number; synced: number };
   /** The run's trims and syncs, the first 50 (the counts cover all). */
   actions: TrimsRunAction[];
-  /** The keeper's USDG (whole units), and the part kept for the rate keeper's repays; null when unreadable. */
-  keeperUsdg: number | null;
-  reserveUsdg: number;
+  /**
+   * The keeper's loan token (whole units: USDG on Robinhood Chain, USDC on Base), and the part kept for the rate
+   * keeper's repays; null when unreadable. Named for no one token (2026-10-29 D-27).
+   */
+  keeperLoan: number | null;
+  reserveLoan: number;
   /** The keeper's ETH; null when unreadable. */
   keeperEth: number | null;
   /** Borrowers the keeper knows of, each checked every run. */
@@ -246,7 +251,10 @@ export interface TrimsRunSummary {
   pages: { read: number; total: number };
   /** Accounts each factory lists (null when it couldn't be read): the current one, the previous one, older ones. */
   factories: { version: number; accounts: number | null }[];
-  /** Markets not trimmed this run, and why: snapshot failed, trims unknown, trim contract not pinned, price paused. */
+  /**
+   * Markets not trimmed this run, and why: snapshot failed, no oracle price, trims unknown, trim contract not pinned,
+   * price paused, price unknown (the factory's open check couldn't be read).
+   */
   skipped: { symbol: string; reason: string }[];
   /** Set when the whole run was skipped or aborted. */
   error?: string;

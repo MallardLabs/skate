@@ -86,8 +86,8 @@ export const BASE_SEPOLIA: KeeperChain = {
   readUrls: (env) => rpcList(env.BASE_SEPOLIA_RPC_URL || DEFAULT_BASE_SEPOLIA_RPC, DEFAULT_BASE_SEPOLIA_RPC),
   signingUrl: (env) => rpcList(env.BASE_SEPOLIA_RPC_URL || DEFAULT_BASE_SEPOLIA_RPC, DEFAULT_BASE_SEPOLIA_RPC)[0]!,
   signingUrls: (env) => rpcList(env.BASE_SEPOLIA_RPC_URL || DEFAULT_BASE_SEPOLIA_RPC, DEFAULT_BASE_SEPOLIA_RPC),
-  // Base Sepolia's own RPC answers eth_getLogs over 200 blocks at most: three windows a run read ten minutes of blocks,
-  // well ahead of the chain's 30 a minute.
+  // Base Sepolia's own RPC answers eth_getLogs over 200 blocks at most: three windows a run read 600 blocks, twenty
+  // minutes of the chain's 30 a minute, well ahead of it (2026-10-29 D-28).
   logSpan: 200n,
   minLogSpan: 200n,
   logsFromDeployment: true,

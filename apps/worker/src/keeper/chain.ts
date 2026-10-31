@@ -1,7 +1,7 @@
 import { createPublicClient, createTransport, http, shouldThrow, type Address, type Chain, type PublicClient, type Transport } from 'viem';
 import { robinhood, robinhoodTestnet } from 'viem/chains';
 import type { Env } from '../env';
-import { errorMessage } from '../http';
+import { chainChecked, errorMessage, forgetChainIds } from '../http';
 import type { FeedKey, FeedReading } from '../types';
 import { DEFAULT_MAINNET_RPC, DEFAULT_TESTNET_RPC, FEED_ABI, FEED_KEYS, MAINNET_FEEDS, testnetFeeds } from './config';
 import type { RoundData } from './decide';
@@ -19,6 +19,7 @@ const failedAt = new Map<string, number>();
 
 export function forgetKeeperRpcFailures(): void {
   failedAt.clear();
+  forgetChainIds();
 }
 
 /** A comma-separated `*_RPC_URL` value as a list (`fallbackUrl` when empty). */
@@ -40,14 +41,15 @@ const withoutRetryAfter: typeof fetch = async (input, init) => {
  * The keeper's transport over an RPC list. Each request asks the entries in order, except that one which failed in the
  * last FAILED_FOR_MS goes last, so a run doesn't keep waiting on an RPC that's down. An entry gets one quick retry
  * (RETRY_DELAY_MS, never a Retry-After wait), and the list is walked once: no retries nested on top. A revert is
- * the chain's answer, so it is thrown at once and counts against no entry.
+ * the chain's answer, so it is thrown at once and counts against no entry. With `checkChain`, an entry that answers
+ * eth_chainId for another chain than the client's counts as failed (http.ts chainChecked).
  */
-export function keeperTransport(urls: readonly string[], batch = false): Transport {
+export function keeperTransport(urls: readonly string[], batch = false, checkChain = false): Transport {
   return ({ chain, timeout = RPC_TIMEOUT_MS }) => {
-    const entries = urls.map((url) => ({
-      url,
-      transport: http(url, { timeout, retryCount: 1, retryDelay: RETRY_DELAY_MS, batch, fetchFn: withoutRetryAfter })({ chain, timeout }),
-    }));
+    const entries = urls.map((url) => {
+      const t = http(url, { timeout, retryCount: 1, retryDelay: RETRY_DELAY_MS, batch, fetchFn: withoutRetryAfter });
+      return { url, transport: (checkChain ? chainChecked(url, t) : t)({ chain, timeout }) };
+    });
     const request = (async ({ method, params }: { method: string; params?: unknown }) => {
       const now = Date.now();
       const failedLately = (url: string) => (failedAt.get(url) ?? 0) > now - FAILED_FOR_MS;

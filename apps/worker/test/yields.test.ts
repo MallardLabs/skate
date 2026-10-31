@@ -32,6 +32,7 @@ function mockMainnet() {
     const body = JSON.parse(String(init?.body));
     const calls = Array.isArray(body) ? body : [body];
     const results = calls.map((c: { id: number; method: string; params: [{ data: Hex }] }) => {
+      if (c.method === 'eth_chainId') return { jsonrpc: '2.0', id: c.id, result: '0x1237' }; // Robinhood Chain, 4663
       if (c.method === 'eth_getBlockByNumber') {
         const block = { number: '0x1', hash: `0x${'ab'.repeat(32)}`, timestamp: `0x${BLOCK_TS.toString(16)}`, transactions: [] };
         return { jsonrpc: '2.0', id: c.id, result: block };
