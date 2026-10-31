@@ -7,15 +7,30 @@ describe("compare", () => {
   it("matches the worked example: 3x NVDA, 6.47% borrow vs 10.95% funding on $1,000", () => {
     const loop = loopCost({ equityUsd: 1000, leverage: 3, holdDays: 365, borrowApr: 0.0647, swapCostBps: 0 });
     const perp = perpCost({ equityUsd: 1000, leverage: 3, holdDays: 365, fundingApr: 0.1095, takerFeeBps: 0 });
-    expect(loop.carry).toBeCloseTo(129.4, 1);
+    // $2,000 owed for a year at 6.47%, compounding as Morpho's debt does.
+    expect(loop.carry).toBeCloseTo(133.68, 2);
     expect(perp.carry).toBeCloseTo(328.5, 1);
     expect(breakEvenFundingApr(0.0647, 3)).toBeCloseTo(0.04313, 4);
   });
 
-  it("charges trading costs on the borrowed amount for loops and on the notional for perps", () => {
+  // D-15 (2026-10-29 final audit): Morpho debt compounds, so the loop's interest is borrowed × expm1(APR × t). The perp's
+  // funding is paid as it goes on a fixed notional, so it stays simple.
+  it("compounds the loop's interest and keeps the perp's funding simple", () => {
+    const loop = loopCost({ equityUsd: 1000, leverage: 3, holdDays: 365, borrowApr: 0.08, swapCostBps: 0 });
+    const perp = perpCost({ equityUsd: 1000, leverage: 3, holdDays: 365, fundingApr: 0.08, takerFeeBps: 0 });
+    expect(loop.carry).toBeCloseTo(2000 * Math.expm1(0.08), 9); // $166.57, not $160
+    expect(perp.carry).toBeCloseTo(240, 9);
+    // Over a hold the break-even funding rate covers the compounding too; with no hold it's the plain ratio.
+    expect(breakEvenFundingApr(0.08, 3, 365)).toBeCloseTo((Math.expm1(0.08) * 2) / 3, 12);
+    expect(breakEvenFundingApr(0.08, 3)).toBeCloseTo((0.08 * 2) / 3, 12);
+  });
+
+  // D-03 (2026-10-29 final audit): opened from a USDG deposit, a loop buys the whole position (deposit and borrow) and
+  // a close sells it all, so the pool's fee is on the notional each way, like skate9's fee and a perp's taker fee.
+  it("charges trading costs on the notional each way for loops and perps alike", () => {
     const loop = loopCost({ equityUsd: 1000, leverage: 3, holdDays: 0, borrowApr: 0, swapCostBps: 10 });
     const perp = perpCost({ equityUsd: 1000, leverage: 3, holdDays: 0, fundingApr: 0, takerFeeBps: 5 });
-    expect(loop.trading).toBeCloseTo(4, 6); // 2 sides × $2,000 × 10 bps
+    expect(loop.trading).toBeCloseTo(6, 6); // 2 sides × $3,000 × 10 bps
     expect(perp.trading).toBeCloseTo(3, 6); // 2 sides × $3,000 × 5 bps
   });
 
@@ -37,8 +52,33 @@ describe("compare", () => {
       { equityUsd: 1000, leverage: 3, borrowApr: 0.05, swapCostBps: 30 },
       { equityUsd: 1000, leverage: 3, fundingApr: 0.1, takerFeeBps: 0 },
     );
-    // Loop pays $12 more up front and saves (300 − 100)/365 ≈ $0.548/day.
-    expect(days).toBeCloseTo(21.9, 1);
+    // Loop pays $18 more up front (30 bps of $3,000 each way) and saves about (300 − 100)/365 ≈ $0.548/day, a hair
+    // less as its interest compounds.
+    expect(days).toBeCloseTo(32.887, 3);
+  });
+
+  it("puts the break-even where the loop's total and the perp's meet", () => {
+    const loop = { equityUsd: 1000, leverage: 4, borrowApr: 0.12, swapCostBps: 30 };
+    const perp = { equityUsd: 1000, leverage: 4, fundingApr: 0.15, takerFeeBps: 4.5 };
+    const days = breakEvenDays(loop, perp)!;
+    expect(days).toBeGreaterThan(0);
+    expect(loopCost({ ...loop, holdDays: days }).total).toBeCloseTo(perpCost({ ...perp, holdDays: days }).total, 6);
+    // Up front the loop costs more; past the break-even it's cheaper.
+    expect(loopCost({ ...loop, holdDays: days / 2 }).total).toBeGreaterThan(perpCost({ ...perp, holdDays: days / 2 }).total);
+    expect(loopCost({ ...loop, holdDays: days * 2 }).total).toBeLessThan(perpCost({ ...perp, holdDays: days * 2 }).total);
+    // Cheaper up front and per day: from the start.
+    expect(breakEvenDays({ ...loop, swapCostBps: 0 }, perp)).toBe(0);
+    // The saving per day never covers the gap before compounding eats it.
+    expect(breakEvenDays({ ...loop, swapCostBps: 30_000 }, perp)).toBeNull();
+    expect(
+      breakEvenDays(
+        { equityUsd: 1000, leverage: 3, borrowApr: 0, swapCostBps: 30 },
+        { equityUsd: 1000, leverage: 3, fundingApr: 0.1, takerFeeBps: 0 },
+      ),
+    ).toBeCloseTo(18 / (300 / 365), 9);
+  });
+
+  it("finds nothing when the perp is never dearer", () => {
     expect(
       breakEvenDays(
         { equityUsd: 1000, leverage: 3, borrowApr: 0.2, swapCostBps: 30 },

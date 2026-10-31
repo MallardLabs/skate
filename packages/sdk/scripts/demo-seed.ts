@@ -20,6 +20,7 @@ import {
   planIncrease,
   positionMetrics,
   readMarketSnapshot,
+  requirePrice,
   readPosition,
   readWallet,
   robinhoodTestnet,
@@ -85,7 +86,7 @@ async function authorizationFor(market: SkateMarket): Promise<SignedAuthorizatio
 }
 
 async function state(market: SkateMarket) {
-  const snap = await readMarketSnapshot(client, d, market);
+  const snap = requirePrice(await readMarketSnapshot(client, d, market));
   const position = await readPosition(client, d, snap, account.address);
   return { snap, position };
 }

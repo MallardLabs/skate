@@ -45,7 +45,10 @@ export interface FeeScenario {
   leverage: number;
   holdDays: number;
   borrowApr: number;
-  /** Pool fee + expected slippage per side, in bps of the notional (opened from USDG, closed to USDG). */
+  /**
+   * Pool fee + expected slippage per side, in bps of the notional (opened from USDG, closed to USDG), the same base
+   * as the trade fee and compare.ts's loopCost.
+   */
   swapCostBps: number;
   /** The asset's price change over the hold (0.2 = +20%). */
   assetMove?: number;
@@ -91,6 +94,9 @@ export function simulateFees(s: FeeScenario, route: FeeRoute): FeeOutcome {
   const debtUsd = exposureUsd - equity;
 
   const years = holdDays / 365;
+  // Simple interest, as docs/fees.md's tables (and crossoverDays' closed form) take it. Morpho's debt compounds, so
+  // the real interest is larger by about borrowApr × years / 2 of itself: 0.5% over those tables' 60-day hold at 6%.
+  // compare.ts's loopCost, which the app shows, compounds.
   const interest = debtUsd * borrowApr * years;
   const interestCut = interest * bps(route.interestCutBps);
   const atClose = exposureUsd * (1 + (s.assetMove ?? 0));

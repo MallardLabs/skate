@@ -3,7 +3,7 @@
  * markets. skate9 has no contracts on mainnet, so this is its own small config rather than a SkateDeployment, and
  * nothing here builds a transaction. Who runs the vault (its name, owner and curator) is read from chain, not assumed.
  */
-import { encodeAbiParameters, keccak256, parseAbi, type Address, type Hex, type PublicClient } from "viem";
+import { BaseError, encodeAbiParameters, keccak256, parseAbi, type Address, type Hex, type PublicClient } from "viem";
 import { irmAbi, morphoAbi, morphoMarketV1AdapterV2Abi, oracleAbi, tokenAbi, vaultV2Abi } from "./abis";
 import { robinhoodMainnet, type MarketParams } from "./deployments";
 import {
@@ -206,8 +206,44 @@ export async function readMainnetMarket(
   };
 }
 
-export const readMainnetMarkets = (client: PublicClient, view: MainnetView) =>
-  Promise.all(view.markets.map((m) => readMainnetMarket(client, view, m)));
+/** A listed market whose reads failed (its oracle reverts, say): the rest of the view is read without it. */
+export interface MainnetMarketUnavailable {
+  market: MainnetMarket;
+  /** The failed read's short message, for logs (viem's full message carries the request, RPC URL included). */
+  reason: string;
+}
+
+export interface MainnetMarkets {
+  /** The markets that read, in the view's order. */
+  markets: MainnetMarketSnapshot[];
+  unavailable: MainnetMarketUnavailable[];
+}
+
+/**
+ * Every listed market, each read on its own: one market's failing read (a reverting oracle, IRM or market read) makes
+ * that market unavailable, not the whole view.
+ */
+export async function readMainnetMarkets(client: PublicClient, view: MainnetView): Promise<MainnetMarkets> {
+  const settled = await Promise.allSettled(view.markets.map((m) => readMainnetMarket(client, view, m)));
+  const markets: MainnetMarketSnapshot[] = [];
+  const unavailable: MainnetMarketUnavailable[] = [];
+  settled.forEach((r, i) => {
+    if (r.status === "fulfilled") markets.push(r.value);
+    else unavailable.push({ market: view.markets[i]!, reason: shortReason(r.reason) });
+  });
+  return { markets, unavailable };
+}
+
+const shortReason = (e: unknown) => (e instanceof BaseError ? e.shortMessage : e instanceof Error ? e.message : String(e));
+
+const snapshotOf = (snaps: readonly MainnetMarketSnapshot[], m: MainnetMarket) =>
+  snaps.find((s) => s.market.id.toLowerCase() === m.id.toLowerCase());
+
+/**
+ * A market's supply rate, per year and continuously compounded (what rateToApr gives for borrows): borrowers' rate
+ * times utilization, less Morpho's fee.
+ */
+const supplyRate = (s: MainnetMarketSnapshot) => rateToApr(s.borrowRatePerSecond) * s.utilization * (1 - Number(s.state.fee) / 1e18);
 
 export interface VaultAllocation {
   market: MainnetMarketSnapshot;
@@ -222,6 +258,12 @@ export interface VaultAllocation {
   /** Most the vault may allocate to the market, as a fraction of its total assets (1: no limit). */
   relativeCap: number;
 }
+
+/**
+ * The vault's allocation to a listed market whose own reads failed. The vault's reads of it need no price, so its
+ * share of the vault is still known; its rate isn't.
+ */
+export type UnavailableAllocation = Omit<VaultAllocation, "market"> & { market: MainnetMarket };
 
 export interface MainnetVaultSnapshot {
   address: Address;
@@ -242,7 +284,13 @@ export interface MainnetVaultSnapshot {
   sharePrice: number;
   /** USDG the vault holds itself, earning nothing. */
   idle: bigint;
+  /** The listed markets that read. */
   allocations: VaultAllocation[];
+  /**
+   * The listed markets that couldn't be read (MainnetOverview.unavailable says why). What the vault holds in them earns
+   * nothing in grossApy and apy, which then read low.
+   */
+  unavailable: UnavailableAllocation[];
   /** USDG neither idle nor in a listed market (another adapter, or a market this view doesn't know). */
   otherAssets: bigint;
   /** Markets the adapter supplies that this view doesn't list. */
@@ -251,11 +299,15 @@ export interface MainnetVaultSnapshot {
   adapterCap: bigint;
   /** Fraction of interest the curator takes. */
   performanceFee: number;
-  /** Fraction of assets the curator takes per year. */
+  /** Fraction of assets the curator takes per year (a per-second rate, as Vault V2 charges it). */
   managementFee: number;
-  /** Allocation-weighted supply APY of the markets; idle earns nothing. */
+  /** The vault's APY before fees: the markets' supply rates weighted by what it holds in each, compounded. Idle earns nothing. */
   grossApy: number;
-  /** grossApy net of both fees: what a depositor earns at today's rates. */
+  /**
+   * What a depositor earns at today's rates. Vault V2 accrues per second, keeping all but the performance fee's share of
+   * the interest and paying the management fee out of assets, so the net rate is gross × (1 − performance) −
+   * management, compounded once like grossApy.
+   */
   apy: number;
 }
 
@@ -263,8 +315,8 @@ export interface MainnetVaultSnapshot {
 const curatorAbi = parseAbi(["function curator() view returns (address)"]);
 
 /**
- * Reads the vault, who runs it, its allocation per market and an APY estimate. Pass `markets` (from
- * readMainnetMarkets) to reuse snapshots already read.
+ * Reads the vault, who runs it, its allocation per market and an APY estimate. Pass `markets` (readMainnetMarkets'
+ * `markets`) to reuse snapshots already read; a listed market without one there counts as unavailable.
  */
 export async function readMainnetVault(
   client: PublicClient,
@@ -291,7 +343,7 @@ export async function readMainnetVault(
     marketCount,
     adapterCap,
   ] = await Promise.all([
-    markets ?? readMainnetMarkets(client, view),
+    markets ?? readMainnetMarkets(client, view).then((r) => r.markets),
     v("name"),
     v("symbol"),
     v("owner"),
@@ -325,24 +377,29 @@ export async function readMainnetVault(
     ),
   ]);
 
-  const allocations: VaultAllocation[] = view.markets.map((m, i) => {
+  const allocations: VaultAllocation[] = [];
+  const unavailable: UnavailableAllocation[] = [];
+  view.markets.forEach((m, i) => {
     const [allocation, supplied, absoluteCap, relativeCap] = perMarket[i]!;
-    return {
-      market: snaps.find((s) => s.market.id === m.id) ?? snaps[i]!,
+    const held = {
       allocation,
       supplied,
       weight: totalAssets === 0n ? 0 : Number(supplied) / Number(totalAssets),
       absoluteCap,
       relativeCap: Number(relativeCap) / 1e18,
     };
+    const snap = snapshotOf(snaps, m);
+    if (snap) allocations.push({ market: snap, ...held });
+    else unavailable.push({ market: m, ...held });
   });
-  const inMarkets = allocations.reduce((s, a) => s + a.supplied, 0n);
+  const inMarkets = [...allocations, ...unavailable].reduce((s, a) => s + a.supplied, 0n);
   const other = totalAssets - idle - inMarkets;
   const listed = new Set(view.markets.map((m) => m.id.toLowerCase()));
 
   const perf = Number(performanceFee) / 1e18;
   const mgmt = rateToApr(managementFee);
-  const grossApy = allocations.reduce((s, a) => s + a.weight * a.market.supplyApy, 0);
+  // In rate space, then compounded once: an APY less a simple management rate mixed two conventions.
+  const grossRate = allocations.reduce((s, a) => s + a.weight * supplyRate(a.market), 0);
   const named = view.curators.find((c) => c.address.toLowerCase() === curator.toLowerCase());
   return {
     address,
@@ -357,13 +414,14 @@ export async function readMainnetVault(
     sharePrice: toHuman(oneShare, loan.decimals),
     idle,
     allocations,
+    unavailable,
     otherAssets: other > 0n ? other : 0n,
     unlistedMarkets: allocated.filter((id) => !listed.has(id.toLowerCase())),
     adapterCap,
     performanceFee: perf,
     managementFee: mgmt,
-    grossApy,
-    apy: grossApy * (1 - perf) - mgmt,
+    grossApy: Math.expm1(grossRate),
+    apy: Math.expm1(grossRate * (1 - perf) - mgmt),
   };
 }
 
@@ -379,17 +437,30 @@ export interface MainnetPosition {
   metrics: PositionMetrics;
 }
 
+/** The address's position in a listed market that couldn't be read: Morpho's raw record, with nothing to value it by. */
+export interface UnavailablePosition {
+  market: MainnetMarket;
+  supplyShares: bigint;
+  borrowShares: bigint;
+  collateral: bigint;
+}
+
 export interface MainnetWalletSnapshot {
   user: Address;
   usdgBalance: bigint;
   vaultShares: bigint;
   /** USDG the vault shares redeem for now. */
   vaultAssets: bigint;
-  /** The address's own Morpho position in each listed market (all zero when it has none). */
+  /** The address's own Morpho position in each listed market that read (all zero when it has none). */
   positions: MainnetPosition[];
+  /** Its position in each listed market that couldn't be read. */
+  unavailable: UnavailablePosition[];
 }
 
-/** A connected address's vault shares and Morpho positions. Pass `markets` to reuse snapshots already read. */
+/**
+ * A connected address's vault shares and Morpho positions. Pass `markets` (readMainnetMarkets' `markets`) to reuse
+ * snapshots already read; a listed market without one there counts as unavailable.
+ */
 export async function readMainnetWallet(
   client: PublicClient,
   view: MainnetView,
@@ -398,7 +469,7 @@ export async function readMainnetWallet(
 ): Promise<MainnetWalletSnapshot> {
   const vault = view.vault.address;
   const [snaps, usdgBalance, vaultShares, raw] = await Promise.all([
-    markets ?? readMainnetMarkets(client, view),
+    markets ?? readMainnetMarkets(client, view).then((r) => r.markets),
     client.readContract({ address: view.usdg, abi: tokenAbi, functionName: "balanceOf", args: [user] }),
     client.readContract({ address: vault, abi: vaultV2Abi, functionName: "balanceOf", args: [user] }),
     Promise.all(
@@ -412,12 +483,18 @@ export async function readMainnetWallet(
       ? 0n
       : await client.readContract({ address: vault, abi: vaultV2Abi, functionName: "convertToAssets", args: [vaultShares] });
 
-  const positions = view.markets.map((market, i): MainnetPosition => {
+  const positions: MainnetPosition[] = [];
+  const unavailable: UnavailablePosition[] = [];
+  view.markets.forEach((market, i) => {
     const [supplyShares, borrowShares, collateral] = raw[i]!;
-    const snap = snaps.find((s) => s.market.id === market.id) ?? snaps[i]!;
+    const snap = snapshotOf(snaps, market);
+    if (!snap) {
+      unavailable.push({ market, supplyShares, borrowShares, collateral });
+      return;
+    }
     const { totalSupplyAssets, totalSupplyShares, totalBorrowAssets, totalBorrowShares } = snap.state;
     const debt = toAssetsUp(borrowShares, totalBorrowAssets, totalBorrowShares);
-    return {
+    positions.push({
       market,
       supplyShares,
       supplied: toAssetsDown(supplyShares, totalSupplyAssets, totalSupplyShares),
@@ -425,24 +502,27 @@ export async function readMainnetWallet(
       debt,
       collateral,
       metrics: positionMetrics(market, { collateral, debt }, snap.oraclePrice),
-    };
+    });
   });
-  return { user, usdgBalance, vaultShares, vaultAssets, positions };
+  return { user, usdgBalance, vaultShares, vaultAssets, positions, unavailable };
 }
 
 export interface MainnetOverview {
+  /** The listed markets that read. */
   markets: MainnetMarketSnapshot[];
+  /** The listed markets that couldn't be read, and why. The vault and the wallet are read without them. */
+  unavailable: MainnetMarketUnavailable[];
   vault: MainnetVaultSnapshot;
   /** Null without a connected address. */
   wallet: MainnetWalletSnapshot | null;
 }
 
-/** Everything the mainnet view shows, reading each market once. */
+/** Everything the mainnet view shows, reading each market once (and each on its own). */
 export async function readMainnetOverview(client: PublicClient, view: MainnetView, user?: Address): Promise<MainnetOverview> {
-  const markets = await readMainnetMarkets(client, view);
+  const { markets, unavailable } = await readMainnetMarkets(client, view);
   const [vault, wallet] = await Promise.all([
     readMainnetVault(client, view, markets),
     user ? readMainnetWallet(client, view, user, markets) : Promise.resolve(null),
   ]);
-  return { markets, vault, wallet };
+  return { markets, unavailable, vault, wallet };
 }

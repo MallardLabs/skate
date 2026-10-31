@@ -1,4 +1,4 @@
-import { BPS, collateralValue, mulDivDown, toHuman, WAD } from "./math";
+import { BPS, collateralValue, mulDivDown, mulDivUp, toHuman, WAD, wMulDown } from "./math";
 import type { SkateMarket } from "./deployments";
 import { oraclePriceToUsd, type PositionAmounts } from "./position";
 import type { MarketSnapshot, TrimParams } from "./reads";
@@ -39,7 +39,8 @@ export interface TrimPlan {
 
 /**
  * The trim a position allows right now (null when it's outside the trim band: under the start, or already past
- * Morpho's liquidation line). Mirrors PreLiquidation.preLiquidate's close and incentive factors.
+ * Morpho's liquidation line). Mirrors PreLiquidation.preLiquidate's band checks, close and incentive factors, rounding
+ * included.
  */
 export function planTrim(snap: MarketSnapshot, p: PositionAmounts & { borrowShares: bigint }): TrimPlan | null {
   const t = snap.trims;
@@ -47,8 +48,10 @@ export function planTrim(snap: MarketSnapshot, p: PositionAmounts & { borrowShar
   const value = collateralValue(p.collateral, snap.oraclePrice);
   if (value === 0n) return null;
   const lltv = snap.market.params.lltv;
-  const ltv = mulDivDown(p.debt, WAD, value);
-  if (ltv <= t.preLltv || ltv > lltv) return null;
+  // The band and the LTV as PreLiquidation computes them (`debt` is its toAssetsUp): a floored LTV can sit a wei under
+  // a line the position is over, once a wei of debt is worth less than a wei of LTV.
+  if (p.debt > wMulDown(value, lltv) || p.debt <= wMulDown(value, t.preLltv)) return null;
+  const ltv = mulDivUp(p.debt, WAD, value);
   const quotient = ((ltv - t.preLltv) * WAD) / (lltv - t.preLltv);
   const lcf = (quotient * (t.preLCF2 - t.preLCF1)) / WAD + t.preLCF1;
   const lif = (quotient * (t.preLIF2 - t.preLIF1)) / WAD + t.preLIF1;

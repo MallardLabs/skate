@@ -19,6 +19,7 @@ import {
   positionMetrics,
   readHolder,
   readMarketSnapshot,
+  requirePrice,
   readPosition,
   readWallet,
   robinhoodTestnet,
@@ -76,7 +77,7 @@ function feesIn(r: TransactionReceipt): [bigint, bigint] {
 }
 
 // Open 2x through the account.
-let snap = await readMarketSnapshot(client, d, market);
+let snap = requirePrice(await readMarketSnapshot(client, d, market));
 let pos = await readPosition(client, d, snap, holder.address);
 const tradeFeeBps = snap.tradeFeeBps;
 const open = await planIncrease({ snap, position: pos, addCollateral: equity, targetLeverage: 2, quoter, tradeFeeBps });
@@ -90,7 +91,7 @@ console.log(`  skate9 fee on the open: ${fmt(openFee, 6)} USDG`);
 if (openFee !== (open.preview.skateFee ?? 0n)) throw new Error(`fee on the open: expected ${open.preview.skateFee} USDG`);
 
 const account: AccountHolder = { ...holder, deployed: true };
-snap = await readMarketSnapshot(client, d, market);
+snap = requirePrice(await readMarketSnapshot(client, d, market));
 pos = await readPosition(client, d, snap, account.address);
 const walletPos = await readPosition(client, d, snap, signer.address);
 const m = positionMetrics(market, pos, snap.oraclePrice);
@@ -104,7 +105,7 @@ const [usdgFee, assetFee] = feesIn(closed);
 console.log(`  skate9 fee on the close: ${fmt(usdgFee, 6)} USDG, ${fmt(assetFee, market.collateral.decimals)} ${market.symbol}; plan ${fmt(close.preview.skateFee ?? 0n, 6)} USDG`);
 if (tradeFeeBps > 0 && (usdgFee === 0n || assetFee === 0n)) throw new Error("the close didn't pay both fees");
 
-snap = await readMarketSnapshot(client, d, market);
+snap = requirePrice(await readMarketSnapshot(client, d, market));
 pos = await readPosition(client, d, snap, account.address);
 w = await readWallet(client, d, market, signer.address, account.address);
 console.log(`  account position after close: ${fmt(pos.collateral, market.collateral.decimals)} ${market.symbol}, ${fmt(pos.debt, 6)} USDG`);

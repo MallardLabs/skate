@@ -69,10 +69,11 @@ const ga1 = (functionName: string, args: readonly unknown[]): Hex =>
 const mp = (m: MarketParams) => m;
 
 /**
- * The swap inside a bundle: always the market's own pool, always with a minimum, an oracle floor and a deadline. A buy
- * settles `amountIn`, exactly what the bundle sent the router, and sweeps any USDG left there to `user`'s wallet, not
- * to the adapter, whose balance the next bundle anyone runs could take. A sale (`amountIn` maxUint256) settles the
- * router's balance.
+ * The swap inside a bundle: always the market's own pool, always with a minimum, an oracle floor and a deadline. It
+ * settles `amountIn`, exactly what the bundle sent the router, and sweeps any of the input left there to `user`'s
+ * wallet, not to the adapter, whose balance the next bundle anyone runs could take: a buy's USDG, a sale's collateral.
+ * Nothing parked in the router joins the swap, where it could push a buy past its bounds or drag a sale under its
+ * per-hop floor (2026-10-29 S-01, final F-02).
  */
 function swapCall(
   d: SkateDeployment,
@@ -203,8 +204,9 @@ export interface DeleverageArgs {
   /** Withdraw all remaining collateral to the wallet afterwards (full close, keeping the asset). */
   withdrawRest: boolean;
   /**
-   * What a skate9 account sends the route: `collateralToSell`, or the whole position when that is maxUint256. Routes
-   * that take an exact amount (the vault router) need it; the planners set it.
+   * What the sale sends the route: `collateralToSell`, or the whole position (as planned) when that is maxUint256.
+   * Routes settle exactly this (a whole account close aside, which settles what the account sends when it lands, held
+   * per unit to `minLoanOut` over it); the planners set it.
    */
   routeIn?: bigint;
   authorization?: SignedAuthorization;
@@ -215,17 +217,21 @@ export interface DeleverageArgs {
  *   repay(shares) { withdraw collateral -> swap to USDG } -> [withdraw rest] -> sweep USDG.
  * Morpho books the repayment before the callback, so the withdrawal inside it passes the health check. A full close
  * burns the live share balance (maxUint256): anyone may repay a share on the wallet's behalf, and burning the planned
- * balance would then underflow.
+ * balance would then underflow. The swap sells exactly what was planned (`routeIn`, or `collateralToSell`): a wallet's
+ * collateral only changes in between if someone adds to it, which the sweep then hands back, or a liquidation takes
+ * some, which reverts the bundle.
  */
 export function buildDeleverageBundle(ctx: BundleContext, a: DeleverageArgs): Call[] {
   const { deployment: d, market: m, user } = ctx;
   const adapter = d.generalAdapter1;
   const router = d.uniswap.universalRouter;
   const closes = a.withdrawRest || a.collateralToSell === maxUint256;
+  const selling = a.routeIn ?? a.collateralToSell;
+  if (selling === maxUint256) throw new Error("A whole-position sale needs the amount it was planned on");
 
   const inner: Call[] = [
     call(adapter, ga1("morphoWithdrawCollateral", [mp(m.params), a.collateralToSell, router])),
-    swapCall(d, m, user, m.collateral.address, a.minLoanOut, a.minPriceX36, a.deadline, maxUint256),
+    swapCall(d, m, user, m.collateral.address, a.minLoanOut, a.minPriceX36, a.deadline, selling),
   ];
 
   const bundle: Call[] = [];

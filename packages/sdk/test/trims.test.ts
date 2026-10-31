@@ -63,3 +63,36 @@ describe("gentle trims", () => {
     expect(feePct).toBeLessThan(0.02);
   });
 });
+
+// D-26 (2026-10-29 final audit): PreLiquidation tests the band as `debt <= value × LLTV` and `debt > value × preLltv`
+// (wMulDown) and rounds the LTV up (wDivUp); planTrim floored the LTV for both. Worth more than 1 wei of LTV per wei of
+// debt (value over 1e18 units, as an 18-decimal loan token reaches at a few dollars), the floor lands a wei short: a
+// position just over a line was planned as if it sat on it.
+describe("trim band edges, in PreLiquidation's form", () => {
+  const WAD = 10n ** 18n;
+  const value = 3n * WAD; // collateral worth 3e18 loan units at a 1:1 oracle price
+  const at = (debt: bigint) =>
+    planTrim({ ...snapAt(1), oraclePrice: 10n ** 36n } as MarketSnapshot, { collateral: value, debt, borrowShares: debt * 10n ** 6n });
+  const onLine = (lltv: bigint) => (value * lltv) / WAD;
+
+  it("trims a wei over the trim line", () => {
+    expect(at(onLine(trims.preLltv))).toBeNull();
+    const t = at(onLine(trims.preLltv) + 1n);
+    expect(t).not.toBeNull();
+    expect(t!.repaidShares).toBeGreaterThan(0n);
+  });
+
+  it("leaves a wei past Morpho's liquidation line to Morpho", () => {
+    expect(at(onLine(market.params.lltv))).not.toBeNull();
+    expect(at(onLine(market.params.lltv) + 1n)).toBeNull();
+  });
+
+  it("takes the close and incentive factors from the LTV rounded up", () => {
+    // 2 wei over the trim line: the LTV is 0.67 wei over it, a whole wei once rounded up, so the factors start a step
+    // above their floors (quotient = 1e18 / 0.03e18 = 33).
+    const t = at(onLine(trims.preLltv) + 2n)!;
+    const quotient = WAD / (market.params.lltv - trims.preLltv);
+    const lcf = (quotient * (trims.preLCF2 - trims.preLCF1)) / WAD + trims.preLCF1;
+    expect(t.repaidShares).toBe(((((onLine(trims.preLltv) + 2n) * 10n ** 6n * lcf) / WAD) * 9_950n) / 10_000n);
+  });
+});

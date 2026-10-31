@@ -73,8 +73,14 @@ export interface ChainProfile {
  * past that heartbeat and 2 h of grace, which is also how old the account factory's guard lets a feed be in session
  * (SESSION_PRICE_AGE). The testnet feeds carry mainnet's own times, so the same bound holds there.
  */
-const ROBINHOOD: ChainProfile = { logRange: 10_000_000n, logReorgMargin: 2_000n, blocksPerHour: 32_768n, feedStaleAfterS: 26 * 60 * 60 };
-/** Base (2 s blocks), through Tenderly's gateway. */
+const ROBINHOOD: ChainProfile = {
+  logRange: 10_000_000n,
+  // Five minutes at ~0.11 s blocks (2,000 was 3.7). One log query spans 10M blocks, so the extra overlap costs none.
+  logReorgMargin: 2_730n,
+  blocksPerHour: 32_768n,
+  feedStaleAfterS: 26 * 60 * 60,
+};
+/** Base (2 s blocks), through Tenderly's gateway: 150 blocks are five minutes. */
 const BASE: ChainProfile = { logRange: 1_000_000n, logReorgMargin: 150n, blocksPerHour: 1_800n, feedStaleAfterS: 6 * 60 * 60 };
 
 const PROFILES: Record<number, ChainProfile> = {

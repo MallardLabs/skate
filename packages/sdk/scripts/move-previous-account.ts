@@ -17,6 +17,7 @@ import {
   positionMetrics,
   readHolder,
   readMarketSnapshot,
+  requirePrice,
   readPosition,
   readPreviousAccount,
   robinhoodTestnet,
@@ -47,7 +48,7 @@ const holder = await readHolder(client, d, signer.address);
 if (holder.kind !== "account") throw new Error("No skate9 accounts on this deployment");
 console.log(`Moving ${signer.address}'s positions from ${previous} into ${holder.address}`);
 
-const snaps = await Promise.all(d.markets.map((m) => readMarketSnapshot(client, d, m)));
+const snaps = await Promise.all(d.markets.map((m) => readMarketSnapshot(client, d, m).then(requirePrice)));
 const held = [];
 for (const snap of snaps) {
   const p = await readPosition(client, d, snap, previous);

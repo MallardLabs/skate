@@ -24,7 +24,8 @@ import {
   TRIM_LINE_MARGIN,
 } from "./plan";
 import { positionMetrics, type PositionMetrics } from "./position";
-import type { MarketSnapshot, UserPosition } from "./reads";
+import { requirePrice, type MarketSnapshot, type MarketSnapshotBase, type UserPosition } from "./reads";
+import { sessionTimeReached, type SessionCalendar } from "./session";
 import {
   oracleAmountOut,
   oracleFloorX36,
@@ -58,8 +59,36 @@ export const CHUNK_TARGET_IMPACT_BPS = 10;
 /** Least seconds between fills; the keeper runs every minute (the account allows 30 at least). */
 export const CHUNK_MIN_INTERVAL_S = 50;
 /** An order left unfilled this long can only be ended (covers a weekend of frozen stock prices; the account allows a
- * week at most). */
+ * week at most). On a stock market an order placed near a long closure lives longer (chunkOrderDeadline). */
 export const CHUNK_ORDER_LIFETIME_S = 3 * 24 * 60 * 60;
+/** The longest an order may live (SkateAccountFactory.MAX_ORDER_LIFETIME, every version with chunk orders). */
+export const MAX_ORDER_LIFETIME_S = 7 * 24 * 60 * 60;
+/** How often the keeper fills one account's order: it runs once a minute, one fill per account a run. */
+export const CHUNK_FILL_EVERY_S = 60;
+/**
+ * Open session a stock market's order gets beyond what its chunks take: a trading day, for the keeper's waits after a
+ * reopen (a fresh price, a pool pulled back to the oracle, the chain catching up).
+ */
+export const CHUNK_SESSION_MARGIN_S = 24 * 60 * 60;
+
+/**
+ * Why planChunks holds a stock market's chunks, with a short reason to show: its hours (the price guard or the
+ * factory's calendar) couldn't be read ("unread"); the factory's calendar runs out before the chunks could fill
+ * ("calendar"); or the market stays closed too long for them to fill within an order's lifetime ("closure").
+ */
+export class ChunksHeldError extends Error {
+  constructor(readonly reason: "unread" | "calendar" | "closure") {
+    super(
+      reason === "unread"
+        ? "Couldn't read this market's hours. Try again."
+        : reason === "calendar"
+          ? "Chunk orders here are paused until skate9 sets the next holiday calendar."
+          : "The market is closed too long for chunks to finish. Try after it opens.",
+    );
+    this.name = "ChunksHeldError";
+  }
+}
+
 /**
  * The order's LTV ceiling: a fill may leave the position at most this far (WAD) above the LTV the plan lands on, so a
  * price drop while the order fills stops it rather than piling on leverage. Never past CHUNK_LTV_MARGIN under the
@@ -143,13 +172,22 @@ export async function planChunks(p: {
   tradeFeeBps?: number;
   /** As in planIncrease: the account version, which rounds the fee (default: the snapshot's). */
   accountVersion?: AccountVersion;
+  /**
+   * The current factory's session calendar (readSessionCalendar). A stock market's order (its guard keeps exchange
+   * hours) needs it: without it the chunks hold (ChunksHeldError "unread").
+   */
+  calendar?: SessionCalendar;
 }): Promise<ChunkPlan | null> {
-  const { snap, position, quoter } = p;
+  const { position, quoter } = p;
+  const snap = requirePrice(p.snap);
   // The same checks as every planner's protection settings.
   const inputs = protectionInputs(p);
   assertFreshPrice(snap, p);
   const m = snap.market;
   if (m.vault) return null;
+  // Whether the market keeps exchange hours is in its guard: unread, the order's lifetime can't be sized
+  // (2026-10-29 final F-06).
+  if (snap.guardUnknown || (snap.guard?.session && !p.calendar)) throw new ChunksHeldError("unread");
   const addC = p.addCollateral ?? 0n;
   const addU = p.addLoan ?? 0n;
   const slip = BigInt(inputs.slippageBps);
@@ -249,7 +287,11 @@ export async function planChunks(p: {
   const landing = BigInt(Math.ceil(metrics.ltv * 1e6)) * 10n ** 12n;
   const firstValue = collateralValue(baseCollateral + firstOut, snap.oraclePrice);
   const restGross = totalGross - firstLoan - firstBorrow;
-  const restBought = ((restGross - tradeFee(restGross, feeBps, up)) * BigInt(10_000 - restTolerance)) / 10_000n;
+  // Less the factory's allowance for each fill's rounding: a loan unit and two collateral units' worth
+  // (2026-10-29 final D-08).
+  const slack = BigInt(chunks - 1) * ((2n * snap.oraclePrice) / ORACLE_PRICE_SCALE + 3n);
+  const restWorst = ((restGross - tradeFee(restGross, feeBps, up)) * BigInt(10_000 - restTolerance)) / 10_000n;
+  const restBought = restWorst > slack ? restWorst - slack : 0n;
   const afterFirst = ltv(position.debt + firstBorrow, firstValue);
   const worst = ltv(debt, firstValue + restBought);
   let floor = landing > afterFirst ? landing : afterFirst;
@@ -257,6 +299,7 @@ export async function planChunks(p: {
   const ceiling = line - CHUNK_LTV_MARGIN;
   const maxLtv = floor + CHUNK_LTV_HEADROOM < ceiling ? floor + CHUNK_LTV_HEADROOM : ceiling;
   if (maxLtv < floor + CHUNK_LTV_MIN_HEADROOM) throw new Error("Too close to the trim line to split into chunks");
+  const orderDeadline = chunkOrderDeadline(Number(snap.timestamp), chunks - 1, snap.guard?.session ? p.calendar! : null);
   return {
     chunks,
     first: {
@@ -278,7 +321,7 @@ export async function planChunks(p: {
       maxOracleDeviationBps: restTolerance,
 
       minInterval: CHUNK_MIN_INTERVAL_S,
-      deadline: snap.timestamp + BigInt(CHUNK_ORDER_LIFETIME_S),
+      deadline: BigInt(orderDeadline),
       maxLtv,
     },
     totalIn,
@@ -296,6 +339,25 @@ export async function planChunks(p: {
 }
 
 /**
+ * When an order placed at `now` with `fills` keeper fills to come should end: CHUNK_ORDER_LIFETIME_S from now, and on a
+ * stock market (`calendar`) at least until its fills and CHUNK_SESSION_MARGIN_S have had open session, within the
+ * factory's 7 days and its calendar (2026-10-29 final F-05: an order placed before a long weekend or Christmas expired
+ * inside the closure with only its first chunk filled). Throws ChunksHeldError when the session can't fit the fills.
+ */
+export function chunkOrderDeadline(now: number, fills: number, calendar: SessionCalendar | null): number {
+  const usual = now + CHUNK_ORDER_LIFETIME_S;
+  if (!calendar) return usual;
+  const need = fills * CHUNK_FILL_EVERY_S;
+  // Where the fills would finish if the calendar didn't run out, then whether it does first.
+  const finished = sessionTimeReached(now, need, { ...calendar, calendarEnd: null }, now + MAX_ORDER_LIFETIME_S);
+  if (finished === null) throw new ChunksHeldError("closure");
+  if (calendar.calendarEnd !== null && finished > calendar.calendarEnd) throw new ChunksHeldError("calendar");
+  const cap = Math.min(now + MAX_ORDER_LIFETIME_S, calendar.calendarEnd ?? Number.POSITIVE_INFINITY);
+  const room = sessionTimeReached(now, need + CHUNK_SESSION_MARGIN_S, calendar, cap) ?? cap;
+  return Math.min(Math.max(usual, room), cap);
+}
+
+/**
  * The owner's transaction: fill the first chunk and place the order (deploying the account if needed). On v9 the
  * first chunk's LTV ceiling is the order's: the order can't be placed with the first chunk above it anyway.
  */
@@ -305,7 +367,7 @@ export function accountOpenChunkedTx(ctx: AccountContext, plan: ChunkPlan, leg?:
   const version = openVersion(d, account, true);
   const swap =
     leg ??
-    marketLeg(d, m, m.loan.address, account.address, { minAmountOut: a.minCollateralOut, minPriceX36: a.minPriceX36, deadline: a.deadline }, a.routeIn);
+    marketLeg(d, m, m.loan.address, account.address, { minAmountOut: a.minCollateralOut, minPriceX36: a.minPriceX36, deadline: a.deadline }, a.routeIn, version);
   const rest = {
     depositLoan: plan.rest.depositLoan,
     borrowAssets: plan.rest.borrowAssets,
@@ -447,18 +509,74 @@ export function nextChunk(o: Pick<ChunkOrder, "loanLeft" | "borrowLeft" | "chunk
   return n === 1n ? { loanIn: o.loanLeft, borrow: o.borrowLeft } : { loanIn: o.loanLeft / n, borrow: o.borrowLeft / n };
 }
 
+/** What a keeper fill sizes skate9's fee on: the fee in force and any scheduled change (a snapshot carries both). */
+export type FillFeeTerms = Pick<MarketSnapshotBase, "tradeFeeBps" | "nextFeeBps" | "nextFeeFrom">;
+
 /**
- * What the next chunk actually swaps: its loan token put in, less skate9's fee, which the account takes first: the
- * market's `tradeFeeBps` (`feeBps`), or the order's own if that's lower (a fill never pays more than its first chunk).
- * Quote and route the fill on this amount.
+ * From v11 an account floors a buy on what its route kept, held to no less than the loan token put in less the fee at
+ * the order's cap (SkateAccount._buy, _swap). A fill sized on that fee swaps exactly it, so that's what the keeper
+ * plans with. Before v11 the floor is on all the account sent.
+ */
+const SIZES_ON_CAP_FROM_VERSION = 11;
+
+const capped = (o: { feeBps?: number }, bps: bigint) => (o.feeBps !== undefined && BigInt(o.feeBps) < bps ? BigInt(o.feeBps) : bps);
+
+/**
+ * The fee, capped at the order's own, a scheduled rise makes a fill pay if it lands by `deadline`, when that's more
+ * than it pays now; null when no such rise is due (none scheduled, a schedule that couldn't be read, one already in
+ * force, or one past the order's cap either way). Only increases are scheduled: a cut applies at once.
+ */
+function riseByDeadline(o: { feeBps?: number }, fee: FillFeeTerms, deadline: number | bigint): bigint | null {
+  const { nextFeeBps: next, nextFeeFrom: from } = fee;
+  if (next == null || from == null || from <= 0 || BigInt(from) > BigInt(deadline)) return null;
+  const rise = capped(o, BigInt(next));
+  return rise > capped(o, BigInt(fee.tradeFeeBps)) ? rise : null;
+}
+
+/**
+ * Whether a fill on an account before v11 waits for a scheduled fee rise due by its `deadline` (2026-10-29 final
+ * review, N-3). Such an account floors the buy on all it sent: sized on today's fee and landing after the rise, it sends
+ * less than the route settles and reverts; sized on the rise and landing first, the surplus that comes back still counts
+ * toward the floor, which is then short by the fee's difference. So the keeper holds it until the rise is in force.
+ * A v11 fill sizes on the order's own fee (fillFeeBps), which no rise passes, so it never waits.
+ */
+export function fillHeldForFeeRise(o: { feeBps?: number; version?: AccountVersion }, fee: FillFeeTerms, deadline: number | bigint): boolean {
+  return (o.version ?? 0) < SIZES_ON_CAP_FROM_VERSION && riseByDeadline(o, fee, deadline) !== null;
+}
+
+/**
+ * The fee, in bps, a fill sizes its exact settle on. On a v11 account, the order's own (at most MAX_FEE_BPS, as the
+ * account caps it), whatever the fee in force (2026-10-29 final, round 3): the account floors the buy on what's left
+ * after the fee at that cap and holds what the route kept to no less, so a route planned on it swaps exactly that.
+ * Planned on a lower fee in force (after a cut), the route swaps more than the floor counts: loan token anyone parks in
+ * the router then comes back with the leftover, the account takes the route as having kept only the floor, and the
+ * premium ceiling tightens by the fee's difference, enough to revert a fill near it. On the cap, whatever the fill pays
+ * under it (a cut, or a rise that hasn't reached it) comes back and goes to the owner, and a rise never passes it.
+ * Before v11 (or for an order without a fee) the fee in force, never past the order's cap: such a fill waits while a
+ * rise is due instead (fillHeldForFeeRise). A v11 account without an order fee takes a scheduled rise due by `deadline`.
+ */
+export function fillFeeBps(o: { feeBps?: number; version?: AccountVersion }, fee: number | bigint | FillFeeTerms, deadline?: number | bigint): bigint {
+  const onCap = (o.version ?? 0) >= SIZES_ON_CAP_FROM_VERSION;
+  if (onCap && o.feeBps !== undefined) return BigInt(Math.min(o.feeBps, MAX_FEE_BPS));
+  if (typeof fee !== "object") return capped(o, BigInt(fee));
+  if (deadline === undefined) throw new Error("A fill sized on the fee schedule needs its deadline");
+  const rise = onCap ? riseByDeadline(o, fee, deadline) : null;
+  return rise ?? capped(o, BigInt(fee.tradeFeeBps));
+}
+
+/**
+ * What the next chunk actually swaps: its loan token put in, less skate9's fee at fillFeeBps. On a v11 account that's
+ * the order's own fee, whatever the market's; before v11 the market's (pass the snapshot and the fill's deadline, and
+ * check fillHeldForFeeRise first), or the order's own if that's lower (a fill never pays more than its first chunk).
+ * Quote and route the fill on this amount. A bare number is the fee in force alone.
  */
 export function nextChunkSwapIn(
   o: Pick<ChunkOrder, "loanLeft" | "borrowLeft" | "chunksLeft"> & { feeBps?: number; version?: AccountVersion },
-  feeBps: number | bigint,
+  fee: number | bigint | FillFeeTerms,
+  deadline?: number | bigint,
 ): bigint {
   const { loanIn, borrow } = nextChunk(o);
-  const fee = o.feeBps !== undefined && BigInt(o.feeBps) < BigInt(feeBps) ? o.feeBps : feeBps;
-  return loanIn + borrow - tradeFee(loanIn + borrow, fee, feeRoundsUp(o.version));
+  return loanIn + borrow - tradeFee(loanIn + borrow, fillFeeBps(o, fee, deadline), feeRoundsUp(o.version));
 }
 
 

@@ -16,6 +16,7 @@ import {
   positionMetrics,
   readHolder,
   readMarketSnapshot,
+  requirePrice,
   readOrders,
   readPosition,
   readWallet,
@@ -60,7 +61,7 @@ if (w.loanAllowance < deposit) {
   });
 }
 
-const snap = await readMarketSnapshot(client, d, market);
+const snap = requirePrice(await readMarketSnapshot(client, d, market));
 const position = await readPosition(client, d, snap, holder.address);
 const plan = await planChunks({ snap, position, addLoan: deposit, targetLeverage: lev, quoter, tradeFeeBps: snap.tradeFeeBps });
 if (!plan) throw new Error("Nothing to buy");
@@ -76,7 +77,7 @@ const started = Date.now();
 for (;;) {
   const orders = await readOrders(client, d, holder.address);
   const o = orders.find((x) => x.market.symbol === market.symbol);
-  const s = await readMarketSnapshot(client, d, market);
+  const s = requirePrice(await readMarketSnapshot(client, d, market));
   const p = await readPosition(client, d, s, holder.address);
   const lv = positionMetrics(market, p, s.oraclePrice).leverage;
   const t = Math.round((Date.now() - started) / 1000);

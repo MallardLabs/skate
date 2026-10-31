@@ -80,29 +80,78 @@ const proxyAbi = parseAbi([
   "function aggregator() view returns (address)",
   "function phaseId() view returns (uint16)",
   "function phaseAggregators(uint16 phaseId) view returns (address)",
+  "function decimals() view returns (uint8)",
 ]);
 
 /** More phases than any real proxy has: a bound on the reads, in case something else answers phaseId. */
 const MAX_PHASES = 32;
 
+/** One contract whose AnswerUpdated logs are a feed's answers. */
+export interface FeedLogSource {
+  address: Address;
+  /**
+   * First block its logs no longer count from: where the proxy's next phase began. Undefined for the newest phase (or
+   * a feed that is its own source).
+   */
+  until?: bigint;
+}
+
 /**
- * Where a feed's AnswerUpdated logs come from. A Chainlink proxy emits none itself, so it's its aggregators: the
- * current one and every earlier phase's, so blocks before a phase change are found too. Anything that isn't a proxy
- * (SkateMockFeed on testnet) is its own source.
+ * Where a feed's AnswerUpdated logs come from, for blocks from `fromBlock` on. A Chainlink proxy emits none itself, so
+ * it's its aggregators: the current one and every earlier phase's, so blocks before a phase change are found too.
+ * Anything that isn't a proxy (SkateMockFeed on testnet) is its own source.
+ *
+ * A proxy's answer at a block is the one aggregator it read then, in the proxy's decimals (what the oracle's
+ * SCALE_FACTOR was built on). So an aggregator whose decimals differ is dropped, and an earlier phase counts only
+ * until the next one's first round: the proxy is switched to an aggregator once it publishes, and an old one that
+ * keeps publishing after that must not stand in for it. No archive state tells when the switch happened, so the next
+ * phase's first round stands for it; one before `fromBlock` leaves nothing of the earlier phase.
  */
-export async function feedLogSources(client: PublicClient, feed: Address): Promise<Address[]> {
-  const read = (functionName: "aggregator" | "phaseId" | "phaseAggregators", args?: readonly [number]) =>
-    client.readContract({ address: feed, abi: proxyAbi, functionName, args } as never).catch(() => undefined) as Promise<unknown>;
+export async function feedLogSources(client: PublicClient, feed: Address, fromBlock = 0n): Promise<FeedLogSource[]> {
+  const read = (address: Address, functionName: "aggregator" | "phaseId" | "phaseAggregators" | "decimals", args?: readonly [number]) =>
+    client.readContract({ address, abi: proxyAbi, functionName, args } as never).catch(() => undefined) as Promise<unknown>;
   const isAddress = (a: unknown): a is Address => typeof a === "string" && /^0x[0-9a-fA-F]{40}$/.test(a) && !isZero(a as Address);
-  const current = await read("aggregator");
-  if (!isAddress(current)) return [feed];
-  const phase = Number(await read("phaseId"));
+  const current = await read(feed, "aggregator");
+  if (!isAddress(current)) return [{ address: feed }];
+  const phase = Number(await read(feed, "phaseId"));
+  // The newest phases, oldest first; the current aggregator is the newest phase's.
+  const first = Math.max(1, phase - MAX_PHASES + 1);
   const phases = Number.isInteger(phase) && phase > 0
-    ? await Promise.all(Array.from({ length: Math.min(phase, MAX_PHASES) }, (_, i) => read("phaseAggregators", [i + 1])))
+    ? await Promise.all(Array.from({ length: phase - first + 1 }, (_, i) => read(feed, "phaseAggregators", [first + i])))
     : [];
-  const out = new Map<string, Address>();
-  for (const a of [current, ...phases]) if (isAddress(a)) out.set(a.toLowerCase(), a);
-  return [...out.values()];
+  const seen = new Map<string, Address>();
+  for (const a of [...phases, current]) {
+    if (!isAddress(a)) continue;
+    seen.delete(a.toLowerCase()); // an aggregator listed twice keeps its latest place
+    seen.set(a.toLowerCase(), a);
+  }
+  const ordered = [...seen.values()];
+
+  // Unread decimals can't be checked, so they don't count: the proxy's failing leaves no source.
+  const want = await read(feed, "decimals");
+  const decimals = await Promise.all(ordered.map((a) => read(a, "decimals")));
+  const starts = await Promise.all(ordered.slice(1).map((a) => firstRoundBlock(client, a, fromBlock)));
+  const out: FeedLogSource[] = [];
+  ordered.forEach((address, i) => {
+    if (want === undefined || decimals[i] === undefined || Number(decimals[i]) !== Number(want)) return;
+    out.push(i < ordered.length - 1 ? { address, until: starts[i]! } : { address });
+  });
+  return out;
+}
+
+/**
+ * The block of an aggregator's first round (AnswerUpdated with roundId 1), scanning back from the head to `fromBlock`;
+ * `fromBlock` when it's older than that.
+ */
+async function firstRoundBlock(client: PublicClient, aggregator: Address, fromBlock: bigint): Promise<bigint> {
+  const event = getAbiItem({ abi: feedAbi, name: "AnswerUpdated" });
+  const { logRange } = chainProfile(client.chain?.id);
+  for (let to = await client.getBlockNumber(); to >= fromBlock; to -= logRange) {
+    const from = to - logRange + 1n > fromBlock ? to - logRange + 1n : fromBlock;
+    const logs = await client.getLogs({ address: aggregator, event, args: { roundId: 1n }, fromBlock: from, toBlock: to });
+    if (logs.length) return logs.reduce((m, l) => (l.blockNumber < m ? l.blockNumber : m), logs[0]!.blockNumber);
+  }
+  return fromBlock;
 }
 
 
@@ -119,7 +168,7 @@ export async function readFeedAnswers(
   fromBlock: bigint,
 ): Promise<Map<bigint, bigint>> {
   const event = getAbiItem({ abi: feedAbi, name: "AnswerUpdated" });
-  const sources = await feedLogSources(client, feed);
+  const sources = await feedLogSources(client, feed, fromBlock);
   const out = new Map<bigint, bigint>();
   let pending = [...new Set(blocks)].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0)); // newest first
   // First look-back window: about an hour of blocks, so a feed updating every few minutes shows up.
@@ -128,8 +177,17 @@ export async function readFeedAnswers(
   let span = window;
   while (to !== undefined && to >= fromBlock) {
     const from = to - span + 1n > fromBlock ? to - span + 1n : fromBlock;
-    // One source per query: the public RPC allows a list of addresses over 100,000 blocks at most.
-    const logs = (await Promise.all(sources.map((address) => client.getLogs({ address, event, fromBlock: from, toBlock: to })))).flat();
+    // One source per query: the public RPC allows a list of addresses over 100,000 blocks at most. A source's logs
+    // count only before its `until`.
+    const live = sources.filter((s) => s.until === undefined || s.until > from);
+    const logs = (
+      await Promise.all(
+        live.map(async (s) => {
+          const got = await client.getLogs({ address: s.address, event, fromBlock: from, toBlock: to });
+          return s.until === undefined ? got : got.filter((l) => l.blockNumber < s.until!);
+        }),
+      )
+    ).flat();
     const updates = logs.map((l) => ({ blockNumber: l.blockNumber, logIndex: l.logIndex, answer: l.args.current! }));
     // Everything after `from` up to each block has now been seen (earlier windows covered the rest), so the latest
     // update here is the answer. A block in the window with none here has its answer further back.

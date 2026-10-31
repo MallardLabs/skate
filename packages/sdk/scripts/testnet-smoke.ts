@@ -18,6 +18,7 @@ import {
   planIncrease,
   positionMetrics,
   readMarketSnapshot,
+  requirePrice,
   readPosition,
   readWallet,
   robinhoodTestnet,
@@ -81,7 +82,7 @@ if (!w.adapterAuthorized) {
   console.log("✓ signed Morpho authorization (rides inside the bundle)");
 }
 
-let snap = await readMarketSnapshot(client, d, market);
+let snap = requirePrice(await readMarketSnapshot(client, d, market));
 console.log(
   `  ${market.symbol} $${snap.priceUsd.toFixed(2)}  borrow APY ${(snap.borrowApy * 100).toFixed(2)}%  ` +
     `liquidity ${fmt(snap.liquidity, 6)} USDG  stale=${snap.priceStale}`,
@@ -97,7 +98,7 @@ await send(
   await estimateBundleGas(client, account.address, d.bundler3, openBundle),
 );
 
-snap = await readMarketSnapshot(client, d, market);
+snap = requirePrice(await readMarketSnapshot(client, d, market));
 pos = await readPosition(client, d, snap, account.address);
 const m = positionMetrics(market, pos, snap.oraclePrice);
 console.log(
@@ -113,7 +114,7 @@ await send(
   encodeMulticall(closeBundle),
   await estimateBundleGas(client, account.address, d.bundler3, closeBundle),
 );
-snap = await readMarketSnapshot(client, d, market);
+snap = requirePrice(await readMarketSnapshot(client, d, market));
 pos = await readPosition(client, d, snap, account.address);
 console.log(`  after close: collateral ${pos.collateral}, borrowShares ${pos.borrowShares}`);
 if (pos.collateral !== 0n || pos.borrowShares !== 0n) throw new Error("position not fully closed");

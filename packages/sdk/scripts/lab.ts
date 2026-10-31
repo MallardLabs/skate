@@ -23,6 +23,7 @@ import {
   morphoAbi,
   positionMetrics,
   readMarketSnapshot,
+  requirePrice,
   readPosition,
   robinhoodTestnet,
   tokenAbi,
@@ -91,7 +92,7 @@ export async function readFeedPrice() {
 }
 
 export async function report(label: string, user: Address) {
-  const snap = await readMarketSnapshot(client, d, market);
+  const snap = requirePrice(await readMarketSnapshot(client, d, market));
   const pos = await readPosition(client, d, snap, user);
   const m = positionMetrics(market, pos, snap.oraclePrice);
   console.log(

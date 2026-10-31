@@ -2,8 +2,10 @@
  * Every UniversalRouter buy the SDK builds settles exactly what its payer sent the router, then sweeps any input left
  * there back to the payer (2026-10-29 S-01). The old SETTLE(CONTRACT_BALANCE) sold anything parked in the router too: a
  * sweepable donation of over ~3% of a buy pushed an account's open, first chunk or keeper fill past the premium ceiling
- * (PriceBehind). Sales still settle the balance: a sale has no ceiling, so a donation only adds to it, and the account
- * may decide its amount only when it lands.
+ * (PriceBehind). A sale settles exactly what it sells too, and sweeps the rest of its collateral back (2026-10-29 final
+ * F-02): V4Router holds each hop to its per-unit floor on everything settled, so parked collateral sold along with it
+ * could drag the sale under its floor and revert it. Only a whole account close settles the balance, since the account
+ * decides its amount when it lands (saleSettle.test.ts).
  */
 import { decodeAbiParameters, decodeFunctionData, getAddress, maxUint256, type Hex } from "viem";
 import { describe, expect, it } from "vitest";
@@ -112,8 +114,10 @@ function settleOf(routerData: Hex): { currency: string; amount: bigint; sweep: {
 
 /** A buy: settles exactly `amount` of USDG and sweeps any USDG left in the router to `to`. */
 const buy = (amount: bigint | undefined, to: string = ACCOUNT) => ({ currency: USDG, amount, sweep: { token: USDG, to } });
-/** A sale: settles whatever NVDA the router holds, with nothing left to sweep. */
+/** A whole account close: settles whatever NVDA the router holds, with nothing left to sweep. */
 const SALE = { currency: NVDA, amount: CONTRACT_BALANCE, sweep: null };
+/** A sale of a known amount: settles exactly `amount` of NVDA and sweeps any NVDA left in the router to `to`. */
+const sale = (amount: bigint, to: string = ACCOUNT) => ({ currency: NVDA, amount, sweep: { token: NVDA, to } });
 
 /** The route data an account call carries. */
 function legOf(data: Hex): Hex {
@@ -181,18 +185,18 @@ describe("UniversalRouter buys settle exactly what was sent and sweep the rest b
     expect(settleOf(legOf(fillChunkTx(ACCOUNT, market, 1n, leg).data))).toEqual(buy(swapIn));
   });
 
-  it("every account sale, partial or whole, settles the router's balance", async () => {
-    // A partial sale can send less than planned too: the account takes its fee in collateral first when the oracle
-    // can't price the sale by the time it lands (SkateAccount.reduce).
+  it("a partial account sale settles what it sells; a whole close settles the router's balance", async () => {
+    // A partial sale that lands after the oracle stops pricing it sends less (the account takes its fee in collateral
+    // first): the exact settle then reverts, and the exit is repaying from the wallet.
     const reduce = await planDecrease({ snap, position, targetLeverage: 1.2, quoter });
     expect(reduce.args.collateralToSell).not.toBe(maxUint256);
-    expect(settleOf(legOf(accountReduceTx(ctx, reduce.args, reduce.preview.maxLossBps).data))).toEqual(SALE);
+    expect(settleOf(legOf(accountReduceTx(ctx, reduce.args, reduce.preview.maxLossBps).data))).toEqual(sale(reduce.args.collateralToSell));
     const close = await planClose({ snap, position, receive: "loan", quoter });
     expect(close.args.collateralToSell).toBe(maxUint256);
     expect(settleOf(legOf(accountReduceTx(ctx, close.args, close.preview.maxLossBps).data))).toEqual(SALE);
   });
 
-  it("wallet bundles settle the borrow and equity they send and sweep to the wallet, and sell the balance", () => {
+  it("wallet bundles settle exactly what they send and sweep the rest to the wallet", () => {
     const bounds = { minPriceX36: 1n, deadline: NOW + 600n };
     const open = buildOpenBundle(
       { deployment, market, user: WALLET },
@@ -200,10 +204,10 @@ describe("UniversalRouter buys settle exactly what was sent and sweep the rest b
     );
     // Not to the adapter: anyone's next bundle could take what it holds.
     expect(settleOf(bundleRouterData(open))).toEqual(buy(3_000n * 10n ** 6n, WALLET));
-    const sale = { repayShares: 1n, minLoanOut: 1n, withdrawRest: false, ...bounds };
-    const part = buildDeleverageBundle({ deployment, market, user: WALLET }, { ...sale, collateralToSell: 5n * 10n ** 18n });
-    expect(settleOf(bundleRouterData(part))).toEqual(SALE);
-    const whole = buildDeleverageBundle({ deployment, market, user: WALLET }, { ...sale, collateralToSell: maxUint256 });
-    expect(settleOf(bundleRouterData(whole))).toEqual(SALE);
+    const selling = { repayShares: 1n, minLoanOut: 1n, withdrawRest: false, ...bounds };
+    const part = buildDeleverageBundle({ deployment, market, user: WALLET }, { ...selling, collateralToSell: 5n * 10n ** 18n });
+    expect(settleOf(bundleRouterData(part))).toEqual(sale(5n * 10n ** 18n, WALLET));
+    const whole = buildDeleverageBundle({ deployment, market, user: WALLET }, { ...selling, collateralToSell: maxUint256, routeIn: 30n * 10n ** 18n });
+    expect(settleOf(bundleRouterData(whole))).toEqual(sale(30n * 10n ** 18n, WALLET));
   });
 });

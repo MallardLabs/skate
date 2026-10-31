@@ -10,6 +10,8 @@ export interface StubCall {
   functionName: string;
   address: Address;
   args?: readonly unknown[];
+  /** The block a read asked for (undefined: latest). */
+  blockNumber?: bigint;
 }
 
 /** Defaults for one healthy market: NVDA-like at about $180, a v8-shaped guard, no trims. */
@@ -23,18 +25,21 @@ export const SNAPSHOT_DEFAULTS: Record<string, Answer> = {
   checkOpen: 300,
   guardOf: { maxAge: [86_400, 0, 0, 0], maxPremiumBps: 300, minChunk: 1_000_000_000n, poolId: `0x${"00".repeat(32)}` },
   borrowRateView: 1_697_458_634n,
+  // No fee change scheduled.
+  marketConfig: [true, 10, 0, 0, true],
 };
 
-export function stubClient(answers: Record<string, Answer> = {}, block = 1_790_000_000n) {
+export function stubClient(answers: Record<string, Answer> = {}, block = 1_790_000_000n, chainId?: number) {
   const calls: StubCall[] = [];
   const all = { ...SNAPSHOT_DEFAULTS, ...answers };
-  const answer = async (name: string, a: { address: Address; args?: readonly unknown[] }) => {
-    calls.push({ functionName: name, address: a.address, args: a.args });
+  const answer = async (name: string, a: { address: Address; args?: readonly unknown[]; blockNumber?: bigint }) => {
+    calls.push({ functionName: name, address: a.address, args: a.args, blockNumber: a.blockNumber });
     if (!(name in all)) throw new Error(`stub: no answer for ${name}`);
     const v = all[name];
     return typeof v === "function" ? await (v as (x: typeof a) => unknown)(a) : v;
   };
   const client = {
+    ...(chainId !== undefined && { chain: { id: chainId } }),
     getBlock: async () => {
       calls.push({ functionName: "getBlock", address: "0x0000000000000000000000000000000000000000" });
       const v = all.getBlock;
@@ -42,7 +47,7 @@ export function stubClient(answers: Record<string, Answer> = {}, block = 1_790_0
       return { timestamp: block, number: 1n };
     },
     getCode: (a: { address: Address }) => answer("getCode", a) as Promise<Hex>,
-    readContract: (a: { address: Address; functionName: string; args?: readonly unknown[] }) => answer(a.functionName, a),
+    readContract: (a: { address: Address; functionName: string; args?: readonly unknown[]; blockNumber?: bigint }) => answer(a.functionName, a),
     multicall: async (m: { contracts: { address: Address; functionName: string; args?: readonly unknown[] }[] }) =>
       Promise.all(
         m.contracts.map((c) =>
