@@ -45,9 +45,10 @@ interface IFeedLike {
 /// withdrawing. A fee increase only applies FEE_DELAY after it is set (a decrease applies at once), a market's first fee
 /// too, so no trade pays a fee its owner couldn't see coming. A chunk order keeps the price guard it was placed under:
 /// its fills must pass that guard and the one in force, so loosening a guard never reaches a live order, and a guard
-/// that moves the market to another pool ends it at its next fill (the old pool may be left empty, where anyone can
-/// move its price for free). The one setting that can reach a position is the successor factory: its accounts may take
-/// positions over once an account's owner allows it, so a new successor only counts SUCCESSOR_DELAY after it is named.
+/// that no longer names the pool the order was placed under (moved to another pool or dropped) ends it at its next
+/// fill (the old pool may be left empty, where anyone can move its price for free). The one setting that can reach a
+/// position is the successor factory: its accounts may take positions over once an account's owner allows it, so a
+/// new successor only counts SUCCESSOR_DELAY after it is named.
 /// The guardian can only stop new risk, at once: delist a market (no opens or fills), stop the keeper, and cancel a
 /// successor or a predecessor. It can never add or raise anything, nor touch what existing positions rely on (routers,
 /// which exits sell through, and trim contracts), so it can't block an exit or a trim.
@@ -342,8 +343,11 @@ contract SkateAccountFactory is ISkateAccountFactory {
 
     /// @notice Whether a position may grow on `mp` by buying with `amountIn` loan token right now, skate9's `fee` on it
     /// (the owner's own buy reverts FeeAboveMax if the fee in force is above `feeCap`, its maxFeeBps; a chunk order's
-    /// fills pay the lower of the two, never more than its first chunk did), and the least collateral the rest must buy (swapBounds on `amountIn - fee`). The market must be listed and
-    /// pass its guard: fresh feeds, no issuer pause, and its pool no more than the max premium under the oracle.
+    /// fills pay the lower of the two, never more than its first chunk did), and the least collateral the buy must get:
+    /// swapBounds on what's left after the fee at `feeCap`, the least its route may swap (it swaps what the planner
+    /// sized, at that fee; a cut since leaves the account more, which the route hands back, and the account then holds
+    /// what arrives to what the route kept). The market must be listed and pass its guard: fresh feeds, no issuer
+    /// pause, and its pool no more than the max premium under the oracle.
     /// `order` is zero for the owner's own buy; for a keeper fill it's what checkOrder returned when the order was
     /// placed, and the fill must then also pass the guard the order was placed under, and keep to the session.
     /// @dev The pool check is what makes the premium hold for routes that send part of their output elsewhere: the
@@ -367,11 +371,12 @@ contract SkateAccountFactory is ISkateAccountFactory {
         // The owner's own buy names the most it pays and reverts above it; a fill pays the lower of the fee in force
         // and its order's.
         if (order == 0 && bps > feeCap) revert FeeAboveMax(bps, feeCap);
+        if (feeCap > MAX_FEE_BPS) feeCap = MAX_FEE_BPS;
         fee = _fee(amountIn, bps < feeCap ? bps : feeCap);
-        (, minimum) = swapBounds(mp, amountIn - fee, false, tolerance, minOut);
+        (, minimum) = swapBounds(mp, amountIn - _fee(amountIn, feeCap), false, tolerance, minOut);
     }
 
-    /// @notice Reverts unless a buy on `mp` that turned `fair` (the oracle value of what it put in) into `out`
+    /// @notice Reverts unless a buy on `mp` that turned `fair` (the oracle value of what its route kept) into `out`
     /// collateral is still in line with the market once its route has run: no more than the max premium above the
     /// oracle value, and the pool still within it. `order` as in checkBuy.
     function checkBought(MarketParams calldata mp, uint256 out, uint256 fair, uint256 order) external view {
@@ -390,11 +395,12 @@ contract SkateAccountFactory is ISkateAccountFactory {
     }
 
     /// @notice checkFiller for a fill of the order on `id` that checkOrder named `order`, and whether that order may
-    /// still fill: the market is listed and its guard names no other pool than the one the order was placed under.
+    /// still fill: the market is listed and, if the order was placed under a pool, the guard in force names that pool.
     /// A replaced pool may be left empty, where anyone can move its price for free and so block every fill held to it,
     /// while reading the new pool alone would let a new guard escape the pool the order was placed under. So a move to
     /// another pool ends the order, as a delisting does. So does a guard that drops its pool: the old pool may be the
-    /// one being drained.
+    /// one being drained. An order placed with no pool stays live when a guard adds one, and its fills are held to that
+    /// pool too: it had no pool to escape, and adding a check only tightens its fills.
     function checkFill(Id id, address filler, uint256 order) external view returns (bool live) {
         live = checkFiller(id, filler);
         uint256 then = _orderGuard(id, order);
@@ -755,8 +761,8 @@ contract SkateAccountFactory is ISkateAccountFactory {
     /// A pool (`g.poolId`) must be `key`'s: an initialized pool of the market's two tokens with no hooks (a hook could
     /// steer the price the guard reads); with no pool, `key` is ignored. Off the test chains a market priced by feeds
     /// must name its pool (only one with no feeds, like a vault's, has none). Takes effect at once for opens; a live
-    /// chunk order's fills must pass this guard and the one the order was placed under, and a new or dropped pool ends the
-    /// order.
+    /// chunk order's fills must pass this guard and the one the order was placed under. A changed or dropped pool ends
+    /// the orders placed under the old one (checkFill); one placed with no pool stays live and is held to the new pool.
     function setGuard(MarketParams calldata mp, Guard calldata g, PoolKey calldata key) external onlyOwner {
         if (g.maxPremiumBps > MAX_PREMIUM_BPS) revert BadGuard();
         if (g.poolId != bytes32(0)) {

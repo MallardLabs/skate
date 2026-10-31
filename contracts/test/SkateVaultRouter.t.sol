@@ -218,6 +218,72 @@ contract SkateVaultRouterTest is Test {
         router.redeem(IERC4626(address(vault)), acct, shares + 1, 1);
     }
 
+    /* PULL (2026-10-29 final F-02): a caller that approved the router pays by approval */
+
+    function test_pull_depositTakesExactlyTheAmount() public {
+        usdg.mint(acct, 1_500e6);
+        usdg.mint(donor, 500e6);
+        vm.prank(donor);
+        usdg.transfer(address(router), 500e6);
+        uint256 expected = vault.previewDeposit(1_000e6);
+        vm.startPrank(acct);
+        usdg.approve(address(router), 1_200e6);
+        uint256 shares = router.deposit(IERC4626(address(vault)), acct, 1_000e6, expected);
+        vm.stopPrank();
+        assertEq(shares, expected);
+        // 1,000 pulled of the 1,200 approved; the 500 parked here went to the caller.
+        assertEq(usdg.balanceOf(acct), 1_000e6, "paid 1,000, got the 500 donation");
+        assertEq(usdg.allowance(acct, address(router)), 200e6, "only what it spent");
+        _empty();
+    }
+
+    function test_pull_redeemMaxIsTheApprovalNotWhatsParked() public {
+        uint256 shares = _deposit(IERC4626(address(vault)), 1_000e6, 1);
+        uint256 extra = _deposit(IERC4626(address(vault)), 300e6, 1);
+        vm.prank(acct);
+        vault.transfer(donor, extra);
+        vm.prank(donor);
+        vault.transfer(address(router), extra);
+        // A full close after a trim: the account approves what it has left to sell.
+        uint256 sold = shares * 95 / 100;
+        uint256 expected = vault.previewRedeem(sold);
+        vm.startPrank(acct);
+        vault.approve(address(router), sold);
+        vm.expectEmit(address(router));
+        emit SkateVaultRouter.Redeemed(address(vault), acct, sold, expected);
+        uint256 assets = router.redeem(IERC4626(address(vault)), acct, type(uint256).max, expected);
+        vm.stopPrank();
+        assertEq(assets, expected, "redeemed what was approved");
+        assertEq(vault.balanceOf(acct), shares - sold + extra, "the parked shares went to the caller");
+        assertEq(vault.allowance(acct, address(router)), 0);
+        _empty();
+    }
+
+    function test_pull_shortApprovalReverts() public {
+        usdg.mint(acct, 1_000e6);
+        vm.startPrank(acct);
+        usdg.approve(address(router), 999e6);
+        vm.expectRevert();
+        router.deposit(IERC4626(address(vault)), acct, 1_000e6, 1);
+        vm.stopPrank();
+    }
+
+    function test_pull_onlyFromTheCaller() public {
+        // The account's approval is the account's: anyone else calling pulls from itself (nothing approved: the
+        // prefunded path, with nothing paid in).
+        usdg.mint(acct, 1_000e6);
+        vm.prank(acct);
+        usdg.approve(address(router), 1_000e6);
+        vm.prank(donor);
+        vm.expectRevert(SkateVaultRouter.NothingToDo.selector);
+        router.redeem(IERC4626(address(vault)), donor, type(uint256).max, 1);
+        vm.prank(donor);
+        vm.expectRevert(abi.encodeWithSelector(SkateVaultRouter.NotPaid.selector, 0, 1_000e6));
+        router.deposit(IERC4626(address(vault)), donor, 1_000e6, 1);
+        assertEq(usdg.allowance(acct, address(router)), 1_000e6, "untouched");
+        assertEq(usdg.balanceOf(acct), 1_000e6);
+    }
+
     /* MINIMUMS AND BAD CALLS */
 
     function test_deposit_refusesBelowItsMinimum() public {

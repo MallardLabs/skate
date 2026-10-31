@@ -379,7 +379,9 @@ contract SkateAccountV5Test is SkateAccountV5Base {
         SpyRoute spy = _spy();
         SkateAccount.OpenParams memory p = openArgs(10e18, 30_000, urSwap(address(d.usdg)));
         p.minCollateralOut = 1;
-        // The swap gets the borrow less skate9's fee, and the floor is on that.
+        // The swap gets the borrow less skate9's fee, and the floor is on that. The floor up front is on the borrow
+        // less the fee at the open's cap (2026-10-29 final F-22), which the SDK signs as the fee it planned with.
+        p.maxFeeBps = FEE_BPS;
         p.swap = _spySwap(spy, afterFee(p.borrowAssets));
         (, uint256 floor) = factory.swapBounds(mp(), afterFee(p.borrowAssets), false, DEV_BPS, 1);
         vm.prank(user);

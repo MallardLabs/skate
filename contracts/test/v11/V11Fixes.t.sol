@@ -154,6 +154,28 @@ contract V11FixesTest is V9PoolGuardBase {
         assertEq(orderOf(_id()).chunksLeft, 2);
     }
 
+    // 2026-10-29 final F-18 (DQ-1): an order placed while the guard names no pool stays live when a guard adds one (it
+    // had no pool to escape, and the new pool only adds a check), and its fills are held to that pool: refused while it
+    // trades past the premium under the oracle, filled once it's back.
+    function test_F18_noPoolOrderStaysLiveAndIsHeldToANewPool() public {
+        assertEq(factory.guardOf(_id()).poolId, bytes32(0), "placed with no pool");
+        _place();
+        uint256 placed = orderOf(_id()).guard;
+        factory.setGuard(mp(), _poolGuard(_key()), _key());
+        vm.prank(keeper, keeper);
+        assertTrue(factory.checkFill(_id(), keeper, placed), "still live");
+
+        poolSwap(attacker, NVDA, address(nvda()), 2_500e18);
+        assertGt(_gapBps(), 300);
+        vm.warp(vm.getBlockTimestamp() + 61);
+        _honestFillReverts(keeper, abi.encodeWithSelector(SkateAccountFactory.PoolBelowOracle.selector));
+        assertEq(orderOf(_id()).chunksLeft, 3, "not ended");
+
+        d.marketMaker.alignAll();
+        assertGt(_fill(), 0);
+        assertEq(orderOf(_id()).chunksLeft, 2);
+    }
+
     /* S-10: the delay floor off test chains */
 
     function _factoryWith(uint256 successorDelay, uint256 feeDelay) internal returns (SkateAccountFactory) {

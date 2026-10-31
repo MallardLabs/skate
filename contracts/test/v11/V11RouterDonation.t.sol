@@ -161,8 +161,9 @@ contract V11RouterDonationTest is SkateAccountV5Base {
 
     /* SALES */
 
-    // A sale still sells the router's whole balance: collateral parked there only adds to what the sale returns, and
-    // the proceeds past the repay go to the owner.
+    // A sale that settles the router's whole balance (since 2026-10-29 final F-02 only a whole close does) sells
+    // collateral parked there too: a small donation adds to what the sale returns, and the proceeds past the repay go
+    // to the owner. A large one drags the sale under its per-hop floor (V11SaleSettle).
     function test_S01_saleTakesARouterDonation() public {
         openFirst(10e18, 30_000);
         SkateAccount.ReduceParams memory p = closeArgs(true);

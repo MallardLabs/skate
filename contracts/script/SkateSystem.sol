@@ -94,7 +94,7 @@ abstract contract SkateSystem is NyseCalendar {
     address internal constant BASE_SEPOLIA_POOL_MANAGER = 0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408;
     address internal constant BASE_SEPOLIA_V4_QUOTER = 0x4A6513c898fe1B2d0E78d3b0e0A4a151589B1cBa;
     /// @dev The account version this source deploys, recorded in the deployment file for the SDK.
-    uint256 internal constant ACCOUNT_VERSION = 10;
+    uint256 internal constant ACCOUNT_VERSION = 11;
 
     function isTestnet() internal view returns (bool) {
         return block.chainid == TESTNET_CHAIN_ID || block.chainid == BASE_SEPOLIA_CHAIN_ID
@@ -169,6 +169,8 @@ abstract contract SkateSystem is NyseCalendar {
         SkateAccountFactory accountFactory; // zero until DeployAccounts (or a fresh DeploySkate) has run
         SkateAccountFactory previousAccountFactory; // the version accountFactory replaced (zero if none)
         SkateVaultRouter vaultRouter; // enters and exits vault markets; zero until one is deployed
+        // vaultRouter takes its input by approval too (v11 source), not only prefunded: v11 accounts approve it
+        bool vaultRouterPull;
         uint256 accountVersion; // accountFactory's version (ACCOUNT_VERSION for one this source deployed)
         uint256 previousAccountVersion;
         // Factories older than the previous one whose accounts may still hold positions, newest first: the app,
@@ -299,7 +301,63 @@ abstract contract SkateSystem is NyseCalendar {
             listAccountMarket(d, d.markets[i]);
         }
         d.accountFactory.setRouter(d.uniswap.universalRouter, true);
-        if (address(d.vaultRouter) != address(0)) d.accountFactory.setRouter(address(d.vaultRouter), true);
+        if (address(d.vaultRouter) != address(0)) {
+            // v11 accounts approve the vault router (it pulls exactly what they sell, so a full close never takes
+            // shares parked there), which a router from before v11 can't use: deploy one that can.
+            if (!d.vaultRouterPull) replaceVaultRouter(d);
+            allowVaultRouter(d.accountFactory, d.vaultRouter);
+        }
+    }
+
+    /// @notice Deploy a SkateVaultRouter from this source (it takes its input by approval as well as prefunded) in
+    /// place of `d`'s, and list it on every older factory in `d` (the replaced, previous and older ones), whose
+    /// accounts sell and close their vault positions through the file's router. A factory the broadcaster doesn't own
+    /// is logged for its owner to list it on.
+    function replaceVaultRouter(Deployment memory d) internal {
+        d.vaultRouter = new SkateVaultRouter();
+        d.vaultRouterPull = true;
+        listVaultRouterOn(address(replacedAccountFactory), d.vaultRouter);
+        listVaultRouterOn(address(d.previousAccountFactory), d.vaultRouter);
+        for (uint256 i; i < d.olderAccounts.length; ++i) {
+            listVaultRouterOn(d.olderAccounts[i].factory, d.vaultRouter);
+        }
+    }
+
+    /// @notice DeployVaultRouter's swap: a router from this source in place of `d`'s (replaceVaultRouter, which lists
+    /// it on the older factories too), allowed on `d`'s account factory as a router and an approval target, and the old
+    /// one taken off that factory as both. The older factories keep the old one as well as the new.
+    function swapVaultRouter(Deployment memory d) internal {
+        SkateVaultRouter old = d.vaultRouter;
+        replaceVaultRouter(d);
+        allowVaultRouter(d.accountFactory, d.vaultRouter);
+        if (address(old) == address(0)) return;
+        if (d.accountFactory.isRouter(address(old))) d.accountFactory.setRouter(address(old), false);
+        // Left an approval target, the old one would be harmless (it pulls only from its caller, and no allowed router
+        // can call it as the account), but nothing should approve it any more.
+        if (d.accountFactory.isSpender(address(old))) d.accountFactory.setSpender(address(old), false);
+    }
+
+    /// @notice Allow `router` on `f` as a router and an approval target: v11 accounts approve it (pull), older ones
+    /// prefund it.
+    function allowVaultRouter(SkateAccountFactory f, SkateVaultRouter router) internal {
+        f.setRouter(address(router), true);
+        f.setSpender(address(router), true);
+    }
+
+    /// @notice List `router` on the older factory `f` (zero: none) if the broadcaster owns it: as a router, and as an
+    /// approval target where the version has one, so its accounts can pull from it as v11's do. Otherwise log what its
+    /// owner must send. Every version has the owner and the router allowlist.
+    function listVaultRouterOn(address f, SkateVaultRouter router) internal {
+        if (f == address(0)) return;
+        SkateAccountFactory older = SkateAccountFactory(f);
+        if (older.isRouter(address(router))) return;
+        if (older.owner() != msg.sender) {
+            console2.log("List the vault router on this factory (setRouter, setSpender):", f);
+            return;
+        }
+        older.setRouter(address(router), true);
+        (bool ok,) = f.call(abi.encodeWithSignature("setSpender(address,bool)", address(router), true));
+        if (!ok) console2.log("No approval targets on this factory; its accounts prefund the vault router:", f);
     }
 
     /// @notice Lists `m` on the account factory at its fee and price guard, with a PreLiquidation contract for gentle
@@ -620,7 +678,8 @@ abstract contract SkateSystem is NyseCalendar {
             );
         if (address(d.vaultRouter) == address(0)) {
             d.vaultRouter = new SkateVaultRouter();
-            if (address(d.accountFactory) != address(0)) d.accountFactory.setRouter(address(d.vaultRouter), true);
+            d.vaultRouterPull = true;
+            if (address(d.accountFactory) != address(0)) allowVaultRouter(d.accountFactory, d.vaultRouter);
         }
     }
 
@@ -764,6 +823,9 @@ abstract contract SkateSystem is NyseCalendar {
         }
         if (VM.keyExistsJson(json, ".vaultRouter")) {
             d.vaultRouter = SkateVaultRouter(VM.parseJsonAddress(json, ".vaultRouter"));
+            // Files from before v11 have no flag: their router only takes prefunded input.
+            d.vaultRouterPull =
+                VM.keyExistsJson(json, ".vaultRouterPull") && VM.parseJsonBool(json, ".vaultRouterPull");
         }
     }
 
@@ -942,6 +1004,20 @@ abstract contract SkateSystem is NyseCalendar {
         internal
         returns (string memory path)
     {
+        string memory out = deploymentJson(d, deployedAtBlock, deployer, keeper);
+        path = string.concat("deployments/", VM.toString(block.chainid), ".json");
+        saveJson(out, path, "");
+        if (d.olderAccounts.length > 0 && broadcasting()) {
+            VM.writeJson(olderAccountsJson(d.olderAccounts), path, ".olderAccountFactories");
+        }
+    }
+
+    /// @notice What writeDeployment writes for `d`, but olderAccountFactories, which it fills in after (an empty
+    /// placeholder here).
+    function deploymentJson(Deployment memory d, uint256 deployedAtBlock, address deployer, address keeper)
+        internal
+        returns (string memory)
+    {
         string memory root = "root";
         VM.serializeUint(root, "chainId", block.chainid);
         VM.serializeUint(root, "deployedAtBlock", deployedAtBlock);
@@ -959,18 +1035,26 @@ abstract contract SkateSystem is NyseCalendar {
         VM.serializeAddress(root, "marketMaker", address(d.marketMaker));
         VM.serializeAddress(root, "usdg", address(d.usdg));
         VM.serializeAddress(root, "usdgFeed", address(d.usdgFeed));
+        // The loan token's decimals, which the SDK reads as `loanDecimals` (absent: 6, as USDG and Base's USDC have).
+        // Read from the token, so a loan token with other decimals says so.
+        if (address(d.usdg) != address(0)) VM.serializeUint(root, "loanDecimals", d.usdg.decimals());
         if (address(d.accountFactory) != address(0)) {
             VM.serializeAddress(root, "accountFactory", address(d.accountFactory));
             VM.serializeAddress(root, "accountImplementation", d.accountFactory.IMPLEMENTATION());
             VM.serializeUint(root, "accountVersion", d.accountVersion == 0 ? ACCOUNT_VERSION : d.accountVersion);
         }
-        if (address(d.vaultRouter) != address(0)) VM.serializeAddress(root, "vaultRouter", address(d.vaultRouter));
+        if (address(d.vaultRouter) != address(0)) {
+            VM.serializeAddress(root, "vaultRouter", address(d.vaultRouter));
+            // Whether accounts may approve the vault router rather than prefund it (the SDK's pull legs, v11 on).
+            VM.serializeBool(root, "vaultRouterPull", d.vaultRouterPull);
+        }
         if (address(d.previousAccountFactory) != address(0)) {
             VM.serializeAddress(root, "previousAccountFactory", address(d.previousAccountFactory));
             VM.serializeAddress(root, "previousAccountImplementation", d.previousAccountFactory.IMPLEMENTATION());
             VM.serializeUint(root, "previousAccountVersion", d.previousAccountVersion);
         }
-        // Written as a placeholder here and filled in below: forge serializes no arrays of objects.
+        // Written as a placeholder here and filled in by writeDeployment once the file is out: forge serializes no
+        // arrays of objects.
         if (d.olderAccounts.length > 0) VM.serializeString(root, "olderAccountFactories", "");
 
         string memory marketsJson;
@@ -986,13 +1070,7 @@ abstract contract SkateSystem is NyseCalendar {
             }
             marketsJson = VM.serializeString("markets", d.markets[i].token.symbol(), marketJson(d.markets[i]));
         }
-        string memory out = VM.serializeString(root, "markets", marketsJson);
-
-        path = string.concat("deployments/", VM.toString(block.chainid), ".json");
-        saveJson(out, path, "");
-        if (d.olderAccounts.length > 0 && broadcasting()) {
-            VM.writeJson(olderAccountsJson(d.olderAccounts), path, ".olderAccountFactories");
-        }
+        return VM.serializeString(root, "markets", marketsJson);
     }
 
     /// @dev `older` as a JSON array of {factory, implementation, version} objects, each version the number it was.

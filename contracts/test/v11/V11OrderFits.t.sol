@@ -35,9 +35,11 @@ contract V11OrderFitsTest is SkateAccountV5Base {
         vm.mockCall(mp().irm, abi.encodeWithSelector(IIrm.borrowRate.selector), abi.encode(uint256(0)));
     }
 
-    /// @dev The route for a buy of `total` loan token at `tolerance`: exactly the floor checkBuy sets.
+    /// @dev The route for a buy of `total` loan token at `tolerance`: exactly the floor on what it swaps, all the
+    /// account sends (from 2026-10-29 final F-22 checkBuy's own minimum is on the least a route may swap, at the cap).
     function _floor(uint256 total, uint16 tolerance, uint16 feeCap, uint256 order) internal view returns (Swap memory) {
-        (uint256 minimum, uint256 fee) = factory.checkBuy(mp(), total, tolerance, 1, feeCap, order);
+        (, uint256 fee) = factory.checkBuy(mp(), total, tolerance, 1, feeCap, order);
+        (, uint256 minimum) = factory.swapBounds(mp(), total - fee, false, tolerance, 1);
         return Swap({
             target: address(route),
             spender: address(route),
