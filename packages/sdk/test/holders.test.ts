@@ -59,8 +59,9 @@ describe("holdersOf", () => {
   it("lists the current, previous and older accounts with their versions, then the wallet", () => {
     const h = holdersOf(d, owner);
     expect(h.map((x) => [x.role, x.version])).toEqual([
-      ["current", 10],
-      ["previous", 9],
+      ["current", 11],
+      ["previous", 10],
+      ["older", 9],
       ["older", 8],
       ["older", 7.1],
       ["older", 7],
@@ -70,10 +71,11 @@ describe("holdersOf", () => {
       ["older", 3],
       ["wallet", null],
     ]);
-    expect(h[0]!.address).toBe(getAddress("0xB14559a5Ac30ad90B47C30A7E102DfA40f1E6c3B"));
-    expect(h[1]!.address).toBe(getAddress("0x1B0F86feC1651b83A8d99AfFA677a78Fd214a92E"));
-    expect(h[2]!.address).toBe(getAddress("0xcf29Ee7592dDb1E5F422E1F5963DF40a597550e2"));
-    expect(h[3]!.address).toBe(getAddress("0xb36a94fB7bCfBf1ccD10C96C5E2e44BFfEcA59E3"));
+    expect(h[0]!.address).toBe(getAddress("0x17956B3aeb8720863b1aEc171976bf3f92A7f178"));
+    expect(h[1]!.address).toBe(getAddress("0xB14559a5Ac30ad90B47C30A7E102DfA40f1E6c3B"));
+    expect(h[2]!.address).toBe(getAddress("0x1B0F86feC1651b83A8d99AfFA677a78Fd214a92E"));
+    expect(h[3]!.address).toBe(getAddress("0xcf29Ee7592dDb1E5F422E1F5963DF40a597550e2"));
+    expect(h[4]!.address).toBe(getAddress("0xb36a94fB7bCfBf1ccD10C96C5E2e44BFfEcA59E3"));
     expect(h.at(-1)).toEqual({ role: "wallet", address: owner, version: null, factory: null });
   });
 
@@ -98,7 +100,7 @@ describe("readHoldings", () => {
 
     expect(n!.current.ref.role).toBe("current");
     expect(n!.current.position.collateral).toBe(1n);
-    expect(n!.current.holder).toMatchObject({ kind: "account", address: current, deployed: true, version: 10 });
+    expect(n!.current.holder).toMatchObject({ kind: "account", address: current, deployed: true, version: 11 });
     expect(n!.others.map((o) => [o.ref.role, o.position.collateral])).toEqual([["wallet", 12n * 10n ** 18n]]);
     expect(n!.others[0]!.holder).toEqual({ kind: "wallet", address: owner });
     expect(n!.others[0]!.tradeFeeBps).toBe(0);
@@ -106,7 +108,7 @@ describe("readHoldings", () => {
     expect(m!.current.position.collateral).toBe(0n);
     const old = m!.others[0]!;
     expect(old.ref.role).toBe("previous");
-    expect(old.holder).toMatchObject({ kind: "account", address: previous, deployed: true, previous: true, version: 9 });
+    expect(old.holder).toMatchObject({ kind: "account", address: previous, deployed: true, previous: true, version: 10 });
     // The previous factory's own fee, not a hard-coded 0.
     expect(old.tradeFeeBps).toBe(7);
     expect(old.position.debt).toBeGreaterThan(0n);
@@ -172,7 +174,7 @@ describe("a holder that isn't deployed", () => {
   });
 
   it("deploys the current account on its first trade", () => {
-    const account: AccountHolder = { kind: "account", address: current, deployed: false, version: 10 };
+    const account: AccountHolder = { kind: "account", address: current, deployed: false, version: 11 };
     const ctx = { deployment: d, market: nvda, account };
     for (const tx of [accountRepayTx(ctx, repayClose), accountSupplyCollateralTx(ctx, 1n), accountMigrateTx(ctx, owner)]) {
       expect(tx.to).toBe(d.accounts!.factory);

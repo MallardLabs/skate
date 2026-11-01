@@ -16,13 +16,18 @@ export const rawDeployments: RawDeployment[] = [
     "usdg": "0x17BEC468DE58279d5e8Fc73b27913dcD9F88C184",
     "usdgFeed": "0xFae9CB07598c5693fb73940AD0A7aDC23F6e6c92",
     "keeper": "0xed2F6344889DcFeCd9E56cA536035C300c8F00eb",
-    "accountFactory": "0xb6Bf656C454761613Ce2B86a5C785f8196957583",
-    "accountImplementation": "0x8C3D36AEa7CcD707fC0FEF5b2edd7BC76A2d4466",
-    "previousAccountFactory": "0xE21D48b6a135DC56a45CF584925b783e7357205b",
-    "previousAccountImplementation": "0x0AE76B33445263A4A45f1EE35fFE77859169060e",
-    "accountVersion": 10,
-    "previousAccountVersion": 9,
+    "accountFactory": "0x18F3F0AeD3826FF9F544EC79AA3C334CB0458FF3",
+    "accountImplementation": "0xF1B6C5fe71273eAC4Dd3D7c1E169D9639550B1b6",
+    "previousAccountFactory": "0xb6Bf656C454761613Ce2B86a5C785f8196957583",
+    "previousAccountImplementation": "0x8C3D36AEa7CcD707fC0FEF5b2edd7BC76A2d4466",
+    "accountVersion": 11,
+    "previousAccountVersion": 10,
     "olderAccountFactories": [
+      {
+        "factory": "0xE21D48b6a135DC56a45CF584925b783e7357205b",
+        "implementation": "0x0AE76B33445263A4A45f1EE35fFE77859169060e",
+        "version": 9
+      },
       {
         "factory": "0x4C6ae21e12f2962DC74b03469b57F8f1D591C9cE",
         "implementation": "0x35b79450E94573BE415A6203dC98A7619B170667",
@@ -59,7 +64,9 @@ export const rawDeployments: RawDeployment[] = [
         "version": 3
       }
     ],
-    "vaultRouter": "0xbF8e32AC2c84f062D3910141a586327E38BBc8B1",
+    "vaultRouter": "0x571a3EEA7022157d1b5c8E91698e9f184942648C",
+    "vaultRouterPull": true,
+    "loanDecimals": 6,
     "markets": [
       {
         "symbol": "cbBTC",
@@ -147,14 +154,21 @@ export const rawDeployments: RawDeployment[] = [
     "usdg": "0xFae9CB07598c5693fb73940AD0A7aDC23F6e6c92",
     "usdgFeed": "0x06616060B6Ca48Cf23Ee8e8324e032d59A9A79E0",
     "keeper": "0xed2F6344889DcFeCd9E56cA536035C300c8F00eb",
-    "accountFactory": "0x91bb0794076E665123a6171dF79307DFDF61afb7",
-    "accountImplementation": "0x4CD50c9F3fFaa922F37A748a49dEe9FCEbdAF049",
-    "previousAccountFactory": "0xCC5DDf49e8d8Aa7D224867dAA76B0771Facac012",
-    "previousAccountImplementation": "0x4F1183215465C4796DE8c7a894Da90E7e9ec9e66",
-    "accountVersion": 10,
-    "previousAccountVersion": 9,
-    "olderAccountFactories": [],
+    "accountFactory": "0xAa13BA7197da8663e576369fDe2aD678c972d3F0",
+    "accountImplementation": "0xD7b24C4C62d7EaaC6BB21F76197C1FB0d8ADf754",
+    "previousAccountFactory": "0x91bb0794076E665123a6171dF79307DFDF61afb7",
+    "previousAccountImplementation": "0x4CD50c9F3fFaa922F37A748a49dEe9FCEbdAF049",
+    "accountVersion": 11,
+    "previousAccountVersion": 10,
+    "olderAccountFactories": [
+      {
+        "factory": "0xCC5DDf49e8d8Aa7D224867dAA76B0771Facac012",
+        "implementation": "0x4F1183215465C4796DE8c7a894Da90E7e9ec9e66",
+        "version": 9
+      }
+    ],
     "vaultRouter": null,
+    "loanDecimals": 6,
     "loanSymbol": "USDC",
     "faucet": "0x17BEC468DE58279d5e8Fc73b27913dcD9F88C184",
     "mirrorRouter": "0xE27de4ab63340f5404B2c332CfEDA104be0E6e3A",

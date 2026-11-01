@@ -74,8 +74,19 @@ interface Proxy {
  * A client whose getLogs serves AnswerUpdated logs from `logs`, recording each queried range. `proxies` are feeds shaped
  * like Chainlink's proxy: they log nothing themselves and name their aggregators.
  */
-function fakeClient(logs: Record<string, FeedUpdate[]>, archive: Record<string, bigint> = {}, proxies: Record<string, Proxy> = {}) {
+function fakeClient(
+  logs: Record<string, FeedUpdate[]>,
+  archive: Record<string, bigint> = {},
+  proxies: Record<string, Proxy> = {},
+  /** decimals() by address; 8 for anything not listed. */
+  decimals: Record<string, number> = {},
+) {
   const queries: { feed: string; from: bigint; to: bigint }[] = [];
+  // Each source's rounds count up from 1 in block order, as an aggregator's do.
+  const rounds = (a: string) =>
+    [...(logs[a] ?? [])]
+      .sort((x, y) => (x.blockNumber < y.blockNumber ? -1 : x.blockNumber > y.blockNumber ? 1 : x.logIndex - y.logIndex))
+      .map((u, i) => ({ ...u, roundId: BigInt(i + 1) }));
   const immutables: Record<string, Address | bigint> = {
     BASE_VAULT: ZERO,
     QUOTE_VAULT: ZERO,
@@ -86,16 +97,25 @@ function fakeClient(logs: Record<string, FeedUpdate[]>, archive: Record<string, 
     SCALE_FACTOR: nvda.scaleFactor,
   };
   const client = {
-    async getLogs({ address, fromBlock, toBlock }: { address: Address | Address[]; fromBlock: bigint; toBlock: bigint }) {
+    async getBlockNumber() {
+      return 3_000_000n;
+    },
+    async getLogs({
+      address,
+      fromBlock,
+      toBlock,
+      args,
+    }: { address: Address | Address[]; fromBlock: bigint; toBlock: bigint; args?: { roundId?: bigint } }) {
       if (toBlock - fromBlock + 1n > LOG_RANGE) throw new Error("range too wide");
       // As Robinhood Chain's public RPC: a list of addresses only over 100,000 blocks at most.
       if (Array.isArray(address) && toBlock - fromBlock + 1n > 100_000n) throw new Error("send one value per position");
       const addresses = Array.isArray(address) ? address : [address];
       for (const feed of addresses) queries.push({ feed, from: fromBlock, to: toBlock });
       return addresses
-        .flatMap((a) => logs[a] ?? [])
+        .flatMap(rounds)
         .filter((u) => u.blockNumber >= fromBlock && u.blockNumber <= toBlock)
-        .map((u) => ({ blockNumber: u.blockNumber, logIndex: u.logIndex, args: { current: u.answer } }));
+        .filter((u) => args?.roundId === undefined || u.roundId === args.roundId)
+        .map((u) => ({ blockNumber: u.blockNumber, logIndex: u.logIndex, args: { current: u.answer, roundId: u.roundId } }));
     },
     async readContract({
       address,
@@ -104,6 +124,7 @@ function fakeClient(logs: Record<string, FeedUpdate[]>, archive: Record<string, 
       blockNumber,
     }: { address: Address; functionName: string; args?: readonly unknown[]; blockNumber?: bigint }) {
       const proxy = proxies[address];
+      if (functionName === "decimals") return decimals[address] ?? 8;
       if (functionName === "aggregator" || functionName === "phaseId" || functionName === "phaseAggregators") {
         // A plain feed (SkateMockFeed) has none of these.
         if (!proxy) throw new Error("execution reverted");
@@ -176,6 +197,39 @@ describe("readFeedAnswers", () => {
     expect(got.get(1_999_999n)).toBe(139n);
     expect(got.get(450_000n)).toBe(119n);
     expect(new Set(queries.map((q) => q.feed))).toEqual(new Set([AGG, OLD_AGG]));
+  });
+
+  // D-13 (2026-10-29 final audit): every phase's logs were merged as if each answered in the proxy's decimals and
+  // was the one the proxy read at every block.
+  const AGG = "0x00000000000000000000000000000000000000dd" as Address;
+  const OLD_AGG = "0x00000000000000000000000000000000000000ee" as Address;
+  const proxy = { [NVDA_FEED]: { aggregator: AGG, phases: [OLD_AGG, AGG] } };
+
+  it("leaves out a phase whose decimals aren't the proxy's", async () => {
+    const { client } = fakeClient({ [OLD_AGG]: updates.slice(0, 40), [AGG]: updates.slice(40) }, {}, proxy, { [OLD_AGG]: 18 });
+    const got = await readFeedAnswers(client, NVDA_FEED, [2_010_000n, 450_000n], 0n);
+    expect(got.get(2_010_000n)).toBe(203n);
+    // 119 from an 18-decimal aggregator would read as 1e10 times too small against an 8-decimal SCALE_FACTOR.
+    expect(got.has(450_000n)).toBe(false);
+  });
+
+  it("stops counting an earlier phase at the next phase's first round, though it keeps publishing", async () => {
+    // The old aggregator goes on answering 900, 901, ... halfway between the new one's rounds.
+    const stale = Array.from({ length: 40 }, (_, i) => up(2_001_300n + BigInt(i) * 2600n, 900n + BigInt(i)));
+    const { client } = fakeClient({ [OLD_AGG]: [...updates.slice(0, 40), ...stale], [AGG]: updates.slice(40) }, {}, proxy);
+    const got = await readFeedAnswers(client, NVDA_FEED, [2_010_000n, 1_999_999n, 450_000n], 0n);
+    expect(got.get(2_010_000n)).toBe(203n); // not the old aggregator's 903 at 2,009,100
+    expect(got.get(1_999_999n)).toBe(139n); // before the switch the old one is the proxy's
+    expect(got.get(450_000n)).toBe(119n);
+  });
+
+  it("drops an earlier phase entirely when the next one started before the range", async () => {
+    const { client } = fakeClient({ [OLD_AGG]: updates, [AGG]: [up(100n, 1n), ...updates.slice(40)] }, {}, proxy);
+    const got = await readFeedAnswers(client, NVDA_FEED, [2_010_000n, 450_000n], 200_000n);
+    expect(got.get(2_010_000n)).toBe(203n);
+    // The old aggregator's 119 at 449,800 came after the new one's first round (block 100): the proxy read the new one,
+    // which has nothing between 200,000 and 450,000.
+    expect(got.has(450_000n)).toBe(false);
   });
 });
 

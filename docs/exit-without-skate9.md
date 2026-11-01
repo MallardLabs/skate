@@ -17,6 +17,7 @@ skate9 account factories, newest first. Your account lives on the version you op
 
 | Version | Factory |
 |---|---|
+| 11 | `0x18F3F0AeD3826FF9F544EC79AA3C334CB0458FF3` |
 | 10 | `0xb6Bf656C454761613Ce2B86a5C785f8196957583` |
 | 9 | `0xE21D48b6a135DC56a45CF584925b783e7357205b` |
 | 8 | `0x4C6ae21e12f2962DC74b03469b57F8f1D591C9cE` |
@@ -29,7 +30,7 @@ skate9 account factories, newest first. Your account lives on the version you op
 | 2 | `0x1F692Bdced1Bb13FC2229396beB0038d05f93C40` |
 | 1 | `0x3CE91564531d1979D3d99d5193dc3A216816e1aC` |
 
-Base Sepolia (84532), the mirror of Base mainnet's stock markets: Morpho `0xfe4d487C871A725C94f9684979c34cf026456d30`, USDC `0xFae9CB07598c5693fb73940AD0A7aDC23F6e6c92`, account factories v10 `0x91bb0794076E665123a6171dF79307DFDF61afb7` and v9 `0xCC5DDf49e8d8Aa7D224867dAA76B0771Facac012`. The calls below work there the same way, with `https://sepolia.base.org` as the RPC and USDC for USDG.
+Base Sepolia (84532), the mirror of Base mainnet's stock markets: Morpho `0xfe4d487C871A725C94f9684979c34cf026456d30`, USDC `0xFae9CB07598c5693fb73940AD0A7aDC23F6e6c92`, account factories v11 `0xAa13BA7197da8663e576369fDe2aD678c972d3F0`, v10 `0x91bb0794076E665123a6171dF79307DFDF61afb7` and v9 `0xCC5DDf49e8d8Aa7D224867dAA76B0771Facac012`. The calls below work there the same way, with `https://sepolia.base.org` as the RPC and USDC for USDG.
 
 Which calls each version has:
 
@@ -47,7 +48,7 @@ Which calls each version has:
 export ETH_RPC_URL=https://rpc.testnet.chain.robinhood.com
 export MORPHO=0x75150280a26Fda23697E4B06fe9DB46A4ce1D2A2
 export USDG=0x17BEC468DE58279d5e8Fc73b27913dcD9F88C184
-export FACTORY=0xb6Bf656C454761613Ce2B86a5C785f8196957583   # your version's factory
+export FACTORY=0x18F3F0AeD3826FF9F544EC79AA3C334CB0458FF3   # your version's factory
 export ME=0xYourWallet
 
 # Your account is a fixed address per wallet and factory. It exists if it has code.
@@ -64,7 +65,7 @@ cast call $MORPHO "position(bytes32,address)(uint256,uint128,uint128)" $ID $ACCO
 export SHARES=<borrow shares>
 
 # Its debt in USDG units (6 decimals) and the collateral's oracle value. Any version's account works here.
-cast call 0xb6Bf656C454761613Ce2B86a5C785f8196957583 "health((address,address,address,address,uint256),address)(uint256,uint256)" "$MP" $ACCOUNT
+cast call 0x18F3F0AeD3826FF9F544EC79AA3C334CB0458FF3 "health((address,address,address,address,uint256),address)(uint256,uint256)" "$MP" $ACCOUNT
 ```
 
 `health` reads Morpho's last stored totals, so the debt grows a little by the time you send. Pull a bit more than it shows: what a repay doesn't use comes back.
@@ -107,7 +108,11 @@ cast send $ACCOUNT "reduce(((address,address,address,address,uint256),uint256,ui
 
 In order: borrow shares to burn, collateral to sell, the least USDG the sale must return, how far under the oracle value it may fill (in bps, at most 2,000), whether to send what's left to your wallet, a deadline (unix seconds), and the route. For Uniswap's UniversalRouter the route is `(router, router, true, <execute calldata>)`: the account sends the collateral to the router first, then calls it. Building that calldata by hand is fiddly; the repay paths need none.
 
+Anyone can leave collateral in the router, and a sale that settles the router's whole balance sells it too, which can drag the sale under the route's per-unit price floor. So settle exactly what the account sends and sweep the rest back to the account, as the app does for a partial sale. A whole account close settles the balance, so the app first sweeps the router to your wallet (anyone can).
+
 A sale must fill at the oracle value less your limit. If the oracle price sticks far above the market (a frozen feed), no route can meet that and `reduce` reverts. Repaying from your wallet doesn't depend on it.
+
+If the oracle can't price the sale at all (it reverts or answers zero), a version 9 or later account still sells the whole position: every borrow share and all the collateral (`$(cast max-uint)` for both, as above). It takes skate9's fee in collateral first, and only `$MIN_OUT` and the route's own limits bound the sale. A partial sale reverts, since Morpho checks the position's health with the oracle while any debt is left. The app offers this as Sell all on a market with no price, beside Repay and close.
 
 ## 5. Withdraw, sell, repay
 
@@ -156,7 +161,7 @@ cast call $ACCOUNT "successor()(address)"
 cast send $ACCOUNT "revokeSuccessor()" --account me
 ```
 
-Do it after the last market has moved; until then each market needs it. From version 9, anyone can send it once skate9's factory no longer names that successor.
+Do it after the last market has moved; until then each market needs it. The permission covers every market of the old account and stays on until you send this: no account version takes it back on its own. The app offers it in Portfolio once the old account is empty. From version 9, anyone can send it once skate9's factory no longer names that successor.
 
 ## 10. Tokens left in the account
 
@@ -170,5 +175,6 @@ cast send $ACCOUNT "sweep(address)" $TOKEN --account me
 
 - **The chain.** Every exit needs Robinhood Chain to include your transaction.
 - **A stuck price.** Blocks selling (`reduce`), not repaying.
+- **Collateral left in the router.** Can block a sale that settles the router's whole balance until someone sweeps it out. Not repaying.
 - **skate9's factory owner.** It can drop a swap router at once, which stops `reduce` through it. It can't stop `repay`, withdrawals, `cancelOrder`, `setTrims` or `sweep`.
 - **A new wallet.** Your account belongs to the wallet that created it, for good. To move a position to another wallet, close it and open it again from the new wallet, paying fees and swap costs both ways.

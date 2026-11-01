@@ -3,7 +3,9 @@ import { MARKETS, parseAssets, SUPPORTED_ASSETS } from '../src/assets';
 import { cached, clearMemoryCache, type WaitUntil } from '../src/cache';
 import { CURRENT_FAIL_S, getFunding, HISTORY_FAIL_S, historyAprs, venueFunding } from '../src/funding';
 import { HOUR_MS } from '../src/funding/math';
+import { binance, INTERVAL_UNKNOWN_NOTE } from '../src/venues/binance';
 import type { VenueAdapter } from '../src/venues/types';
+import binancePremiumNvda from './fixtures/binance-premium-NVDA.json';
 
 function fakeAdapter(overrides: Partial<VenueAdapter> = {}): VenueAdapter {
   return {
@@ -279,5 +281,53 @@ describe('cached: stale-while-revalidate', () => {
     const load = async () => ++calls;
     expect(await cached('swr-old', 0, load, { ctx: ctxWith().ctx })).toBe(1);
     expect(await cached('swr-old', 0, load, { ctx: ctxWith().ctx })).toBe(2); // no staleSeconds: blocking load
+  });
+});
+
+describe("a row whose current call failed (2026-10-29 D-22)", () => {
+  it('shows the interval its history settles at, not the venue default', async () => {
+    const v = await venueFunding(
+      fakeAdapter({
+        fetchCurrent: async () => {
+          throw new Error('busy');
+        },
+        fetchHistory: async (_m, _start, end) => ({
+          points: Array.from({ length: 90 }, (_, i) => ({ time: end - i * 4 * HOUR_MS - 1000, rate: 0.0001 })),
+          intervalHours: 4,
+        }),
+      }),
+      'NVDA',
+      { symbol: 'NVDAUSDT' },
+    );
+    expect(v.currentApr).toBeNull();
+    expect(v.intervalHours).toBe(4);
+  });
+});
+
+describe("a binance row whose /fundingInfo failed (2026-10-29 D-05 residual)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('shows and steps by the interval its history settles at, not the 8h default', async () => {
+    const nft = binancePremiumNvda.nextFundingTime;
+    const now = nft + HOUR_MS; // the cached nextFundingTime has passed, so it's rolled forward
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    // A 4h symbol: settlements every 4h over the last 30 days.
+    const rows = Array.from({ length: 180 }, (_, i) => ({
+      symbol: 'NVDAUSDT',
+      fundingTime: nft - (179 - i) * 4 * HOUR_MS,
+      fundingRate: '0.0001',
+      rateType: 'Regular',
+    }));
+    vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.includes('/premiumIndex')) return Response.json(binancePremiumNvda);
+      if (url.includes('/fundingRate')) return Response.json(rows);
+      return new Response('busy', { status: 503 }); // /fundingInfo
+    });
+    const v = await venueFunding(binance, 'NVDA', { symbol: 'NVDAUSDT' });
+    expect(v.currentApr).toBeNull();
+    expect(v.notes).toContain(INTERVAL_UNKNOWN_NOTE);
+    expect(v.intervalHours).toBe(4);
+    expect(v.nextFundingTime).toBe(nft + 4 * HOUR_MS);
   });
 });

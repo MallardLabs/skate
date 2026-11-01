@@ -1,4 +1,15 @@
-import { concat, encodeFunctionData, getContractAddress, keccak256, maxUint256, pad, type Address, type Hex, type PublicClient } from "viem";
+import {
+  concat,
+  encodeAbiParameters,
+  encodeFunctionData,
+  getContractAddress,
+  keccak256,
+  maxUint256,
+  pad,
+  type Address,
+  type Hex,
+  type PublicClient,
+} from "viem";
 import {
   accountAbi,
   accountAbiV71,
@@ -7,6 +18,7 @@ import {
   mirrorRouterAbi,
   morphoAbi,
   tokenAbi,
+  universalRouterAbi,
   vaultRouterAbi,
   type AccountVersion,
 } from "./abis";
@@ -14,7 +26,7 @@ import type { DeleverageArgs, OpenArgs, RepayArgs, SignedAuthorization } from ".
 import type { AccountsDeployment, SkateDeployment, SkateMarket } from "./deployments";
 import { ORACLE_PRICE_SCALE } from "./math";
 import { planRepayClose } from "./plan";
-import type { MarketSnapshot, UserPosition } from "./reads";
+import type { AnyMarketSnapshot, UserPosition } from "./reads";
 import { assertSkatePool, encodeRouterSwap, MAX_BUY_TOLERANCE_BPS, MAX_SELL_TOLERANCE_BPS, type SwapBounds } from "./swap";
 
 /**
@@ -96,22 +108,53 @@ export interface SwapLeg {
 const ZERO_ADDRESS: Address = "0x0000000000000000000000000000000000000000";
 
 /**
- * The market's own Uniswap v4 pool through UniversalRouter, paying `recipient` (the account). The router's own
- * minimum, per-hop oracle floor and deadline still apply, on top of the account's check.
+ * The market's own Uniswap v4 pool through UniversalRouter, paying `recipient` (the account). The route settles exactly
+ * `amountIn`, the plan's `routeIn`, so nothing else parked in the router joins it, and sweeps any of the input the
+ * router still holds back to the account, which refunds it to its owner (encodeRouterSwap): a buy, and a partial sale.
+ * Only a whole close passes maxUint256 and settles the router's balance: the account decides how much it sells when
+ * the close lands (after a trim, or less its fee in collateral when the oracle can't price it). Collateral parked in
+ * the router is then sold with it and counts toward the per-unit floor, so the app sweeps it to the wallet first
+ * (sweepRouterTx). The router's own minimum, per-hop floor and deadline still apply, on top of the account's check.
  */
-export function uniswapLeg(d: SkateDeployment, m: SkateMarket, tokenIn: Address, recipient: Address, b: SwapBounds): SwapLeg {
+export function uniswapLeg(
+  d: SkateDeployment,
+  m: SkateMarket,
+  tokenIn: Address,
+  recipient: Address,
+  b: SwapBounds,
+  amountIn: bigint,
+): SwapLeg {
   assertSkatePool(m);
   if (b.minAmountOut <= 0n || b.minPriceX36 <= 0n) throw new Error("Swap has no price floor");
   if (b.deadline <= 0n) throw new Error("Swap has no deadline");
-  return { target: d.uniswap.universalRouter, spender: ZERO_ADDRESS, prefund: true, data: encodeRouterSwap(m.pool, tokenIn, recipient, b) };
+  const selling = tokenIn.toLowerCase() === m.collateral.address.toLowerCase();
+  // A buy's amount is always known: the account checks what it gets against the oracle value of what it put in, which
+  // a whole-balance settle could inflate with someone else's tokens.
+  if (!selling && amountIn === maxUint256) throw new Error("A buy needs the exact amount it swaps");
+  return {
+    target: d.uniswap.universalRouter,
+    spender: ZERO_ADDRESS,
+    prefund: true,
+    data: encodeRouterSwap(m.pool, tokenIn, recipient, b, amountIn),
+  };
 }
+
+/**
+ * Whether a `version` account pays the vault router by approval (the router pulls exactly what the account sold, and
+ * maxUint256 is the whole approval): from v11, on a deployment whose router pulls (`vaultRouterPull`). Older accounts
+ * prefund it, as they do any router.
+ */
+export const vaultRouterPulls = (d: Pick<SkateDeployment, "vaultRouterPull" | "accounts">, version?: AccountVersion | null): boolean =>
+  !!d.vaultRouterPull && (version ?? d.accounts?.version ?? 0) >= 11;
 
 /**
  * A vault market's own vault through SkateVaultRouter, paying `recipient` (the account): deposit `amountIn` of the loan
  * token for shares, or redeem `amountIn` shares for the loan token, at the vault's rate. `amountIn` must be exactly
  * what the account sends the route (the plan's `routeIn`): the router spends that and returns any more. It refuses
  * less than `minOut`; the account checks the oracle bounds on top, as for a pool. Vaults have no deadline of their
- * own: the account's applies.
+ * own: the account's applies. A v11 account (`version`, default the deployment's current one) approves the router,
+ * which pulls exactly that, so a whole close (maxUint256) sells what the account sold and nothing parked in the
+ * router (vaultRouterPulls); an older one prefunds it.
  */
 export function vaultLeg(
   d: SkateDeployment,
@@ -120,6 +163,7 @@ export function vaultLeg(
   recipient: Address,
   amountIn: bigint,
   minOut: bigint,
+  version?: AccountVersion | null,
 ): SwapLeg {
   if (!m.vault) throw new Error(`${m.symbol} isn't a vault market`);
   if (!d.vaultRouter) throw new Error("This deployment has no vault router");
@@ -132,6 +176,7 @@ export function vaultLeg(
     functionName: selling ? "redeem" : "deposit",
     args: [m.collateral.address, recipient, amountIn, minOut],
   });
+  if (vaultRouterPulls(d, version)) return { target: d.vaultRouter, spender: d.vaultRouter, prefund: false, data };
   return { target: d.vaultRouter, spender: ZERO_ADDRESS, prefund: true, data };
 }
 
@@ -166,7 +211,8 @@ export function mirrorRouterLeg(
 
 /**
  * The route for any market: its vault (vaultLeg), the mirror router on a mirror deployment (mirrorRouterLeg), or its
- * Uniswap pool (uniswapLeg). The vault and the mirror router need `amountIn`, the plan's `routeIn`.
+ * Uniswap pool (uniswapLeg). Each needs `amountIn`, the plan's `routeIn`: exactly what the account sends the route.
+ * `version` is the account's (default: the deployment's current one), which decides how it pays the vault router.
  */
 export function marketLeg(
   d: SkateDeployment,
@@ -175,11 +221,44 @@ export function marketLeg(
   recipient: Address,
   b: SwapBounds,
   amountIn?: bigint,
+  version?: AccountVersion | null,
 ): SwapLeg {
-  if (!m.vault && !d.mirrorRouter) return uniswapLeg(d, m, tokenIn, recipient, b);
   if (amountIn === undefined) throw new Error(`${m.symbol} needs the amount the account sends its route`);
+  if (!m.vault && !d.mirrorRouter) return uniswapLeg(d, m, tokenIn, recipient, b, amountIn);
   if (!m.vault) return mirrorRouterLeg(d, m, tokenIn, recipient, amountIn, b);
-  return vaultLeg(d, m, tokenIn, recipient, amountIn, b.minAmountOut);
+  return vaultLeg(d, m, tokenIn, recipient, amountIn, b.minAmountOut, version);
+}
+
+/** UniversalRouter's SWEEP command (Commands.sol). */
+const ROUTER_SWEEP: Hex = "0x04";
+
+/**
+ * UniversalRouter's balance of `m`'s collateral: someone's tokens parked there, which a whole account close (the one
+ * sale that settles the router's balance) would sell along with the position, where they can drag the sale's average
+ * price under its per-unit floor and revert it. 0 for a market that doesn't sell through UniversalRouter (a vault
+ * market, any market on a mirror deployment). Read it before a whole close and, if it's more than 0, send
+ * sweepRouterTx first.
+ */
+export async function readRouterCollateral(
+  client: PublicClient,
+  d: Pick<SkateDeployment, "uniswap" | "mirrorRouter">,
+  m: SkateMarket,
+): Promise<bigint> {
+  if (m.vault || d.mirrorRouter) return 0n;
+  return client.readContract({ address: m.collateral.address, abi: tokenAbi, functionName: "balanceOf", args: [d.uniswap.universalRouter] });
+}
+
+/**
+ * Sweep UniversalRouter's whole balance of `m`'s collateral to `to` (the user's wallet), sent from the wallet before a
+ * whole close when readRouterCollateral finds any. Anyone may sweep the router, so whoever parked it there loses it to
+ * the first sweeper; this makes that the user. `deadline` is the router's (default: none).
+ */
+export function sweepRouterTx(d: Pick<SkateDeployment, "uniswap">, m: SkateMarket, to: Address, deadline: bigint = maxUint256): TxRequest {
+  const sweep = encodeAbiParameters([{ type: "address" }, { type: "address" }, { type: "uint256" }], [m.collateral.address, to, 0n]);
+  return {
+    to: d.uniswap.universalRouter,
+    data: encodeFunctionData({ abi: universalRouterAbi, functionName: "execute", args: [ROUTER_SWEEP, [sweep], deadline] }),
+  };
 }
 
 /** A placeholder for actions with nothing to swap (the account never calls it). */
@@ -323,7 +402,7 @@ export function accountOpenTx(ctx: AccountContext, a: AccountOpenArgs, maxLossBp
           minAmountOut: a.minCollateralOut,
           minPriceX36: a.minPriceX36,
           deadline: a.deadline,
-        }, a.routeIn));
+        }, a.routeIn, version));
   return viaAccount(d, account, encodeOpen(version, m, a, routeTolerance(m, maxLossBps, "buy"), swap));
 }
 
@@ -338,10 +417,14 @@ export function accountReduceTx(ctx: AccountContext, a: DeleverageArgs, maxLossB
   // can shrink (DOS-4, A:F-08). The absolute minimum, sized on the balance at planning, would then refuse the close,
   // so it drops to 1 (routers refuse 0) and the bound goes per unit instead: on a pool, the planned minimum over the
   // planned amount, as the router's per-hop price floor (never under the plan's oracle floor); on a vault, which sells
-  // at the rate its oracle reads, the account's own floor at the oracle price on what it actually sells. The vault
-  // router takes the whole balance (maxUint256). The account still needs the proceeds to cover the debt.
+  // at the rate its oracle reads, the account's own floor at the oracle price on what it actually sells. The routes
+  // take whatever the account sends (maxUint256): UniversalRouter settles its own whole balance, so collateral parked
+  // there is sold too and counts toward the per-unit floor, which it can drag under (2026-10-29 final F-02: the app
+  // sweeps the router to the wallet first, sweepRouterTx). The vault router pulls exactly what a v11 account sold, and
+  // redeems all it holds for an older one. The account still needs the proceeds to cover the debt. A partial sale's
+  // amount is known: its route settles exactly that and sweeps the rest back to the account.
   const whole = a.collateralToSell === maxUint256;
-  const routeIn = whole ? maxUint256 : a.routeIn;
+  const routeIn = whole ? maxUint256 : (a.routeIn ?? a.collateralToSell);
   const minLoanOut = whole ? 1n : a.minLoanOut;
   let minPriceX36 = a.minPriceX36;
   if (whole && !m.vault) {
@@ -355,7 +438,7 @@ export function accountReduceTx(ctx: AccountContext, a: DeleverageArgs, maxLossB
       minAmountOut: minLoanOut,
       minPriceX36,
       deadline: a.deadline,
-    }, routeIn);
+    }, routeIn, holderVersion(d, account));
   const data = encodeFunctionData({
     abi: accountAbi,
     functionName: "reduce",
@@ -403,13 +486,13 @@ export const accountWithdrawTx = (ctx: AccountContext, amount: bigint): TxReques
  */
 export function frozenAccountExitTxs(
   ctx: AccountContext,
-  snap: Pick<MarketSnapshot, "market" | "oraclePrice" | "accountVersion">,
+  snap: Pick<AnyMarketSnapshot, "market" | "oraclePrice" | "accountVersion">,
   position: UserPosition,
 ): TxRequest[] {
   const { deployment: d, market: m, account } = ctx;
   const txs: TxRequest[] = [];
   if (position.borrowShares > 0n) {
-    const pull = planRepayClose({ snap: snap as MarketSnapshot, position }).args.pull;
+    const pull = planRepayClose({ snap: snap as AnyMarketSnapshot, position }).args.pull;
     txs.push({ to: m.loan.address, data: encodeFunctionData({ abi: tokenAbi, functionName: "approve", args: [d.morpho, pull] }) });
     txs.push({
       to: d.morpho,
@@ -475,7 +558,10 @@ export function authorizeSuccessorTx(previous: Address, next: Address): TxReques
 /** Step 2, once per market: the new account moves the old account's position in (see accountMigrateTx). */
 export const moveFromPreviousTx = (ctx: AccountContext, previous: Address): TxRequest => accountMigrateTx(ctx, previous);
 
-/** Take back a successor's permission on a current-version account (the owner, or the successor once it's done). */
+/**
+ * Take back the successor's Morpho permission on `account`: the owner sends it once every position has moved (no
+ * account version takes its own grant back), or anyone once the factory stops naming that successor.
+ */
 export function revokeSuccessorTx(account: Address): TxRequest {
   return { to: account, data: encodeFunctionData({ abi: accountAbi, functionName: "revokeSuccessor" }) };
 }

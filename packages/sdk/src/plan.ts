@@ -4,7 +4,17 @@ import type { AccountOpenArgs } from "./account";
 import type { DeleverageArgs, RepayArgs } from "./bundles";
 import { BPS, collateralValue, leverageToBps, mulDivDown, mulDivUp, ORACLE_PRICE_SCALE, toSharesDown, WAD } from "./math";
 import { positionMetrics, type PositionMetrics } from "./position";
-import { FEED_STALE_AFTER_S, poolFeePipsToBps, type MarketSnapshot, type UserPosition } from "./reads";
+import {
+  FEED_STALE_AFTER_S,
+  isPriced,
+  poolFeePipsToBps,
+  PriceUnavailableError,
+  requirePrice,
+  type AnyMarketSnapshot,
+  type MarketSnapshot,
+  type UnpricedMarketSnapshot,
+  type UserPosition,
+} from "./reads";
 import {
   assertWithinOracle,
   DEFAULT_DEADLINE_SECONDS,
@@ -142,24 +152,31 @@ export function worstCaseEquityLossBps(swapToEquity: number, o: ProtectionOption
 
 /**
  * Throws StalePriceError (or, on a delisted market, a plain error) when the price can't be used: the account factory's
- * price guard says so (`openCheck`), or, without one, `priceStale`, or past `maxStalenessSeconds`.
+ * price guard says so (`openCheck`), or, without one, `priceStale`, or past `maxStalenessSeconds`. Any answer of the
+ * open check but "ok" or "stale" (paused, a pool far under the oracle, another refusal, or a check that couldn't be
+ * read) shuts increases whatever age is allowed, each with its own reason. PriceUnavailableError on a market with no
+ * price at all.
  */
 export function assertFreshPrice(
   snap: MarketSnapshot,
   o: Pick<ProtectionOptions, "maxStalenessSeconds"> = {},
   action: "increase" | "reduce" = "increase",
 ): void {
+  requirePrice(snap);
   const age = Math.max(0, Number(snap.timestamp) - snap.priceUpdatedAt);
   const check = snap.openCheck ?? null;
-  // A custom window only changes how old a price may be: a paused or unlisted market stays shut to new money (A:H655).
-  const shut = action === "increase" && (check === "paused" || check === "unlisted");
+  // A custom window only changes how old a price may be: a paused, unlisted, refused or unread market stays shut to new
+  // money (A:H655, 2026-10-29 final F-10, N-4).
+  const shut = action === "increase" && check !== null && check !== "ok" && check !== "stale";
   const blocked =
     shut ||
     (o.maxStalenessSeconds !== undefined ? age > o.maxStalenessSeconds : check !== null ? check !== "ok" : snap.priceStale);
   if (!blocked) return;
   if (check === "unlisted") throw new Error(`${snap.market.symbol} isn't open for new positions.`);
-  const maxAge = o.maxStalenessSeconds ?? (snap.guard?.maxAge[0] || FEED_STALE_AFTER_S);
-  throw new StalePriceError(snap.market.symbol, age, maxAge, action, check === "paused" ? "paused" : "stale");
+  // The chain's own age past which a price looks frozen, not Robinhood Chain's on every chain (2026-10-29 final D-06).
+  const maxAge = o.maxStalenessSeconds ?? (snap.guard?.maxAge[0] || (snap.feedStaleAfterS ?? FEED_STALE_AFTER_S));
+  const reason = check === null || check === "ok" ? "stale" : check;
+  throw new StalePriceError(snap.market.symbol, age, maxAge, action, reason);
 }
 
 /**
@@ -188,7 +205,7 @@ function protection(snap: MarketSnapshot, o: ProtectionOptions, action: "increas
   if (action === "reduce" && maxDeviationBps + slippageBps > MAX_SELL_TOLERANCE_BPS) {
     throw new Error(`Invalid maxOracleDeviationBps: ${maxDeviationBps} plus ${slippageBps} slippage is past ${MAX_SELL_TOLERANCE_BPS} bps`);
   }
-  if (snap.oraclePrice <= 0n) throw new Error("No oracle price");
+  if (!isPriced(snap as AnyMarketSnapshot)) throw new PriceUnavailableError(snap.market.symbol);
 
   if (o.refuseWhenStale ?? action === "increase") assertFreshPrice(snap, o, action);
 
@@ -252,7 +269,7 @@ export function leverageLimits(lltv: bigint) {
 }
 
 export function currentLeverage(snap: MarketSnapshot, pos: UserPosition): number {
-  return positionMetrics(snap.market, pos, snap.oraclePrice).leverage;
+  return positionMetrics(snap.market, pos, requirePrice(snap).oraclePrice).leverage;
 }
 
 export interface IncreasePlan {
@@ -391,8 +408,10 @@ export async function planDecrease(
   const { snap, position, quoter } = p;
   const m = snap.market;
   const guard = protection(snap, p, "reduce");
-  // The sale pays the pool fee and skate9's fee on what it brings back: size it on both.
-  const fee = BPS - ((BPS - poolFeeBps(snap)) * (BPS - guard.tradeFee)) / BPS;
+  // The sale pays the pool's fee on what it sells and skate9's on the more of what it brings back and its oracle
+  // value: the oracle value while the pool's fee keeps the proceeds under it, so both come off that value
+  // (2026-10-29 final D-25).
+  const fee = poolFeeBps(snap) + guard.tradeFee;
   const L = leverageToBps(p.targetLeverage);
 
   const V = collateralValue(position.collateral, snap.oraclePrice);
@@ -592,7 +611,8 @@ const noSwap = { swapCost: 0n, worstCaseSwapCost: 0n, oracleDeviationBps: 0, max
  * skate9's fee (`tradeFeeBps`) in the asset.
  */
 export function planRepayClose(p: {
-  snap: MarketSnapshot;
+  /** A market with no price works too: the close needs none. The fee then has no USDG value to show. */
+  snap: AnyMarketSnapshot;
   position: UserPosition;
   tradeFeeBps?: number;
   /** As in ProtectionOptions: the holder's account version, which rounds the fee. */
@@ -602,7 +622,8 @@ export function planRepayClose(p: {
   if (position.collateral === 0n && position.borrowShares === 0n) throw new Error("No position to close");
   const owes = position.borrowShares > 0n;
   const taken = tradeFee(position.collateral, p.tradeFeeBps ?? 0, feeRoundsUp(p.accountVersion ?? snap.accountVersion));
-  const skateFee = collateralValue(taken, snap.oraclePrice);
+  const price = isPriced(snap) ? snap.oraclePrice : 0n;
+  const skateFee = collateralValue(taken, price);
   return {
     args: {
       // The debt with an accrual buffer.
@@ -615,7 +636,7 @@ export function planRepayClose(p: {
       collateral: 0n,
       debt: 0n,
       ...noSwap,
-      metrics: positionMetrics(snap.market, { collateral: 0n, debt: 0n }, snap.oraclePrice),
+      metrics: positionMetrics(snap.market, { collateral: 0n, debt: 0n }, price),
       ...(skateFee > 0n && { skateFee }),
     },
     returned: position.collateral - taken,
@@ -630,7 +651,8 @@ export function planRepayClose(p: {
  * Repaying is free of skate9's fee.
  */
 export function planRepay(p: { snap: MarketSnapshot; position: UserPosition; repayAssets: bigint }): RepayPlan {
-  const { snap, position, repayAssets } = p;
+  const { position, repayAssets } = p;
+  const snap = requirePrice(p.snap);
   if (repayAssets <= 0n) throw new Error("Nothing to repay");
   if (position.borrowShares === 0n) throw new Error("No debt to repay");
   const all = repayAssets >= position.debt;
@@ -672,7 +694,7 @@ export function planWithdraw(p: {
   const { snap, position, targetLtv } = p;
   if (targetLtv <= 0n || targetLtv >= snap.market.params.lltv) throw new Error(`Invalid target LTV: ${targetLtv}`);
   if (position.collateral === 0n) throw new Error("Nothing to withdraw");
-  if (snap.oraclePrice <= 0n) throw new Error("No oracle price");
+  requirePrice(snap);
   const owes = position.borrowShares > 0n;
   if (owes && snap.trimsUnknown) throw new Error("Couldn't read this market's trims. Try again.");
   if (owes && snap.trims && targetLtv >= snap.trims.preLltv - TRIM_LINE_MARGIN) {
@@ -702,5 +724,100 @@ export function planWithdraw(p: {
     },
     returned: taken - fee,
     closes: !owes,
+  };
+}
+
+/** A whole-position sale on a market with no price (planUnpricedClose). */
+export interface UnpricedClosePlan {
+  /**
+   * reduce's arguments for accountReduceTx (with `maxLossBps`), or buildDeleverageBundle's for a wallet: every unit of
+   * collateral and every share, the route held per unit to `minOut` over `sold` (`minPriceX36`).
+   */
+  args: DeleverageArgs;
+  /**
+   * The account's oracle tolerance: it applies only if the oracle prices the sale again by the time it lands, so it's
+   * the widest an account takes. The quote's floor is the bound either way.
+   */
+  maxLossBps: number;
+  /** Collateral the route sells: the position, less skate9's fee in collateral where the account takes it so. */
+  sold: bigint;
+  /** skate9's fee in collateral (an account from v9 takes it so when it can't price the sale; 0 otherwise). */
+  feeCollateral: bigint;
+  /** skate9's fee from the proceeds (accounts before v9), at the expected fill. */
+  feeLoan: bigint;
+  /** Loan token the quote gives for `sold`, and the least the sale may bring (the quote less slippage). */
+  expectedOut: bigint;
+  minOut: bigint;
+  /** The debt the sale repays, with interest to the snapshot's time. */
+  debt: bigint;
+  /** Loan token back to the wallet once the debt is repaid: expected, and at least. */
+  returned: bigint;
+  minReturned: bigint;
+  closes: true;
+}
+
+/**
+ * Plan selling the whole position on a market whose oracle or feed can't price it (2026-10-29 final F-01). An account
+ * from v9 that can't price a sale takes skate9's fee in collateral, on all of it, before the route runs
+ * (SkateAccount.reduce with fair == 0), and checks only that the proceeds cover the debt; older accounts take theirs
+ * from the proceeds, and a wallet pays none. So the quote is the only bound: the route's per-unit floor is the quote
+ * less slippage over what it sells, and it settles the router's balance as any whole close does (sweep the router to
+ * the wallet first: readRouterCollateral, sweepRouterTx). Send it with accountReduceTx(ctx, plan.args, plan.maxLossBps),
+ * or buildDeleverageBundle for a wallet. Refuses a priced snapshot (planClose is the one, bounded by the oracle too), a
+ * vault market (its router has no per-unit floor) and a sale that wouldn't cover the debt: those close by repaying
+ * from the wallet (planRepayClose).
+ */
+export async function planUnpricedClose(p: {
+  snap: UnpricedMarketSnapshot;
+  position: UserPosition;
+  quoter: Quoter;
+  /** Slippage limit against the quote, in bps (default 30). */
+  slippageBps?: number;
+  /** Seconds from the snapshot's block time until the sale expires (default 600). */
+  deadlineSeconds?: number;
+  /** As in ProtectionOptions: the holder's fee (0, the default, for the wallet) and account version. */
+  tradeFeeBps?: number;
+  accountVersion?: AccountVersion;
+}): Promise<UnpricedClosePlan> {
+  const { snap, position, quoter } = p;
+  const m = snap.market;
+  if (isPriced(snap as AnyMarketSnapshot)) throw new Error(`${m.symbol} has a price: plan its sale with planClose.`);
+  if (m.vault) throw new Error(`${m.symbol} can't be sold without a price. Close by repaying from your wallet.`);
+  if (position.borrowShares === 0n) throw new Error("Nothing owed: take the collateral back instead.");
+  if (position.collateral === 0n) throw new Error("No collateral to sell");
+  const { slippageBps, deadlineSeconds, tradeFeeBps } = protectionInputs(p);
+  const fee = BigInt(tradeFeeBps);
+  const version = p.accountVersion ?? snap.accountVersion;
+  const inCollateral = fee > 0n && (version ?? 0) >= 9;
+  const feeCollateral = inCollateral ? tradeFee(position.collateral, fee, true) : 0n;
+  const sold = position.collateral - feeCollateral;
+  const fromProceeds = (out: bigint) => (inCollateral ? 0n : tradeFee(out, fee, feeRoundsUp(version)));
+  const expectedOut = await quoter.quote(m.pool, m.collateral.address, sold);
+  const minOut = trim(expectedOut, BigInt(slippageBps));
+  if (minOut - fromProceeds(minOut) < bump(position.debt, ACCRUAL_BUFFER_BPS)) {
+    throw new Error("The sale wouldn't cover the debt. Close by repaying from your wallet.");
+  }
+  const minPriceX36 = (minOut * ORACLE_PRICE_SCALE) / sold;
+  if (minPriceX36 === 0n) throw new Error("Swap has no price floor");
+  return {
+    args: {
+      repayShares: position.borrowShares,
+      collateralToSell: maxUint256,
+      minLoanOut: minOut,
+      minPriceX36,
+      deadline: snap.timestamp + BigInt(deadlineSeconds),
+      withdrawRest: false,
+      routeIn: sold,
+    },
+    maxLossBps: MAX_SELL_TOLERANCE_BPS,
+    sold,
+    feeCollateral,
+    feeLoan: fromProceeds(expectedOut),
+    expectedOut,
+    minOut,
+    debt: position.debt,
+    returned: expectedOut - fromProceeds(expectedOut) - position.debt,
+    minReturned: minOut - fromProceeds(minOut) - position.debt,
+    closes: true,
   };
 }

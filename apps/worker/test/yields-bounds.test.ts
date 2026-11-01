@@ -24,6 +24,7 @@ function mainnet(rpcs: Record<string, { vsr?: bigint; latest?: Round; monthAgo?:
     if (!rpc) throw new Error(`unexpected fetch ${url}`);
     const body = JSON.parse(String(init?.body));
     const one = (c: { id: number; method: string; params: [{ data: Hex }] }) => {
+      if (c.method === 'eth_chainId') return { jsonrpc: '2.0', id: c.id, result: '0x1237' }; // Robinhood Chain, 4663
       if (c.method === 'eth_getBlockByNumber') {
         return { jsonrpc: '2.0', id: c.id, result: { number: '0x1', hash: `0x${'ab'.repeat(32)}`, timestamp: `0x${BLOCK_TS.toString(16)}`, transactions: [] } };
       }

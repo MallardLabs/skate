@@ -136,9 +136,18 @@ abstract contract V9PoolGuardBase is SkateAccountV5Base {
         factory.setGuard(mp(), accountGuard(market(NVDA)), _key());
     }
 
-    /// @dev The loosest guard v9 accepts on NVDA: every feed at MAX_PRICE_AGE, no premium, no pool, no session.
+    /// @dev The loosest guard v9 accepts on NVDA: every feed at MAX_PRICE_AGE, no premium, no pool, no session. From
+    /// v11 a guard that drops the pool a live order was placed under ends that order at its next fill.
     function _loosest() internal view returns (SkateAccountFactory.Guard memory) {
         return testGuard(mp(), 1e6);
+    }
+
+    /// @dev The loosest guard that keeps NVDA's pool (v11: one that keeps live orders): every feed at MAX_PRICE_AGE,
+    /// the highest premium, no session.
+    function _loosestOnPool() internal view returns (SkateAccountFactory.Guard memory g) {
+        g = testGuard(mp(), 1e6);
+        g.maxPremiumBps = uint16(factory.MAX_PREMIUM_BPS());
+        g.poolId = _poolId();
     }
 
     /// @dev The production guard, then 40k USDG at 3x in 4 chunks (3 left to the keeper at a 1% tolerance).
@@ -588,13 +597,18 @@ contract V9GuardSnapshotTest is V9PoolGuardBase {
         assertEq(factory.guardAt(_id(), placedUnder - 1).poolId, _poolId(), "the placement guard is kept");
         // The guard in force alone would pass the owner's own buy...
         assertEq(uint256(factory.checkOpen(mp())), 0);
-        // ...but the live order's fills are held to the guard it was placed under (only that one has a pool).
+        // ...but the live order never fills under it: dropping the pool the order was placed under ends the order at
+        // the rogue keeper's diverting fill (v11; v9 and v10 held the fill to the placement pool and reverted), and
+        // its deposit goes back to the owner.
+        uint256 reserve = account().reserved(address(d.usdg));
+        uint256 wallet = usdg().balanceOf(user);
+        uint256 held = pos(NVDA, acct).collateral;
         s = _divert(accountIn, floor, rogue);
         vm.prank(rogue, rogue);
-        vm.expectRevert(SkateAccountFactory.PoolBelowOracle.selector);
-        account().fillChunk(_id(), 1, s);
-        _honestFillReverts(rogue, abi.encodeWithSelector(SkateAccountFactory.PoolBelowOracle.selector));
-        assertEq(orderOf(_id()).chunksLeft, 3, "nothing filled");
+        assertEq(account().fillChunk(_id(), 1, s), 0, "nothing filled");
+        assertEq(pos(NVDA, acct).collateral, held);
+        assertEq(orderOf(_id()).chunksLeft, 0, "order ended");
+        assertEq(usdg().balanceOf(user) - wallet, reserve, "deposit back");
     }
 
     // B:M-4: GAP4's second case: the ages an order was placed under can't be widened under it.
@@ -637,14 +651,15 @@ contract V9GuardSnapshotTest is V9PoolGuardBase {
         _fresh();
         d.marketMaker.alignAll();
         _honestFillReverts(keeper, abi.encodeWithSelector(SkateAccountFactory.SessionClosed.selector));
-        factory.setGuard(mp(), _loosest(), _key());
+        factory.setGuard(mp(), _loosestOnPool(), _key());
         assertFalse(factory.guardOf(_id()).session);
         _honestFillReverts(keeper, abi.encodeWithSelector(SkateAccountFactory.SessionClosed.selector));
         assertEq(orderOf(_id()).chunksLeft, 3);
     }
 
-    // B:M-4 / B:M-1: the pool check after the route reads the placement guard too: with the pool guard dropped under
-    // the order, B's lift-park-unwind route still fails after its route.
+    // B:M-4 / B:M-1: the pool check after the route reads the placement guard too: with the guard loosened under the
+    // order to the highest premium on the same pool (v11: dropping the pool ends the order), B's lift-park-unwind route
+    // still fails after its route.
     function test_BM4_postRouteCheckKeepsPlacementGuard() public {
         _warpTo(TUE + 15 hours);
         _fresh();
@@ -652,7 +667,7 @@ contract V9GuardSnapshotTest is V9PoolGuardBase {
         uint256 got = poolSwap(attacker, NVDA, address(nvda()), 2_500e18);
         vm.warp(vm.getBlockTimestamp() + 61);
         _fresh();
-        factory.setGuard(mp(), _loosest(), _key());
+        factory.setGuard(mp(), _loosestOnPool(), _key());
         _honestFillReverts(keeper, abi.encodeWithSelector(SkateAccountFactory.PoolBelowOracle.selector));
 
         uint256 lifted = poolSwap(keeper, NVDA, address(usdg()), got);
@@ -677,10 +692,10 @@ contract V9GuardSnapshotTest is V9PoolGuardBase {
         vm.warp(vm.getBlockTimestamp() + 61);
         _fresh();
         factory.setGuard(mp(), _loosest(), _key());
-        _honestFillReverts(keeper, abi.encodeWithSelector(SkateAccountFactory.PoolBelowOracle.selector));
+        // Dropping the pool ends the order at its next fill (v11; v9 and v10 refused the fill PoolBelowOracle).
+        assertEq(_fill(), 0);
+        assertEq(orderOf(_id()).chunksLeft, 0);
 
-        vm.prank(user);
-        account().cancelOrder(_id());
         (SkateAccount.OpenParams memory first, ChunkParams memory rest) = _chunkSetup();
         rest.deadline = uint40(vm.getBlockTimestamp() + 3 days);
         _place(first, rest);

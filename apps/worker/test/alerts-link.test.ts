@@ -1,9 +1,10 @@
-import { encodeAbiParameters } from 'viem';
+import { encodeAbiParameters, serializeErc6492Signature } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LINK_RATE_LIMIT, SIGNED_BODY_MAX_BYTES } from '../src/alerts/config';
 import { alertsMessage, LINK_SIGNATURE_MAX_S, type AlertsNonceResponse } from '../src/alerts/message';
 import { resetIsolateLimits } from '../src/alerts/limits';
+import { VERIFY_GAS } from '../src/alerts/chain';
 import { alertsFetch } from '../src/alerts/routes';
 import { consumeLink } from '../src/alerts/store';
 import type { Env } from '../src/env';
@@ -17,6 +18,8 @@ const DOMAIN = 'skate.mallard.workers.dev';
 const wallet = privateKeyToAccount(`0x${'42'.repeat(32)}`);
 const other = privateKeyToAccount(`0x${'43'.repeat(32)}`);
 const SAFE = '0x5afe5afe5afe5afe5afe5afe5afe5afe5afe5afe' as const;
+/** What an RPC answers for eth_chainId: Base Sepolia's for a Base URL, Robinhood Chain testnet's for any other. */
+const chainIdAt = (input: unknown) => (/base/.test(String(input instanceof Request ? input.url : input)) ? '0x14a34' : '0xb626');
 
 let kv: FakeKv;
 let env: Env;
@@ -25,9 +28,9 @@ beforeEach(() => {
   env = { ALERTS: asKv(kv), TELEGRAM_BOT_TOKEN: '123:abc', TELEGRAM_WEBHOOK_SECRET: 'webhook-s3cret', TELEGRAM_BOT_USERNAME: 'SkateAlertsBot' };
   resetIsolateLimits();
   // The chain, for a signature ecrecover doesn't match: these wallets have no code. Tests that need more re-mock it.
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const c = JSON.parse(String(init?.body));
-    const answer = (x: { id: number }) => ({ jsonrpc: '2.0', id: x.id, result: '0x' });
+    const answer = (x: { id: number; method: string }) => ({ jsonrpc: '2.0', id: x.id, result: x.method === 'eth_chainId' ? chainIdAt(input) : '0x' });
     return Response.json(Array.isArray(c) ? c.map(answer) : answer(c));
   });
 });
@@ -142,12 +145,12 @@ describe('POST /v1/alerts/telegram/link', () => {
   it('accepts a contract wallet whose ERC-1271 check passes on chain, and refuses one that fails', async () => {
     let valid = true;
     // The Safe has code, and the ERC-6492 validator's eth_call answers whether its isValidSignature passed.
-    const rpc = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+    const rpc = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const c = JSON.parse(String(init?.body));
       const answer = (x: { id: number; method: string }) => ({
         jsonrpc: '2.0',
         id: x.id,
-        result: x.method === 'eth_getCode' ? '0x6080604052' : encodeAbiParameters([{ type: 'bool' }], [valid]),
+        result: x.method === 'eth_chainId' ? chainIdAt(input) : x.method === 'eth_getCode' ? '0x6080604052' : encodeAbiParameters([{ type: 'bool' }], [valid]),
       });
       return Response.json(Array.isArray(c) ? c.map(answer) : answer(c));
     });
@@ -167,6 +170,31 @@ describe('POST /v1/alerts/telegram/link', () => {
     expect((await post('/v1/alerts/telegram/link', body2)).status).toBe(200);
   });
 
+  it('caps the gas of every signature check, as an ERC-6492 one runs code the signer chose (2026-10-29 lead)', async () => {
+    const calls: { gas?: string }[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const c = JSON.parse(String(init?.body));
+      const answer = (x: { id: number; method: string; params: [{ gas?: string }] }) => {
+        if (x.method === 'eth_chainId') return { jsonrpc: '2.0', id: x.id, result: chainIdAt(input) };
+        if (x.method === 'eth_call') calls.push(x.params[0]);
+        // The Safe has code; the wallet that isn't deployed yet has none.
+        const code = String(x.params[0]).toLowerCase() === SAFE ? '0x6080604052' : '0x';
+        return { jsonrpc: '2.0', id: x.id, result: x.method === 'eth_getCode' ? code : encodeAbiParameters([{ type: 'bool' }], [true]) };
+      };
+      return Response.json(Array.isArray(c) ? c.map(answer) : answer(c));
+    });
+    for (const address of [SAFE, other.address]) {
+      const n = await nonce();
+      const fields = { action: 'link' as const, domain: DOMAIN, chainId: n.chainId, address, threshold: 1.15, nonce: n.nonce, expires: n.expires };
+      const signed = await wallet.signMessage({ message: alertsMessage(fields) });
+      // For the undeployed one, ERC-6492: the factory call that would deploy it, which the check runs first.
+      const signature = address === SAFE ? signed : serializeErc6492Signature({ address: SAFE, data: '0xdeadbeef', signature: signed });
+      expect((await post('/v1/alerts/telegram/link', { address, threshold: 1.15, domain: DOMAIN, nonce: n.nonce, expires: n.expires, signature })).status).toBe(200);
+    }
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+    for (const c of calls) expect(BigInt(c.gas ?? 'NaN')).toBe(VERIFY_GAS);
+  });
+
   it("answers 503 when a contract wallet's check can't reach the chain", async () => {
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('fetch failed'));
     const n = await nonce();
@@ -174,6 +202,44 @@ describe('POST /v1/alerts/telegram/link', () => {
     const signature = await wallet.signMessage({ message: alertsMessage(fields) });
     const res = await post('/v1/alerts/telegram/link', { address: SAFE, threshold: 1.15, domain: DOMAIN, nonce: n.nonce, expires: n.expires, signature });
     expect(res.status).toBe(503);
+  });
+
+  it("asks the other RPCs when the chain's own one fails the wallet's check call, and answers 503 when none can (2026-10-29 final F-16)", async () => {
+    const OWN = 'https://own.rpc.invalid';
+    const OTHERS = ['https://other-1.rpc.invalid', 'https://other-2.rpc.invalid'];
+    env = { ...env, TESTNET_RPC_URL: [OWN, ...OTHERS].join(',') };
+    let down = new Set([OWN]);
+    const asked: string[] = [];
+    // The Safe is deployed on every RPC (getCode answers); its check's eth_call passes where the RPC answers it.
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input).replace(/\/$/, '');
+      const c = JSON.parse(String(init?.body));
+      const calls = (Array.isArray(c) ? c : [c]) as { id: number; method: string }[];
+      if (calls.some((x) => x.method === 'eth_call')) {
+        asked.push(url);
+        if (down.has(url)) return new Response('Service Unavailable', { status: 503 });
+      }
+      const answer = (x: { id: number; method: string }) => ({
+        jsonrpc: '2.0',
+        id: x.id,
+        result: x.method === 'eth_getCode' ? '0x6080604052' : x.method === 'eth_chainId' ? '0xb626' : encodeAbiParameters([{ type: 'bool' }], [true]),
+      });
+      return Response.json(Array.isArray(c) ? c.map(answer) : answer(c));
+    });
+    const link = async () => {
+      const n = await nonce();
+      const fields = { action: 'link' as const, domain: DOMAIN, chainId: n.chainId, address: SAFE, threshold: 1.15, nonce: n.nonce, expires: n.expires };
+      const signature = await wallet.signMessage({ message: alertsMessage(fields) });
+      return post('/v1/alerts/telegram/link', { address: SAFE, threshold: 1.15, domain: DOMAIN, nonce: n.nonce, expires: n.expires, signature });
+    };
+    // The chain's own RPC refuses the call: the two others are asked, and both say yes.
+    expect((await link()).status).toBe(200);
+    expect(asked).toEqual(expect.arrayContaining([OWN, ...OTHERS]));
+    // None can answer: try again later, not "not accepted".
+    down = new Set([OWN, ...OTHERS]);
+    const res = await link();
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as { error: string }).error).toBe("Couldn't check the signature. Try again.");
   });
 });
 

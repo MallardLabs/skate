@@ -16,6 +16,8 @@ export interface PositionHealth {
   distanceToLiquidation: number | null;
   /** Health where trims start (lltv / preLltv), when the position's account lets the market's trim contract act. */
   trimsAt?: number;
+  /** The market's trims couldn't be read: `trimsAt` is the earliest line the factory allows, where they may start. */
+  trimsUnknown?: boolean;
   /** Its alert state's key in `below`: the symbol on Robinhood Chain testnet, `<chainId>:<symbol>` elsewhere. */
   key?: string;
 }
@@ -81,7 +83,7 @@ export function describePosition(p: PositionHealth): string {
   const lev = Number.isFinite(p.leverage) ? `${p.leverage.toFixed(1)}× ` : '';
   const kind = isYieldMarket(p.symbol) ? 'loop' : 'long';
   if (!Number.isFinite(p.healthFactor)) return `${p.symbol} ${lev}${kind}: no debt.`;
-  const trims = p.trimsAt !== undefined ? ` Trims start at ${p.trimsAt.toFixed(2)}.` : '';
+  const trims = p.trimsAt !== undefined ? ` Trims ${p.trimsUnknown ? 'may start' : 'start'} at ${p.trimsAt.toFixed(2)}.` : '';
   const head = `${p.symbol} ${lev}${kind}: health ${p.healthFactor.toFixed(2)}.`;
   const d = p.distanceToLiquidation;
   if (p.healthFactor < 1 || d === null || d <= 0) return `${head} Liquidatable now.`;

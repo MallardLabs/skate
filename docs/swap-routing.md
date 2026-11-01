@@ -116,7 +116,7 @@ Checked 2026-10-13. None was found to support testnet 46630.
 
 | Candidate | Call target | Approve | Prefund mode | Recipient in calldata | Contract taker | Quote life |
 |---|---|---|---|---|---|---|
-| Uniswap direct | UniversalRouter 2.1.1 `0x8876…0904` (2.1.2 `0x204F…0498`) | Permit2, or none | Yes: `SETTLE` the router's balance (today's pattern) | Yes, `TAKE` recipient | Yes | Our own `deadline` |
+| Uniswap direct | UniversalRouter 2.1.1 `0x8876…0904` (2.1.2 `0x204F…0498`) | Permit2, or none | Yes: buys and sales of a set amount `SETTLE` the exact amount and sweep the rest back; a whole account close `SETTLE`s the router's balance, after the app sweeps the router | Yes, `TAKE` recipient | Yes | Our own `deadline` |
 | Uniswap API | UniversalRouter 2.1.2 | Permit2 by default | Yes, `swapSource=UNIVERSAL_ROUTER` swaps the router's balance ([swap](https://developers.uniswap.org/docs/api-reference/create_swap_transaction)) | Optional `recipient` | Yes | |
 | 0x | AllowanceHolder `0x0000000000001fF3684f28c67538d4D072C22734`, which calls Settler (current `0x24a4…0da7`, rotates) | AllowanceHolder, the same as the call target ([Settler README](https://github.com/0xProject/0x-settler/blob/master/README.md)) | No. `sellEntireBalance` sells the taker's balance. | Yes, `AllowedSlippage.recipient` | Yes; send `txOrigin` | No deadline in Settler ([SettlerBase](https://github.com/0xProject/0x-settler/blob/master/src/SettlerBase.sol)). RFQ ~60 s. |
 | 1inch Classic | AggregationRouterV6 `0x1111…2A65` | Router, or Permit2 | No | Yes, `receiver` | Yes, `from` is the caller | Unverified |

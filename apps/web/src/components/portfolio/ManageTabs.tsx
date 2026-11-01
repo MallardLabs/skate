@@ -20,7 +20,8 @@ import { parseUnits, type Hash } from "viem";
 import { cn } from "../../lib/cn";
 import { friendlyError } from "../../lib/errors";
 import { cleanDecimal, fmtLev, fmtToken, fmtUsd } from "../../lib/format";
-import { authorizeNonceFor, openTx, planShownIncrease, reduceTx, repayTx, spenderFor, supplyTx, type ShownAdd } from "../../lib/positionTx";
+import { useSessionCalendar } from "../../lib/orders";
+import { authorizeNonceFor, openTx, planShownIncrease, reduceTx, repayTx, spenderFor, supplyTx, sweepFirst, type ShownAdd } from "../../lib/positionTx";
 import {
   canAdd,
   exitFeeBps,
@@ -57,7 +58,8 @@ function useReportBusy(running: boolean, onBusy: (b: boolean) => void) {
   useEffect(() => () => onBusy(false), [onBusy]);
 }
 
-const usd = (raw: bigint) => toHuman(raw, 6);
+/** Loan-token amounts in dollars, at the market's loan decimals (D-07). */
+const usdIn = (decimals: number) => (raw: bigint) => toHuman(raw, decimals);
 const tagOf = (key: string, p: { collateral: bigint; borrowShares: bigint }) => `${key}:${p.collateral}:${p.borrowShares}`;
 
 /** The panel's right half: the payoff for a long, the net APY for a yield loop. */
@@ -72,7 +74,8 @@ const estimateLiq = (price: number, L: number, lltv: number) => (L <= 1 ? null :
  * The opt-in for a sale the default limit refuses (the oracle sits far above the pool): the widest limit the account
  * takes, with its worst case once planned (B:L-12).
  */
-function WideLimit({ wide, onWide, worst }: { wide: boolean; onWide: (v: boolean) => void; worst: bigint | null }) {
+function WideLimit({ wide, onWide, worst, decimals }: { wide: boolean; onWide: (v: boolean) => void; worst: bigint | null; decimals: number }) {
+  const usd = usdIn(decimals);
   return (
     <div className="flex items-center justify-between gap-3">
       <div className="min-w-0">
@@ -112,7 +115,10 @@ function ActionSlot({ runner, button }: { runner: ReturnType<typeof useTxRunner>
 
 export function LeverageTab({ view, metrics, trims, onBusy, onShare }: TabProps) {
   const { market, snap, position } = view;
+  const usd = usdIn(market.loan.decimals);
   const ctx = useActionContext(view);
+  // The factory's holidays, for a market without its price guard (increaseOptions, D-18).
+  const closures = useSessionCalendar().data?.closures;
   const fees = feeOptions(view);
   const { tradeFeeBps } = fees;
   // A reduce carries no fee cap: it's sized for a rise that lands before its deadline (B:L-14).
@@ -154,7 +160,7 @@ export function LeverageTab({ view, metrics, trims, onBusy, onShare }: TabProps)
     queryFn: async () => {
       const tag = tagOf(String(settled), position);
       if (direction === "up")
-        return { tag, ...(await planIncrease({ snap, position, targetLeverage: settled, ...increaseOptions(snap), ...fees, quoter: ctx.quoter! })) };
+        return { tag, ...(await planIncrease({ snap, position, targetLeverage: settled, ...increaseOptions(snap, closures), ...fees, quoter: ctx.quoter! })) };
       return { tag, ...(await planDecrease({ snap, position, targetLeverage: settled, ...exitFees, ...wideExit(wide), quoter: ctx.quoter! })) };
     },
   });
@@ -208,7 +214,7 @@ export function LeverageTab({ view, metrics, trims, onBusy, onShare }: TabProps)
             const fp = await planShownIncrease(shown!, {
               ...f,
               targetLeverage: t,
-              ...increaseOptions(snap),
+              ...increaseOptions(snap, closures),
               quoter: ctx.quoter!,
             });
             return openTx(ctx.deployment!, market, ctx.holder, fp, authorization);
@@ -246,7 +252,7 @@ export function LeverageTab({ view, metrics, trims, onBusy, onShare }: TabProps)
             />
             {erred && <ErrorLine>{friendlyError(plan.error, { symbol: market.symbol, exit: direction === "down" })}</ErrorLine>}
             {live === "down" && (refused || wide) && (
-              <WideLimit wide={wide} onWide={setWide} worst={ready && "worstCaseSwapCost" in p.preview ? p.preview.worstCaseSwapCost : null} />
+              <WideLimit wide={wide} onWide={setWide} worst={ready && "worstCaseSwapCost" in p.preview ? p.preview.worstCaseSwapCost : null} decimals={market.loan.decimals} />
             )}
           </div>
         )}
@@ -350,7 +356,9 @@ function AmountField({
 
 export function AddTab({ view, metrics, trims, onBusy, onShare }: TabProps) {
   const { market, snap, position } = view;
+  const usd = usdIn(market.loan.decimals);
   const ctx = useActionContext(view);
+  const closures = useSessionCalendar().data?.closures;
   const fees = feeOptions(view);
   const { tradeFeeBps } = fees;
   const limits = leverageLimits(market.params.lltv);
@@ -390,7 +398,7 @@ export function AddTab({ view, metrics, trims, onBusy, onShare }: TabProps) {
           position,
           addCollateral: add,
           targetLeverage: keepLev,
-          ...increaseOptions(snap),
+          ...increaseOptions(snap, closures),
           ...fees,
           quoter: ctx.quoter!,
         });
@@ -458,7 +466,7 @@ export function AddTab({ view, metrics, trims, onBusy, onShare }: TabProps) {
             ...f,
             addCollateral: amt,
             targetLeverage: keepLev,
-            ...increaseOptions(snap),
+            ...increaseOptions(snap, closures),
             quoter: ctx.quoter!,
           });
           return openTx(ctx.deployment!, market, ctx.holder, fp, authorization);
@@ -557,6 +565,8 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
   const fees = feeOptions(view, tradeFeeBps);
   const sym = market.symbol;
   const loanSym = market.loan.symbol;
+  const loanDec = market.loan.decimals;
+  const usd = usdIn(loanDec);
   // Swap sells collateral to repay; My USDG (or USDC) repays from the wallet and never touches the pool.
   const [method, setMethod] = useState<CloseWith>("swap");
   const [receive, setReceive] = useState<"collateral" | "loan">("collateral");
@@ -610,7 +620,7 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
     }
     // Everything is sold: what comes back is the expected fill less the debt and skate9's fee.
     const out = collateralValue(position.collateral, snap.oraclePrice) - p.preview.swapCost - position.debt - (p.preview.skateFee ?? 0n);
-    return `≈ ${fmtUsdg(out > 0n ? out : 0n, loanSym)}`;
+    return `≈ ${fmtUsdg(out > 0n ? out : 0n, loanSym, loanDec)}`;
   })();
 
   /** Take collateral out with no sale: one round of the exit for when the pool sits too far under the oracle. */
@@ -645,7 +655,7 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
     const d = ctx.deployment;
     const w = ctx.wallet;
     const amt = part.args.pull;
-    setTitle(`Repay ${fmtUsdg(amt, loanSym)}`);
+    setTitle(`Repay ${fmtUsdg(amt, loanSym, loanDec)}`);
     setResult("Repaid.");
     void runner.run({
       deployment: d,
@@ -655,7 +665,7 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
       approve:
         w.loanAllowance < amt ? { token: market.loan.address, symbol: loanSym, amount: amt, unlimited: false, spender: spenderFor(d, ctx.holder) } : undefined,
       authorizeNonce: authorizeNonceFor(ctx.holder, w, false),
-      submitLabel: `Repay ${fmtUsdg(amt, loanSym)}`,
+      submitLabel: `Repay ${fmtUsdg(amt, loanSym, loanDec)}`,
       errorContext: { symbol: sym, exit: true },
       build: async (authorization) => {
         const f = await freshState(ctx);
@@ -692,6 +702,9 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
             ? { token: market.loan.address, symbol: loanSym, amount: pull, unlimited: false, spender: spenderFor(d, ctx.holder) }
             : undefined,
         authorizeNonce: authorizeNonceFor(ctx.holder, w, authorize),
+        // Selling it all through the account settles whatever UniversalRouter holds of the collateral too: anything
+        // parked there goes to the wallet first (2026-10-29 final F-02).
+        sweep: method === "swap" && r === "loan" ? sweepFirst(ctx.client, d, market, ctx.holder, user) : undefined,
         submitLabel: `Close ${sym} position`,
         errorContext: { symbol: sym, exit: true },
         build: async (authorization) => {
@@ -773,12 +786,12 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
                       aria-busy={(p && !ready) || undefined}
                     >
                       <SummaryRow k="You receive" v={receiveText} big />
-                      <SummaryRow k="Debt repaid" v={fmtUsdg(position.debt, loanSym)} />
+                      <SummaryRow k="Debt repaid" v={fmtUsdg(position.debt, loanSym, loanDec)} />
                       <SummaryRow k="Swap cost" v={p ? fmtUsd(usd(p.preview.swapCost > 0n ? p.preview.swapCost : 0n), { cents: true }) : "—"} />
                       {tradeFeeBps > 0 && <SummaryRow k="skate9 fee" v={p && ready ? fmtUsd(usd(p.preview.skateFee ?? 0n), { cents: true }) : "—"} />}
                     </dl>
                     {plan.isError && <ErrorLine>{friendlyError(plan.error, { symbol: sym, exit: true })}</ErrorLine>}
-                    {(refused || wide) && <WideLimit wide={wide} onWide={setWide} worst={ready && p ? p.preview.worstCaseSwapCost : null} />}
+                    {(refused || wide) && <WideLimit wide={wide} onWide={setWide} worst={ready && p ? p.preview.worstCaseSwapCost : null} decimals={loanDec} />}
                     {withdrawal && (
                       <div className="flex flex-col gap-2 rounded-2xl bg-raised px-3.5 py-3">
                         <p className="text-[13px] font-semibold">Too far under the oracle to sell here</p>
@@ -792,14 +805,14 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
                 ) : (
                   <>
                     <dl className="flex flex-col gap-3 rounded-2xl border border-line px-4 py-3.5">
-                      <SummaryRow k="You pay" v={fmtUsdg(pull, loanSym)} big />
+                      <SummaryRow k="You pay" v={fmtUsdg(pull, loanSym, loanDec)} big />
                       <SummaryRow k="You receive" v={`${fmtAmount(repay?.returned ?? 0n, market.collateral.decimals)} ${sym}`} />
                       {tradeFeeBps > 0 && repay && (
                         <SummaryRow k="skate9 fee" v={`${fmtAmount(position.collateral - repay.returned, market.collateral.decimals)} ${sym}`} />
                       )}
                       <SummaryRow
                         k="In wallet"
-                        v={<span className={short ? "text-down" : undefined}>{usdgBalance === undefined ? "—" : fmtUsdg(usdgBalance, loanSym)}</span>}
+                        v={<span className={short ? "text-down" : undefined}>{usdgBalance === undefined ? "—" : fmtUsdg(usdgBalance, loanSym, loanDec)}</span>}
                       />
                     </dl>
                     {short ? (
@@ -815,7 +828,7 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
                         </p>
                         {part && (
                           <Button variant="secondary" size="sm" className="self-start" onClick={repayPart} disabled={!ctx.mine}>
-                            Repay {fmtUsdg(part.args.pull, loanSym)} now
+                            Repay {fmtUsdg(part.args.pull, loanSym, loanDec)} now
                           </Button>
                         )}
                       </>

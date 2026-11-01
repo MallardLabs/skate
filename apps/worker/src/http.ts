@@ -91,12 +91,72 @@ export function publicError(err: unknown): string {
 /** The message to put in a response or a run summary; the same as publicError. */
 export const errorMessage = publicError;
 
+/**
+ * An error as a log line: its name and its whole message (viem's carries the status and the node's details), with URLs
+ * and long hex or decimal runs redacted as publicError does them. viem leaves an RPC's URL in its messages, key and all
+ * (2026-10-29 final review, HW-3), and the logs aren't secret.
+ */
+export function logError(err: unknown): string {
+  const e = err as { name?: unknown; message?: unknown } | null | undefined;
+  const text = typeof e?.message === 'string' ? e.message : String(err);
+  const name = typeof e?.name === 'string' && e.name !== 'Error' ? `${e.name}: ` : '';
+  return `${name}${text}`.replace(URL_RE, '<rpc>').replace(SECRET_RE, '<redacted>').slice(0, 2_000);
+}
+
 /** RPC entries that failed lately (per isolate), and when. They are tried last until FAILED_RPC_MS has passed. */
 const failedRpc = new Map<string, number>();
 const FAILED_RPC_MS = 30_000;
 
 export function forgetRpcFailures(): void {
   failedRpc.clear();
+  forgetChainIds();
+}
+
+/** What each RPC URL answered for eth_chainId, per isolate (chainChecked); a failed ask isn't kept. */
+const chainIds = new Map<string, Promise<number>>();
+
+export function forgetChainIds(): void {
+  chainIds.clear();
+}
+
+/** An RPC that answers for another chain than its client's: refused like one that's down, so the next is asked. */
+export class WrongChainError extends Error {
+  constructor(want: number, got: number) {
+    super(`RPC answers for chain ${got}, not ${want}`);
+    this.name = 'WrongChainError';
+  }
+}
+
+/**
+ * `transport` to `url`, reading only once `url` has said, by eth_chainId, that it serves the client's chain: an entry
+ * from another chain's list (a URL pasted into the wrong `*_RPC_URL`) fails like one that's down, and the next entry
+ * is asked (2026-10-29 final review, F-15). Asked once per URL and isolate. A client without a chain isn't checked.
+ */
+export function chainChecked(url: string, transport: Transport): Transport {
+  return (params) => {
+    const t = transport(params);
+    const want = params.chain?.id;
+    if (want === undefined) return t;
+    const request = (async (args: Parameters<typeof t.request>[0], options?: Parameters<typeof t.request>[1]) => {
+      if (args.method !== 'eth_chainId') {
+        let asked = chainIds.get(url);
+        if (!asked) {
+          const p = t.request({ method: 'eth_chainId' }).then((id) => {
+            const n = Number(id);
+            // An answer that isn't a chain id is a failed ask, not a chain: asked again next time.
+            if (!Number.isSafeInteger(n)) throw new Error('eth_chainId answered no chain id');
+            return n;
+          });
+          chainIds.set(url, (asked = p));
+          p.catch(() => chainIds.get(url) === p && chainIds.delete(url));
+        }
+        const got = await asked;
+        if (got !== want) throw new WrongChainError(want, got);
+      }
+      return t.request(args, options);
+    }) as typeof t.request;
+    return { ...t, request };
+  };
 }
 
 /**
@@ -105,14 +165,15 @@ export function forgetRpcFailures(): void {
  * view during an RPC outage then costs at most one attempt per entry, where the keeper's transport (retries at both
  * levels) would cost eight. `batch` sends each tick's calls as one JSON-RPC batch. The first answer is taken, with no
  * second reader: public routes trust the configured RPCs, and bound what they cache instead (markets.ts, yields.ts).
- * Nothing signed is read here: the keeper signs from its own RPC (keeper/chain.ts signingUrl).
+ * An entry on another chain is refused (chainChecked). Nothing signed is read here: the keeper signs from its own RPC
+ * (keeper/chain.ts signingUrl).
  */
 export function publicTransport(urls: string, opts: { batch?: boolean } = {}): Transport {
   const now = Date.now();
   const failedLately = (url: string) => (failedRpc.get(url) ?? 0) > now - FAILED_RPC_MS;
   const list = urls.split(',').map((u) => u.trim()).filter(Boolean);
   const ordered = [...list.filter((u) => !failedLately(u)), ...list.filter(failedLately)];
-  const transports = ordered.map((url) => remembered(url, http(url, { timeout: UPSTREAM_TIMEOUT_MS, retryCount: 0, batch: !!opts.batch })));
+  const transports = ordered.map((url) => remembered(url, chainChecked(url, http(url, { timeout: UPSTREAM_TIMEOUT_MS, retryCount: 0, batch: !!opts.batch }))));
   return transports.length === 1 ? transports[0]! : fallback(transports, { retryCount: 0 });
 }
 

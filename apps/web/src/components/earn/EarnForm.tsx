@@ -1,16 +1,18 @@
+import { toHuman } from "@skate/sdk";
 import { Link } from "@tanstack/react-router";
 import { ArrowRight, ChevronDown, CircleAlert, Layers, Loader2, Timer, TriangleAlert } from "lucide-react";
 import type { ReactNode, Ref, SVGProps } from "react";
 import { cn } from "../../lib/cn";
 import { netApy } from "../../lib/earn";
 import { fmtLev, fmtPct, fmtPrice, fmtUsd } from "../../lib/format";
+import { marketReadNotice, useMarketReads } from "../../lib/skate";
 import { LeverageReadout, LeverageRuler } from "../LeverageRuler";
 import { FeeRiseNotice, FrozenPriceNotice } from "../MarketNotices";
 import { fmtUnits } from "../portfolio/fmt";
 import { DepositTile } from "../trade/DepositTile";
 import { fmtLevShort } from "../trade/lib";
 import { ElsewhereNotice, TradeSettings } from "../trade/TradeForm";
-import type { Trade } from "../trade/useTrade";
+import { frozenNoticeSays, type Trade } from "../trade/useTrade";
 import { ActionButton, AnimatedNumber, AssetMark, Notice, Skeleton } from "../ui";
 import { fmtApy } from "./fmt";
 import { RateNotice } from "./RateNotice";
@@ -37,7 +39,11 @@ export function EarnForm({
 }) {
   const sym = t.market.symbol;
   const existingLev = t.existingMetrics && Number.isFinite(t.existingMetrics.leverage) ? t.existingMetrics.leverage : undefined;
-  const liquidityUsd = t.snap ? Number(t.snap.liquidity) / 1e6 : 0;
+  // Loan-token amounts in dollars, at the market's loan decimals (D-07).
+  const usd = (raw: bigint) => toHuman(raw, t.market.loan.decimals);
+  const liquidityUsd = t.snap ? usd(t.snap.liquidity) : 0;
+  // This market alone may have no price, or a read that failed (2026-10-29 final F-01).
+  const read = marketReadNotice(sym, useMarketReads().data);
 
   return (
     <div className="flex flex-col gap-2">
@@ -62,7 +68,11 @@ export function EarnForm({
         <TradeSettings t={t} />
       </div>
 
-      {t.snapsError && <Notice tone="danger" icon={CircleAlert} lead="Couldn't reach the network. Retrying." />}
+      {t.snapsError ? (
+        <Notice tone="danger" icon={CircleAlert} lead="Couldn't reach the network. Retrying." />
+      ) : (
+        read && <Notice tone="danger" icon={CircleAlert} lead={read.lead} body={read.body} />
+      )}
       {t.snap && <FrozenPriceNotice snap={t.snap} mode="open" />}
       {t.snap && <FeeRiseNotice snap={t.snap} />}
       {t.gate.opens && <Notice icon={Timer} lead={t.gate.opens} />}
@@ -109,7 +119,7 @@ export function EarnForm({
 
       {t.snap && <RateNotice yieldApy={yieldApy} borrowApy={t.snap.borrowApy} lev={t.lev} />}
       {/* A stale price is already the frozen-price notice above: one notice, not two. */}
-      {t.problem && !(t.problem.stale && (t.snap?.priceStale || t.snap?.openCheck === "paused")) ? (
+      {t.problem && !frozenNoticeSays(t.problem, t.snap) ? (
         <Notice tone="danger" icon={CircleAlert} lead={t.problem.lead} body={t.problem.body} defaultOpen />
       ) : (
         t.plan && t.snap && <Summary t={t} apy={netApy(yieldApy, t.snap.borrowApy, t.lev)} />
@@ -167,7 +177,7 @@ function Summary({ t, apy }: { t: Trade; apy: number }) {
           </span>
         </dd>
       </div>
-      <Row k="Position" sub={fmtUsd(Number(met.collateralValue) / 1e6, { cents: false })} className="max-sm:hidden">
+      <Row k="Position" sub={fmtUsd(toHuman(met.collateralValue, t.market.loan.decimals), { cents: false })} className="max-sm:hidden">
         {fmtUnits(p.preview.collateral, dec)} {sym}
       </Row>
       {/* The oracle is the issuer's exchange rate, not the pool: only the rate itself falling liquidates. */}

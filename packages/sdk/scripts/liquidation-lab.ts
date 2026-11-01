@@ -21,6 +21,7 @@ import {
   morphoAbi,
   planIncrease,
   readMarketSnapshot,
+  requirePrice,
   readPosition,
   readWallet,
   robinhoodTestnet,
@@ -84,7 +85,7 @@ const authorization: SignedAuthorization = {
   authorization: message,
   signature: { r: `0x${sig.slice(2, 66)}`, s: `0x${sig.slice(66, 130)}`, v: parseInt(sig.slice(130, 132), 16) },
 };
-let snap = await readMarketSnapshot(client, d, market);
+let snap = requirePrice(await readMarketSnapshot(client, d, market));
 let pos = await readPosition(client, d, snap, borrower.address);
 const open = await planIncrease({ snap, position: pos, addCollateral: equity, targetLeverage: leverage, quoter });
 const openBundle = buildOpenBundle({ deployment: d, market, user: borrower.address }, { ...open.args, authorization });

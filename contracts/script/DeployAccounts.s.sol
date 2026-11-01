@@ -26,6 +26,11 @@ import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
 /// On Base Sepolia (deployments/84532.json) the new factory also allows the mirror router, and the file keeps its
 /// mirror fields.
 ///
+/// The vault router (a chain with vault markets): the new factory allows it as a router and an approval target, since
+/// v11 accounts approve it rather than prefund it. A file whose router predates that (no `vaultRouterPull`) gets a new
+/// one, listed as well on every older factory in the file (and PREDECESSORS) the broadcaster owns, whose accounts sell
+/// through the file's router too; the script logs any it can't list. The file records `vaultRouterPull: true`.
+///
 /// PREVIOUS=<factory> (with PREVIOUS_VERSION) names an older version for users to move from instead of the one being
 /// replaced, for when the replaced version is abandoned before anyone used it (one that shipped with a bug).
 /// @dev Usage: forge script script/DeployAccounts.s.sol --rpc-url $RH_TESTNET_RPC_URL --broadcast --account <keystore>
@@ -97,6 +102,8 @@ contract DeployAccounts is Script, BaseMirror {
                 SkateAccountFactory f = SkateAccountFactory(more[i]);
                 d.accountFactory.setPredecessor(address(f), true);
                 if (f.owner() == msg.sender) f.setSuccessor(address(d.accountFactory));
+                // Their accounts sell vault positions through the file's router too.
+                if (address(d.vaultRouter) != address(0)) listVaultRouterOn(address(f), d.vaultRouter);
             }
         } else {
             deployAccountFactory(d, msg.sender, feeRecipient, keeper);

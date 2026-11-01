@@ -149,7 +149,8 @@ contract V9ReviewGuardTest is V9PoolGuardBase {
     }
 
     // B:M-4 / B:M-1 (review): same proof for test_BM4_postRouteCheckKeepsPlacementGuard: with the guard in force
-    // poolless, both guards pass before the route, so its PoolBelowOracle is the placement guard after the route.
+    // loosened to the highest premium on the same pool (v11: a poolless one ends the order), both guards pass before
+    // the route, so its PoolBelowOracle is the placement guard after the route.
     function test_review_BM4_placementGuardRefusesAfterRoute() public {
         _warpTo(TUE + 15 hours);
         _fresh();
@@ -157,7 +158,7 @@ contract V9ReviewGuardTest is V9PoolGuardBase {
         uint256 got = poolSwap(attacker, NVDA, address(nvda()), 2_500e18);
         vm.warp(vm.getBlockTimestamp() + 61);
         _fresh();
-        factory.setGuard(mp(), _loosest(), _key());
+        factory.setGuard(mp(), _loosestOnPool(), _key());
         uint256 lifted = poolSwap(keeper, NVDA, address(usdg()), got);
         _preRoute();
         vm.prank(keeper, keeper);
@@ -407,13 +408,15 @@ contract V9ReviewGuardTest is V9PoolGuardBase {
     /* B:M-4: more loosening shapes */
 
     // B:M-4 (review): loosened twice, and the session switched off on the way: the order still answers to the guard
-    // it was placed under (pool, premium and session), not the first loosening.
+    // it was placed under (pool, premium and session), not the first loosening. The pool sits between the two
+    // guards' premiums (3% and 10%), so the guard in force alone passes and only the placement guard refuses
+    // (2026-10-29 final F-19: a 5,000 NVDA dump left a ~15% gap, which the guard in force refused on its own).
     function test_review_BM4_guardLoosenedTwice() public {
         _warpTo(FRI + 18 hours);
         _fresh();
         _placeProd(4 days);
         uint256 placed = factory.guardCount(_id());
-        poolSwap(attacker, NVDA, address(nvda()), 5_000e18);
+        poolSwap(attacker, NVDA, address(nvda()), 2_500e18);
         vm.warp(vm.getBlockTimestamp() + 61);
         _fresh();
 
@@ -421,9 +424,13 @@ contract V9ReviewGuardTest is V9PoolGuardBase {
         g.session = false;
         g.maxPremiumBps = 1_000;
         factory.setGuard(mp(), g, _key());
-        factory.setGuard(mp(), _loosest(), _key());
+        factory.setGuard(mp(), _loosestOnPool(), _key());
         assertEq(factory.guardCount(_id()), placed + 2);
         assertEq(uint256(orderOf(_id()).guard), placed + 1);
+        uint256 gap = _gapBps();
+        assertGt(gap, 300, "past the placement guard's premium");
+        assertLt(gap, 1_000, "inside the guard in force's");
+        factory.checkOpen(mp());
 
         (, uint256 accountIn,, uint256 floor) = _bounds();
         vm.prank(keeper, keeper);

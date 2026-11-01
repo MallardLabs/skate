@@ -2,7 +2,7 @@
 // to ask for a link, GET for its state), telegram/unlink, telegram/threshold and telegram/webhook.
 import { getAddress, isAddress, isAddressEqual, isErc6492Signature, isHex, recoverMessageAddress, type Address, type Hex, type PublicClient } from 'viem';
 import type { Env } from '../env';
-import { json } from '../http';
+import { json, logError } from '../http';
 import type { AlertsConfigResponse, AlertsLinkResponse, AlertThreshold } from '../types';
 import { keeperChain } from '../keeper/chains';
 import { alertsVerifier, readOpenPositions } from './chain';
@@ -191,7 +191,8 @@ async function readSigned(
  * Whether `signature` is `address`'s over `message`: an EOA (or an EIP-7702 account) by ecrecover, without any RPC
  * call; a contract wallet by ERC-1271 on the chain it signed for (`chainId`), or ERC-6492 when it isn't deployed yet.
  * The chain's own RPC (its first read URL) decides; when it can't be asked, two of the other read RPCs must agree, so
- * no one third-party fallback can say yes. Null when that can't be had.
+ * no one third-party fallback can say yes. Null when that can't be had. An RPC can't be asked when any request of its
+ * check failed short of a revert, its eth_call included: viem answers "not signed" then (2026-10-29 final F-16).
  */
 async function signatureValid(env: Env, address: Address, message: string, signature: Hex, chainId = ALERTS_CHAIN_ID): Promise<boolean | null> {
   try {
@@ -202,9 +203,14 @@ async function signatureValid(env: Env, address: Address, message: string, signa
   const chain = keeperChain(chainId);
   if (!chain) return null;
   const [own, ...others] = chain.readUrls(env);
-  const first = own ? await signedOn(alertsVerifier(own, chain), address, message, signature) : null;
+  const ask = async (url: string) => {
+    let failed = false;
+    const answer = await signedOn(alertsVerifier(url, chain, () => (failed = true)), address, message, signature);
+    return answer === false && failed ? null : answer;
+  };
+  const first = own ? await ask(own) : null;
   if (first !== null) return first;
-  const answers = await Promise.all(others.map((url) => signedOn(alertsVerifier(url, chain), address, message, signature)));
+  const answers = await Promise.all(others.map(ask));
   const yes = answers.filter((a) => a === true).length;
   const no = answers.filter((a) => a === false).length;
   return yes >= 2 && no === 0 ? true : no >= 2 && yes === 0 ? false : null;
@@ -245,7 +251,7 @@ export async function telegramWebhook(request: Request, env: Env): Promise<Respo
     const out = await handleUpdate(update, { kv: cfg.kv, readPositions: (address) => readOpenPositions(env, address) });
     return json(out ?? {});
   } catch (err) {
-    console.error('[alerts] webhook failed:', err);
+    console.error('[alerts] webhook failed:', logError(err));
     const chatId = update.message?.chat?.id;
     return json(typeof chatId === 'number' ? reply(chatId, MESSAGES.failed) : {});
   }

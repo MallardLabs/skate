@@ -1,5 +1,6 @@
 import {
   accountOpenChunkedTx,
+  ChunksHeldError,
   collateralValue,
   leverageLimits,
   planChunks,
@@ -8,13 +9,17 @@ import {
   PriceDeviationError,
   readMarketSnapshot,
   readPosition,
+  readSessionCalendar,
+  requirePrice,
   StalePriceError,
   toHuman,
+  type AnyMarketSnapshot,
   type ChunkPlan,
   type Holder,
   type IncreasePlan,
   type MarketSnapshot,
   type Quoter,
+  type SessionCalendar,
   type SignedAuthorization,
   type SkateDeployment,
   type SkateMarket,
@@ -27,6 +32,7 @@ import { parseUnits, type Address } from "viem";
 import { friendlyError } from "../../lib/errors";
 import { EARN_REF_LEV } from "../../lib/earn";
 import { fmtLev, fmtUsd } from "../../lib/format";
+import { CHUNKS_PAUSED, type ChunksHold } from "../../lib/hours";
 import { addFeeBps, assertMatchesPreview, authorizeNonceFor, openTx, planShownIncrease, spenderFor, type ShownAdd } from "../../lib/positionTx";
 import {
   belongsTo,
@@ -42,13 +48,13 @@ import {
   useRefreshSkate,
   useSkateClient,
   useKeeperGate,
-  useSnapshots,
+  useMarketReads,
   useTrimState,
   useWalletState,
   type MarketViews,
 } from "../../lib/skate";
 import { useTxRunner } from "../../lib/tx";
-import { saveOrderMeta, useHasLiveOrder, type OrderMeta } from "../../lib/orders";
+import { saveOrderMeta, useHasLiveOrder, useSessionCalendar, type OrderMeta } from "../../lib/orders";
 import { useDebounced } from "../../lib/useDebounced";
 
 const ZERO: UserPosition = { collateral: 0n, borrowShares: 0n, debt: 0n };
@@ -83,9 +89,15 @@ export interface TxInfo {
 /** How the trade fills: one swap now, or chunks. */
 export type Route = "now" | "chunks";
 
-/** A chunk plan in the shape the summary and preview read (the whole order, once every chunk has filled). */
-function chunkAsPlan(c: ChunkPlan, addC: bigint, addU: bigint, oraclePrice: bigint): IncreasePlan {
+/**
+ * A chunk plan in the shape the summary and preview read (the whole order, once every chunk has filled). Its worst case
+ * prices the owner's first chunk at its own limit, wider than the keeper's (2026-10-29 S-16), and the rest at the
+ * keeper's.
+ */
+export function chunkAsPlan(c: ChunkPlan, addC: bigint, addU: bigint, oraclePrice: bigint): IncreasePlan {
   const swapCost = c.totalIn - collateralValue(c.chunkedOut, oraclePrice);
+  const firstIn = c.first.routeIn ?? 0n;
+  const worstCaseSwapCost = (firstIn * BigInt(c.firstMaxLossBps) + (c.totalIn - firstIn) * BigInt(c.rest.maxOracleDeviationBps)) / 10_000n;
   return {
     args: {
       equityCollateral: addC,
@@ -100,9 +112,9 @@ function chunkAsPlan(c: ChunkPlan, addC: bigint, addU: bigint, oraclePrice: bigi
       debt: c.preview.debt,
       metrics: c.preview.metrics,
       swapCost: swapCost > 0n ? swapCost : 0n,
-      worstCaseSwapCost: (c.totalIn * BigInt(c.rest.maxOracleDeviationBps)) / 10_000n,
+      worstCaseSwapCost,
       oracleDeviationBps: c.chunkDeviationBps,
-      maxLossBps: c.rest.maxOracleDeviationBps,
+      maxLossBps: Math.max(c.firstMaxLossBps, c.rest.maxOracleDeviationBps),
       ...(c.skateFee > 0n && { skateFee: c.skateFee }),
     },
   };
@@ -127,6 +139,8 @@ export interface AddOrder {
 export interface AddReads {
   snapshot: () => Promise<MarketSnapshot>;
   position: (snap: MarketSnapshot) => Promise<UserPosition>;
+  /** The current factory's session calendar (readSessionCalendar): a stock market's chunk order is sized on it. */
+  calendar: () => Promise<SessionCalendar>;
   quoter: Quoter;
 }
 
@@ -148,14 +162,17 @@ export async function buildAdd(o: AddOrder, reads: AddReads, authorization?: Sig
     addLoan: o.asset === "loan" ? o.amountRaw : 0n,
     targetLeverage: o.lev,
     slippageBps: o.slip,
-    ...increaseOptions(fresh),
+    // Only a market without the factory's price guard dates its allowance from the last close, holidays included (D-18).
+    ...increaseOptions(fresh, fresh.openCheck === null ? (await reads.calendar()).closures : []),
     tradeFeeBps: addFeeBps(o.shown, tradeFeeBpsFor(fresh, h)),
     quoter: reads.quoter,
   };
   if (o.chunked && h.kind === "account") {
-    const c = await planChunks(p);
+    // On a stock market the order lasts past the next reopen, from the factory's own calendar, or holds with a short
+    // reason when it can't (ChunksHeldError, 2026-10-29 final F-05).
+    const c = await planChunks({ ...p, calendar: await reads.calendar() });
     if (!c) throw new Error("Nothing to buy");
-    assertMatchesPreview(o.shown, { borrowAssets: c.first.borrowAssets + c.rest.borrowAssets, leverage: c.preview.metrics.leverage });
+    assertMatchesPreview(o.shown, { borrowAssets: c.first.borrowAssets + c.rest.borrowAssets, leverage: c.preview.metrics.leverage }, market.loan.decimals);
     // The island shows the order's leverage and expected saving; the chain only knows amounts.
     const meta = { symbol: market.symbol, lev: o.lev, chunks: c.chunks, saving: c.saving.toString(), placedAt: Date.now() };
     return { tx: accountOpenChunkedTx({ deployment: d, market, account: h }, c), meta };
@@ -174,12 +191,32 @@ export function maySend(d: SkateDeployment, wallet: Address, holder: Holder, vie
   return belongsTo(d, wallet, holder) && isCurrentHolder(d, holder) && (!shown || belongsTo(d, wallet, shown));
 }
 
+/**
+ * Why chunks aren't offered on this trade, in the words the form shows, or null: a hold before planning (useKeeperGate's
+ * `held`: the calendar ran out, or the market's guard couldn't be read) or the plan's own (ChunksHeldError: the hours
+ * unread, the calendar ending first, a closure too long for the chunks). A calendar still loading says nothing yet.
+ */
+export function chunksHeldText(held: ChunksHold | null, err: unknown): string | null {
+  if (err instanceof ChunksHeldError) return err.message;
+  if (held === "calendar") return CHUNKS_PAUSED;
+  if (held === "guard" || held === "failed") return new ChunksHeldError("unread").message;
+  return null;
+}
+
 export interface PlanProblem {
   lead: string;
   body?: string;
   /** The price is too old to add leverage: the form's frozen-price notice already says so. */
   stale?: boolean;
 }
+
+/**
+ * Whether the frozen-price notice above the form already says what a plan's problem does: a price the account won't
+ * add on, by its age or by any answer of the factory's open check but "ok" (frozenPriceText names each, 2026-10-29
+ * final N-4). One notice, not two.
+ */
+export const frozenNoticeSays = (problem: PlanProblem | null | undefined, snap: Pick<MarketSnapshot, "priceStale" | "openCheck"> | undefined): boolean =>
+  !!problem?.stale && (!!snap?.priceStale || (!!snap?.openCheck && snap.openCheck !== "ok"));
 
 function planProblem(err: unknown, lev: number, symbol: string): PlanProblem {
   if (err instanceof PriceDeviationError || err instanceof StalePriceError) {
@@ -194,14 +231,24 @@ function planProblem(err: unknown, lev: number, symbol: string): PlanProblem {
 }
 
 /**
+ * Whether the form reads the account's own trims switch: when the market has trims, and when the snapshot couldn't
+ * read them, as they may act and the preview's trims row hides only for an owner who switched them off (2026-10-29
+ * final F-03).
+ */
+export const readsTrimState = (snap: Pick<MarketSnapshot, "trims" | "trimsUnknown"> | undefined): boolean => !!snap?.trims || !!snap?.trimsUnknown;
+
+/**
  * Everything behind the trade widget: inputs, the debounced plan, the checks that gate the button, and the bundle
  * runner. State resets when the market changes.
  */
 export function useTrade(market: SkateMarket) {
   const { chainId, deployment, address } = useNetwork();
   const client = useSkateClient(chainId);
-  const snaps = useSnapshots();
-  const snap = snaps.data?.[market.symbol];
+  const marketReads = useMarketReads();
+  // A market whose oracle doesn't answer has a snapshot without a price: nothing is planned on it here.
+  const snap = marketReads.data?.priced[market.symbol];
+  const anySnap: AnyMarketSnapshot | undefined = snap ?? marketReads.data?.unpriced[market.symbol];
+  const unpriced = !snap && !!anySnap;
   const views = useMarketViews(market.symbol);
   // New money always goes to the current holder (the skate9 account, or the wallet on a deployment without accounts),
   // whoever else holds this market: anyone can put dust in the wallet or an old account.
@@ -213,15 +260,19 @@ export function useTrade(market: SkateMarket) {
   // skate9's fee on each trade: the current account version's.
   const tradeFeeBps = snap ? tradeFeeBpsFor(snap, holder) : 0;
   // The account's owner switched trims off on this market: an open keeps them off.
-  const trimState = useTrimState(holder?.kind === "account" && holder.deployed ? holder.address : undefined, market, !!snap?.trims);
+  const trimState = useTrimState(holder?.kind === "account" && holder.deployed ? holder.address : undefined, market, readsTrimState(snap));
   const trimsOff = !!trimState.data?.off;
-  // What the keeper holds: chunk fills out of a session market's hours, and anything while the chain lags.
-  const gate = useKeeperGate(snap);
+  // The factory's holidays and calendar end, which size a stock market's chunk order (planChunks needs them there).
+  const calendar = useSessionCalendar();
+  // What the keeper holds: chunk fills out of a session market's hours (and when they resume), and anything while the
+  // chain lags.
+  const gate = useKeeperGate(anySnap, calendar.data?.closures);
   const wallet = useWalletState(market, holder);
   const quoter = useQuoter();
   const refresh = useRefreshSkate();
   const limits = useMemo(() => leverageLimits(market.params.lltv), [market.params.lltv]);
   const lltv = Number(market.params.lltv) / 1e18;
+  const loanDecimals = market.loan.decimals;
 
   const [asset, setAsset] = useState<DepositAsset>("loan");
   const [amount, setAmount] = useState("");
@@ -281,7 +332,7 @@ export function useTrade(market: SkateMarket) {
         addLoan: settled.asset === "loan" ? raw : 0n,
         targetLeverage: settled.lev,
         slippageBps: settled.slip,
-        ...increaseOptions(snap!),
+        ...increaseOptions(snap!, calendar.data?.closures),
         tradeFeeBps: settled.tradeFeeBps,
         quoter: quoter!,
       });
@@ -290,13 +341,25 @@ export function useTrade(market: SkateMarket) {
   });
   // The account takes one order per market: while one is filling, this trade can only go out at once.
   const orderLive = useHasLiveOrder(holder?.kind === "account" ? market.id : undefined);
-  // Chunks need a skate9 account (the keeper fills the rest through it, on Robinhood Chain testnet and Base Sepolia).
-  const chunkable = holder?.kind === "account" && !orderLive;
+  // Chunks need a skate9 account (the keeper fills the rest through it, on Robinhood Chain testnet and Base Sepolia),
+  // and on a stock market a holiday calendar read and not run out: past it no fill lands, and v10 still places the order.
+  // The plan waits for the session calendar's read (or its failure, which it holds on as unread).
+  const chunkable = holder?.kind === "account" && !orderLive && !gate.chunksHeld;
+  const calendarRead = calendar.isSuccess || calendar.isError;
   // Another holder of this market (the wallet, an older account): a separate position, moved or closed in Portfolio.
   const elsewhere = views.data?.others[0] ?? null;
   const chunkQuery = useQuery({
-    queryKey: ["chunks", chainId, market.symbol, settled, snap?.timestamp.toString(), position.collateral.toString(), position.borrowShares.toString()],
-    enabled: chunkable && !!snap && !!quoter && BigInt(settled.amountRaw) > 0n,
+    queryKey: [
+      "chunks",
+      chainId,
+      market.symbol,
+      settled,
+      snap?.timestamp.toString(),
+      position.collateral.toString(),
+      position.borrowShares.toString(),
+      calendar.dataUpdatedAt,
+    ],
+    enabled: chunkable && calendarRead && !!snap && !!quoter && BigInt(settled.amountRaw) > 0n,
     placeholderData: keepPreviousData,
     retry: false,
     queryFn: async () => {
@@ -308,9 +371,10 @@ export function useTrade(market: SkateMarket) {
         addLoan: settled.asset === "loan" ? raw : 0n,
         targetLeverage: settled.lev,
         slippageBps: settled.slip,
-        ...increaseOptions(snap!),
+        ...increaseOptions(snap!, calendar.data?.closures),
         tradeFeeBps: settled.tradeFeeBps,
         quoter: quoter!,
+        calendar: calendar.data,
       });
       return { plan: c, symbol: market.symbol };
     },
@@ -337,7 +401,7 @@ export function useTrade(market: SkateMarket) {
   const planCurrent = route === "chunks" ? chunkCurrent : !!planData && !plan.isPlaceholderData && settled === inputs;
 
   const equityUsd =
-    amountRaw > 0n && snap ? (asset === "collateral" ? toHuman(amountRaw, token.decimals) * snap.priceUsd : toHuman(amountRaw, 6)) : 0;
+    amountRaw > 0n && snap ? (asset === "collateral" ? toHuman(amountRaw, token.decimals) * snap.priceUsd : toHuman(amountRaw, loanDecimals)) : 0;
   // Leverage-only risk, valid before any amount is typed (ignores swap fees).
   const liqDistance = lev > 1 ? 1 - (lev - 1) / (lev * lltv) : null;
   const liqPriceEstimate = snap && liqDistance !== null ? snap.priceUsd * (1 - liqDistance) : null;
@@ -351,14 +415,16 @@ export function useTrade(market: SkateMarket) {
   const liquidityShort = !!planData && !!snap && planData.args.borrowAssets > snap.liquidity;
 
   let disabledReason: string | null = null;
-  if (!snap) disabledReason = "Loading…";
+  if (!snap) disabledReason = unpriced ? "No price right now" : "Loading…";
   else if (amountRaw === 0n) disabledReason = "Enter an amount";
   else if (overBalance) disabledReason = `Not enough ${token.symbol}`;
   else if (route === "now" && plan.isError && !plan.isFetching) disabledReason = "Can't open right now";
   else if (!planCurrent) disabledReason = "Calculating…";
   // The summary's Borrowable row says what's missing; the button says what's there (Base's mirror markets lend little).
-  else if (liquidityShort) disabledReason = `Only ${fmtUsd(Number(snap.liquidity) / 1e6, { cents: Number(snap.liquidity) < 100e6 })} to borrow`;
-  else if (wallet.isPending || (!!address && !views.data)) disabledReason = "Loading…";
+  else if (liquidityShort) {
+    const left = toHuman(snap.liquidity, loanDecimals);
+    disabledReason = `Only ${fmtUsd(left, { cents: left < 100 })} to borrow`;
+  } else if (wallet.isPending || (!!address && !views.data)) disabledReason = "Loading…";
 
   // When chunks can take a trade that's too big for one, that's an offer, not a problem.
   const problem = plan.isError && amountRaw > 0n && route === "now" ? planProblem(plan.error, lev, market.symbol) : null;
@@ -395,7 +461,7 @@ export function useTrade(market: SkateMarket) {
       loop,
       collateral: planData.preview.collateral,
       decimals: market.collateral.decimals,
-      valueUsd: Number(met.collateralValue) / 1e6,
+      valueUsd: toHuman(met.collateralValue, loanDecimals),
       liqPrice: met.liquidationPrice,
     });
     void runner.run({
@@ -409,7 +475,7 @@ export function useTrade(market: SkateMarket) {
           : undefined,
       authorizeNonce: authorizeNonceFor(h, w),
       submitLabel: loop ? (existingMetrics ? "Add to loop" : "Open loop") : existingMetrics ? "Increase position" : "Open position",
-      errorContext: { symbol: market.symbol },
+      errorContext: { symbol: market.symbol, chunks: chunked },
       onConfirmed: () => {
         if (meta) saveOrderMeta(h.address, market.id, meta);
       },
@@ -417,8 +483,9 @@ export function useTrade(market: SkateMarket) {
         const built = await buildAdd(
           order,
           {
-            snapshot: () => readMarketSnapshot(client, deployment, market),
+            snapshot: () => readMarketSnapshot(client, deployment, market).then(requirePrice),
             position: (fresh) => readPosition(client, deployment, fresh, h.address),
+            calendar: () => readSessionCalendar(client, deployment),
             quoter,
           },
           authorization,
@@ -443,7 +510,9 @@ export function useTrade(market: SkateMarket) {
     /** Why chunk fills would wait now, and a word for opens while the chain lags (null when nothing holds them). */
     gate,
     snap,
-    snapsError: snaps.isError && !snap,
+    snapsError: marketReads.isError && !snap,
+    /** The market's oracle gives no price right now: its snapshot was read, but nothing can be planned on it. */
+    unpriced,
     wallet: wallet.data,
     connected: !!address,
     limits,
@@ -481,6 +550,11 @@ export function useTrade(market: SkateMarket) {
     elsewhere,
     /** This market already has a chunk order filling, so only one trade is offered. */
     orderLive,
+    /**
+     * Why chunks aren't offered on this trade, in a few words to show under it (chunksHeldText; CHUNKS_PAUSED's case
+     * included), or null. One trade stays on offer.
+     */
+    chunksHeld: holder?.kind === "account" && !orderLive && amountRaw > 0n ? chunksHeldText(gate.held, chunkQuery.error) : null,
     problem,
     equityUsd,
     liqDistance,

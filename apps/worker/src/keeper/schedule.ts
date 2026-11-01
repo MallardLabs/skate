@@ -9,6 +9,7 @@ import { ALERTS_EVERY_MIN, ALERTS_RUN_BUDGET_MS, alertsDue } from '../alerts/con
 import { runAlerts } from '../alerts/run';
 import { runChunks } from '../chunks/run';
 import type { Env } from '../env';
+import { logError } from '../http';
 import { runRates } from '../rates/run';
 import { keeperStore, type KeeperStore } from '../state';
 import { runTrims } from '../trims/run';
@@ -110,7 +111,7 @@ export async function step(name: string, run: () => Promise<unknown>, deadline: 
   try {
     await run();
   } catch (err) {
-    console.error(`[${name}] run crashed:`, err);
+    console.error(`[${name}] run crashed:`, logError(err));
   }
   const ms = Date.now() - started;
   if (ms > 60_000) console.warn(`[${name}] took ${Math.round(ms / 1000)} s`);

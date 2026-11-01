@@ -1,4 +1,4 @@
-import { readMarketSnapshot, readPosition } from "@skate/sdk";
+import { readMarketSnapshot, readPosition, requirePrice } from "@skate/sdk";
 import type { Address } from "viem";
 import { cn } from "../../lib/cn";
 import {
@@ -16,12 +16,15 @@ import {
 import type { TxStep } from "../../lib/tx";
 import { ProgressRing, TxSteps } from "../TxProgress";
 
+/** What an action needs of a view: the market and who holds the position (a priced view, or one on a market with no price). */
+type ActionView = Pick<PositionView, "market" | "holder" | "ref" | "key" | "tradeFeeBps">;
+
 /**
  * Everything a manage action needs: chain, client, the view and who holds its position (the skate9 account, an older
  * one, or the wallet), wallet state with allowances to the right spender, quoter and a refresh for after it lands.
  * `mine` is false while the view could still be the last wallet's (A:H674): nothing is sent then.
  */
-export function useActionContext(view: PositionView) {
+export function useActionContext<V extends ActionView>(view: V) {
   const { chainId, deployment, address } = useNetwork();
   const client = useSkateClient(chainId);
   const holder = view.holder;
@@ -32,7 +35,7 @@ export function useActionContext(view: PositionView) {
   return { chainId, deployment, address: address as Address | undefined, view, holder, mine, client, wallet: wallet.data, quoter, refresh };
 }
 
-export type ActionContext = ReturnType<typeof useActionContext>;
+export type ActionContext<V extends ActionView = PositionView> = ReturnType<typeof useActionContext<V>>;
 
 /**
  * Re-read the market and the position right before building, so the transaction is planned on fresh numbers, with
@@ -44,14 +47,26 @@ export type ActionContext = ReturnType<typeof useActionContext>;
  * end the user picked (a leverage, a close, an LTV under the trims), so a price or debt that moved since the preview
  * changes how much they sell or take out, not where the position lands. The account holds each sale to the live
  * oracle (swapBounds), and refusing a moved plan would block exits when prices move fastest.
+ *
+ * A market whose oracle or feed can't price it now refuses here by name (PriceUnavailableError): its positions close
+ * only the ways that need no price (freshAny).
  */
 export async function freshState(ctx: ActionContext, o: { exit?: boolean } = {}) {
+  const f = await freshAny(ctx, o);
+  return { ...f, snap: keepOwnTrims(requirePrice(f.snap), ctx.view) };
+}
+
+/**
+ * The same fresh reads for a close that needs no price (repaying from the wallet, or the whole sale on a market with
+ * none): the snapshot as read, priced or not (2026-10-29 final F-01).
+ */
+export async function freshAny(ctx: ActionContext<ActionView>, o: { exit?: boolean } = {}) {
   const snap = await readMarketSnapshot(ctx.client!, ctx.deployment!, ctx.view.market);
   const [position, fee] = await Promise.all([
     readPosition(ctx.client!, ctx.deployment!, snap, ctx.holder.address),
     freshFeeBps(ctx.client!, ctx.view, snap, o),
   ]);
-  return { snap: keepOwnTrims(snap, ctx.view), position, ...feeOptions(ctx.view, fee) };
+  return { snap, position, ...feeOptions(ctx.view, fee) };
 }
 
 export const round2 = (v: number) => Math.round(v * 100) / 100;

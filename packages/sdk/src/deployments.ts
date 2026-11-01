@@ -65,8 +65,15 @@ export interface RawDeployment {
   olderAccountFactories?: RawAccountFactory[];
   /** SkateVaultRouter, which skate9 accounts buy and sell vault collateral through; null before the first vault market. */
   vaultRouter?: string | null;
+  /**
+   * True when `vaultRouter` pulls what an account approved it for (the 2026-10-29 final pull router): v11 accounts pay it
+   * by approval. Absent: it only takes prefunded input, as every account before v11 pays it.
+   */
+  vaultRouterPull?: boolean | null;
   /** The loan token's symbol (absent: USDG). `usdg` and `usdgFeed` hold the loan token and its feed whatever it is. */
   loanSymbol?: string | null;
+  /** The loan token's decimals (absent: 6, as USDG and Base's USDC have). */
+  loanDecimals?: number | null;
   /** SkateFaucet, which hands out tokens with no faucet of their own (the Base mirror's B20 stocks); null if none. */
   faucet?: string | null;
   /** "mirror": the markets' IRM charges a rate the keeper copies from mainnet (SkateMirrorIrm). Absent: adaptive. */
@@ -108,8 +115,8 @@ export interface SkateMarket {
   params: MarketParams;
   /** The collateral token; `feed` is the zero address for a vault market. */
   collateral: { address: Address; symbol: string; decimals: number; feed: Address };
-  /** The loan token: USDG on Robinhood Chain, USDC on Base. Both have 6 decimals. */
-  loan: { address: Address; symbol: string; decimals: 6; feed: Address };
+  /** The loan token: USDG on Robinhood Chain, USDC on Base, both with 6 decimals (the deployment's loanDecimals). */
+  loan: { address: Address; symbol: string; decimals: number; feed: Address };
   /**
    * The Uniswap v4 pool every loop swaps through. A vault market has none: its key has fee and tick spacing 0 (which no
    * real v4 pool has), and quotes and legs go to the vault instead (see `vault`).
@@ -175,6 +182,11 @@ export interface SkateDeployment {
   olderAccounts: AccountsDeployment[];
   /** SkateVaultRouter, which accounts buy and sell vault markets' collateral through; null without vault markets. */
   vaultRouter: Address | null;
+  /**
+   * Whether `vaultRouter` pulls what an account approved it for: then v11 accounts pay it by approval, so a whole Earn
+   * close sells exactly what the account sold and nothing parked in the router (vaultLeg). Absent: false.
+   */
+  vaultRouterPull?: boolean;
   /** The loan token's symbol (USDG, or USDC on Base). Absent: USDG. */
   loanSymbol?: string;
   /** SkateFaucet for tokens with no faucet of their own. Absent or null: none. */
@@ -203,8 +215,14 @@ export function poolKeyFor(collateral: Address, loan: Address, fee: number, tick
   };
 }
 
+/** The loan token's decimals when a deployment file doesn't say: USDG's and Base USDC's. */
+const DEFAULT_LOAN_DECIMALS = 6;
+
 /** Builds a market from its raw config (also used for the dev-only LAB market). */
-export function toMarket(r: Pick<RawDeployment, "usdg" | "usdgFeed" | "adaptiveCurveIrm" | "loanSymbol">, m: RawMarket): SkateMarket {
+export function toMarket(
+  r: Pick<RawDeployment, "usdg" | "usdgFeed" | "adaptiveCurveIrm" | "loanSymbol" | "loanDecimals">,
+  m: RawMarket,
+): SkateMarket {
   const a = (x: string) => x as Address;
   return {
     symbol: m.symbol,
@@ -217,7 +235,7 @@ export function toMarket(r: Pick<RawDeployment, "usdg" | "usdgFeed" | "adaptiveC
       lltv: BigInt(m.lltv),
     },
     collateral: { address: a(m.collateralToken), symbol: m.symbol, decimals: m.collateralDecimals, feed: a(m.feed) },
-    loan: { address: a(r.usdg), symbol: r.loanSymbol ?? "USDG", decimals: 6, feed: a(r.usdgFeed) },
+    loan: { address: a(r.usdg), symbol: r.loanSymbol ?? "USDG", decimals: r.loanDecimals ?? DEFAULT_LOAN_DECIMALS, feed: a(r.usdgFeed) },
     pool: poolKeyFor(a(m.collateralToken), a(r.usdg), m.poolFee, m.poolTickSpacing, a(m.poolHooks)),
     vault: !!m.vault,
     // The deploy scripts write the zero address for a market without trims.
@@ -268,6 +286,7 @@ function toDeployment(r: RawDeployment): SkateDeployment {
       version: f.version,
     })),
     vaultRouter: r.vaultRouter ? a(r.vaultRouter) : null,
+    vaultRouterPull: !!r.vaultRouterPull,
     loanSymbol: r.loanSymbol ?? "USDG",
     faucet: r.faucet ? a(r.faucet) : null,
     mirrorRouter: r.mirrorRouter ? a(r.mirrorRouter) : null,

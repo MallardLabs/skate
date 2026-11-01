@@ -4,10 +4,12 @@
 // keeps moving while a stock feed is frozen), each side's spread at zero size and its cost per dollar of size. Testnet
 // trades then cost what they would on mainnet.
 import { mirrorRouterAbi, ORACLE_PRICE_SCALE, oracleAbi, type SkateDeployment, type SkateMarket } from '@skate/sdk';
-import { encodeFunctionData, type Address } from 'viem';
+import { createPublicClient, encodeFunctionData, erc20Abi, type Address, type PublicClient } from 'viem';
+import { base } from 'viem/chains';
 import type { Env } from '../env';
-import { shortError } from '../keeper/chain';
+import { agreedValue, keeperTransport, rpcList, shortError } from '../keeper/chain';
 import { BASE_SEPOLIA, chainSigningSender } from '../keeper/chains';
+import { DEFAULT_BASE_RPC } from '../keeper/config';
 import { keeperAccount, normalizePrivateKey } from '../keeper/run';
 import { receiptWait } from '../keeper/send';
 import type { MirrorAction } from '../types';
@@ -133,6 +135,35 @@ export async function veloraOut(
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
+ * Why `m`'s mainnet fills can't be sized in its testnet tokens' units, or null. marketFills asks Velora in mainnet's
+ * token units, sized with the testnet's decimals (the router's mid is in testnet units), so both of the market's tokens
+ * must have mainnet's decimals: the testnet tokens' own decimals(), read on `testnet` (2026-10-29 final D-07), which the
+ * deployment's record, what the sizing uses, must match too. Mainnet's are read where its RPCs agree (keeper/chain.ts
+ * agreedValue), as the mirror's copies are.
+ */
+async function decimalsMismatch(testnet: Pick<PublicClient, 'readContract'>, urls: readonly string[], m: SkateMarket): Promise<string | null> {
+  const clients = urls.map((url) => createPublicClient({ chain: base, transport: keeperTransport([url]) }));
+  const pairs = [
+    [m.mirror!.token, m.collateral],
+    [BASE_USDC, m.loan],
+  ] as const;
+  for (const [token, own] of pairs) {
+    let decimals: number;
+    try {
+      decimals = await testnet.readContract({ address: own.address, abi: erc20Abi, functionName: 'decimals' });
+    } catch (err) {
+      return `testnet decimals: ${shortError(err)}`;
+    }
+    const per = await Promise.allSettled(clients.map((c) => c.readContract({ address: token, abi: erc20Abi, functionName: 'decimals' })));
+    const mainnet = agreedValue(per.map((p) => (p.status === 'fulfilled' ? p.value : undefined)));
+    if (mainnet instanceof Error) return `mainnet decimals: ${mainnet.message}`;
+    if (mainnet !== decimals) return `decimals mismatch (mainnet ${mainnet}, testnet ${decimals})`;
+    if (own.decimals !== decimals) return `decimals mismatch (testnet ${decimals}, deployment ${own.decimals})`;
+  }
+  return null;
+}
+
+/**
  * One market's mainnet fills, sized at the testnet oracle price, a call at a time: a small buy and sale (null without a
  * route) and, for each side, the largest of LARGE_USD mainnet can fill (null when none can).
  */
@@ -194,12 +225,15 @@ export async function runMirrorQuotes(
   };
   try {
     const price = await client.readContract({ address: m.params.oracle, abi: oracleAbi, functionName: 'price' });
-    // An aggregator that refuses (Velora answers Workers with 403 now and then) is no worse than no route.
-    let refused: string | undefined;
-    const fills = await marketFills(m, price, opts.fetchFn ?? fetch).catch((err) => {
-      refused = shortError(err);
-      return null;
-    });
+    // An aggregator that refuses (Velora answers Workers with 403 now and then) is no worse than no route; nor is a
+    // token whose decimals the fills couldn't be sized in.
+    let refused = (await decimalsMismatch(client, rpcList(env.BASE_RPC_URL || DEFAULT_BASE_RPC, DEFAULT_BASE_RPC), m)) ?? undefined;
+    const fills = refused
+      ? null
+      : await marketFills(m, price, opts.fetchFn ?? fetch).catch((err) => {
+          refused = shortError(err);
+          return null;
+        });
     let q = fills && fitQuote(fills, 10n ** BigInt(m.loan.decimals), current[k]);
     const gap = q ? (q.mid > price ? q.mid - price : price - q.mid) : 0n;
     let note: string | undefined;

@@ -141,7 +141,8 @@ contract SkateAccountMovesTest is SkateAccountBase {
         assertEq(pos(NVDA, b).collateral, before.collateral);
         assertApproxEqAbs(d.morpho.expectedBorrowAssets(mp(), b), debt, 2);
 
-        // The new account gives the permission back once it's done.
+        // The new account's address may give the permission back (no account version's code does: after a move the
+        // owner revokes it, 2026-10-29 final F-17).
         vm.prank(b);
         account().revokeSuccessor();
         assertFalse(d.morpho.isAuthorized(acct, b));

@@ -58,6 +58,8 @@ const openArgs = {
   minCollateralOut: 13n * 10n ** 18n,
   minPriceX36: 1n,
   deadline: 1_790_000_600n,
+  // What the account sends the route: all 3,000 USDG put in (no fee here).
+  routeIn: 3_000_000_000n,
 };
 
 describe("account address", () => {

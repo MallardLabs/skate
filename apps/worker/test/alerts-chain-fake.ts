@@ -24,6 +24,8 @@ export interface FakeChain {
   authorized?: Set<string>;
   /** `holder:marketId` (lowercase) with trims turned off. */
   trimsOff?: Set<string>;
+  /** Market ids whose oracle reverts: no price. */
+  unpriced?: Set<string>;
 }
 
 export function fakeClient(chain: FakeChain, asked: string[] = []): PublicClient {
@@ -36,6 +38,7 @@ export function fakeClient(chain: FakeChain, asked: string[] = []): PublicClient
           return [10n ** 12n, 10n ** 18n, 10n ** 12n, 10n ** 18n, 1_800_000_000n, 0n];
         case 'price': {
           const m = D.markets.find((x) => x.params.oracle.toLowerCase() === address.toLowerCase())!;
+          if (chain.unpriced?.has(m.id)) throw new Error('execution reverted');
           return (10n ** 36n * 100n * 10n ** 6n) / 10n ** BigInt(m.collateral.decimals);
         }
         case 'latestRoundData':

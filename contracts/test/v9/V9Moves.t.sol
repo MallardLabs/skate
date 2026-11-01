@@ -260,7 +260,7 @@ contract V9MovesTest is SkateAccountV5Base {
     }
 
     // B:L-15 control: while the factory names the successor only the owner (directly or through createAndCall) or the
-    // successor itself can revoke.
+    // successor's address can revoke (no account version's code calls it: the owner does, 2026-10-29 final F-17).
     function test_BL15_whileNamed_onlyOwnerFactoryOrSuccessor() public {
         factory.createAccount(user);
         (, address b) = _successorGranted();

@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import contractsReadme from "../../../../../contracts/README.md?raw";
 import demoScript from "../../../../../docs/demo-script.md?raw";
+import exitDoc from "../../../../../docs/exit-without-skate9.md?raw";
 import fees from "../../../../../docs/fees.md?raw";
 import feesRoutes from "../../../../../docs/fees-routes.md?raw";
+import perpFunding from "../../../../../docs/perp-funding-apis.md?raw";
 import privacy from "../../../../../docs/legal/privacy.md?raw";
 import terms from "../../../../../docs/legal/terms.md?raw";
 import chain from "../../../../../docs/robinhood-chain.md?raw";
+import swapRouting from "../../../../../docs/swap-routing.md?raw";
+import trust from "../../../../../docs/trust-assumptions.md?raw";
 import readme from "../../../../../README.md?raw";
 import docsRoute from "../../routes/docs.tsx?raw";
 import advancedRoute from "../../routes/docs_.advanced.tsx?raw";
@@ -211,5 +215,98 @@ describe("in-app docs", () => {
     ])
       expect(a).toContain(fact);
     expect(advancedRoute).toMatch(/id: "accounts"/);
+  });
+});
+
+describe("2026-10-29 final review", () => {
+  const t = flat(trust);
+
+  it("says the sources are the deployed v11, and where v10's are (F-21)", () => {
+    expect(t).not.toContain("The contract sources in this repo are the deployed v10");
+    expect(t).toMatch(/sources in this repo are the deployed account v11/);
+    expect(t).toContain("73df636");
+  });
+
+  it("lists every owner setting that takes effect at once (F-21)", () => {
+    // The list's items each start with the call they describe.
+    const instant = trust.split(/\r?\n/).flatMap((l) => l.match(/^\s+- `(\w+)`/)?.[1] ?? []);
+    for (const call of ["setKeeper", "setRouter", "setPreLiquidation", "setPredecessor", "setGuard", "delist", "setClosures", "setGuardian", "setFeeRecipient"]) {
+      expect(instant, call).toContain(call);
+    }
+  });
+
+  it("says what a successor's permission covers and that only the owner takes it back (F-17, F-21)", () => {
+    expect(sentenceWith(trust, "every market of the old account")).toMatch(/Morpho permission/);
+    for (const doc of [trust, exitDoc]) expect(flat(doc)).toMatch(/no account version takes it back on its own/);
+    expect(t).toContain("revokeSuccessor()");
+    expect(advanced).toContain("after a move it stays on until you do");
+  });
+
+  it("says how a provider on the wrong chain is refused (F-15)", () => {
+    expect(sentenceWith(trust, "wrong chain")).toMatch(/chain id/);
+  });
+
+  it("says what the app offers when a market has no price at all (F-01)", () => {
+    expect(t).toMatch(/can't price at all/);
+    expect(t).toMatch(/sell the whole position/);
+    expect(flat(exitDoc)).toMatch(/can't price the sale at all/);
+    expect(advanced).toContain("If a market's oracle stops answering");
+  });
+
+  it("says sales settle what they sell, and only a whole close settles the router's balance, after a sweep (F-02)", () => {
+    expect(flat(feesRoutes)).not.toContain("can only add to the proceeds");
+    expect(flat(swapRouting)).not.toContain("sales `SETTLE` the router's balance");
+    expect(flat(chain)).not.toContain("a V4_SWAP that settles the router's balance");
+    expect(flat(readme)).not.toContain("settle balance →");
+    expect(flat(readme)).not.toContain("exactly the amount the account prefunds it");
+    for (const doc of [feesRoutes, swapRouting, exitDoc]) expect(flat(doc)).toMatch(/whole account close/);
+    expect(flat(readme)).toMatch(/pulls exactly/);
+  });
+
+  it("gives stock-market chunk orders time to finish over closures (F-05)", () => {
+    expect(t).toMatch(/deadline .{0,300}7 days/);
+    expect(t).toMatch(/doesn't place the chunks/);
+  });
+
+  it("states v11's buy floor and how the keeper sizes fills across a fee change (F-22, D-02, N-3)", () => {
+    expect(flat(fees)).toMatch(/what the route swapped/);
+    // v11 sizes on the order's own fee and hands a cut's difference back; older accounts size on the fee in force and
+    // wait out a rise.
+    const v11 = sentenceWith(fees, "On a v11 account the keeper sizes each fill");
+    expect(v11).toMatch(/on the order's own fee/);
+    expect(v11).toMatch(/goes to the owner/);
+    expect(v11).not.toMatch(/higher of the fee now and a rise due/);
+    expect(sentenceWith(fees, "On older accounts the keeper")).toMatch(/fee in force .{0,80}holds a fill while a rise is due/);
+  });
+
+  it("says only vault markets lack the no-price sale (round 3)", () => {
+    const s = sentenceWith(trust, "can't price at all");
+    expect(s).not.toContain("not on Earn");
+    expect(s).toMatch(/not on vault markets/);
+    const a = sentenceWith(advanced, "sell it all");
+    expect(a).not.toContain("not on Earn");
+    expect(a).toMatch(/not on vault markets/);
+  });
+
+  it("says a no-price sale must take the whole position (round 3)", () => {
+    expect(sentenceWith(exitDoc, "can't price the sale at all")).toMatch(/sells the whole position/);
+    expect(sentenceWith(exitDoc, "A partial sale reverts")).toMatch(/health with the oracle while any debt is left/);
+  });
+
+  it("says 'Market closed' follows New York and only 'Fills resume' the factory's window (N-13)", () => {
+    const s = sentenceWith(perpFunding, '"Market closed, opens in"');
+    expect(s).toMatch(/New York's session/);
+    expect(s).toMatch(/only "Fills resume in" follows the factory's own window/);
+  });
+
+  it("marks the cost model's fee and pool-fee base as done (D-03)", () => {
+    const f = flat(feesRoutes);
+    expect(f).not.toContain("charges `swapCostBps` on the borrowed amount only");
+    expect(f).not.toContain("fix the pool-fee base");
+    expect(sentenceWith(feesRoutes, "`loopCost` in `packages/sdk/src/compare.ts`")).toMatch(/whole notional/);
+  });
+
+  it("uses no middle dots", () => {
+    for (const doc of [trust, exitDoc, fees, feesRoutes, readme]) expect(doc).not.toContain("·");
   });
 });

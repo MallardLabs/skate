@@ -100,6 +100,9 @@ contract SkateAccountV7Test is SkateAccountV5Base {
         p.borrowAssets = borrow;
         p.minCollateralOut = 0;
         p.maxOracleDeviationBps = 500;
+        // Signed at the fee in force, as the app signs it: the floor supplied up front is on the borrow less the fee at
+        // the open's cap (2026-10-29 final F-22).
+        p.maxFeeBps = factory.feeBps(market(NVDA).id);
         vm.prank(user);
         try factory.createAndCall(abi.encodeCall(SkateAccount.open, (p))) {
             return true;

@@ -27,9 +27,15 @@ export const defaultFees = (): FeeMap =>
 /** What the rate helpers read from a market: its borrow rate, the pool fee and skate9's fee on each trade. */
 export type RateInputs = Pick<MarketSnapshot, "borrowRatePerSecond" | "borrowApy" | "swapFeeBps" | "tradeFeeBps">;
 
-/** Borrow APR (simple, per year) a skate9 position pays: Morpho's rate. loopCost wants a simple rate. */
+/**
+ * Borrow rate per year a skate9 position pays: Morpho's per-second rate × a year, not yet compounded. loopCost
+ * compounds it over the hold, as Morpho's debt does.
+ */
 export const snapBorrowApr = (s: RateInputs) => rateToApr(s.borrowRatePerSecond);
-/** Swap cost per side in bps: the pool's LP fee. Price impact depends on size and is shown in the trade preview. */
+/**
+ * Swap cost per side in bps of the whole position: the pool's LP fee. Price impact depends on size and is shown in the
+ * trade preview.
+ */
 export const snapSwapBps = (s: RateInputs) => s.swapFeeBps;
 
 export interface CompareInput {
@@ -54,13 +60,13 @@ export interface VenueRow {
 }
 
 /**
- * skate9's fee on opening and closing: a share of the whole position each way, like a perp's taker fee (a USDG deposit
- * is bought along with the borrow, and closing sells it or withdraws it).
+ * skate9's fee on opening and closing: a share of the whole position each way, like a perp's taker fee. The pool's fee
+ * in loopCost is on the same base: a USDG deposit is bought along with the borrow, and closing sells it all.
  */
 const tradeFeeUsd = (i: Pick<CompareInput, "equityUsd" | "leverage" | "tradeFeeBps">) =>
   2 * i.equityUsd * i.leverage * ((i.tradeFeeBps ?? 0) / 10_000);
 
-/** loopCost with skate9's fee on each trade added to its trading costs. */
+/** loopCost with skate9's fee on each trade added to its trading costs (the pool's fee is already there). */
 export function loopCostWithFee(i: Parameters<typeof loopCost>[0] & Pick<CompareInput, "tradeFeeBps">): CostBreakdown {
   const c = loopCost(i);
   const trading = c.trading + tradeFeeUsd(i);
@@ -72,7 +78,7 @@ export function compareVenues(rows: VenueFunding[], i: CompareInput) {
   const loopIn = { equityUsd: i.equityUsd, leverage: i.leverage, borrowApr: i.borrowApr, swapCostBps: i.swapCostBps };
   const loop = loopCostWithFee({ ...loopIn, holdDays: i.holdDays, tradeFeeBps: i.tradeFeeBps });
   const feeBps = i.tradeFeeBps ?? 0;
-  const breakEvenApr = breakEvenFundingApr(i.borrowApr, i.leverage);
+  const breakEvenApr = breakEvenFundingApr(i.borrowApr, i.leverage, i.holdDays);
   const venues: VenueRow[] = rows.map((f) => {
     const rate = representativeFunding(f, i.holdDays);
     const fee = i.fees[f.venue] ?? VENUES[f.venue]?.takerFeeBps ?? 0;
@@ -94,7 +100,10 @@ export function compareVenues(rows: VenueFunding[], i: CompareInput) {
   return { loop, breakEvenApr, venues, cheapest, priciest };
 }
 
-/** Annual carry on equity (no trading fees): what the hero and market rows quote. */
+/**
+ * Annual carry on equity (no trading fees): what the hero and market rows quote, as a rate beside the perp's funding
+ * rate. Not compounded: loopCost compounds it for a given hold.
+ */
 export const loopCarryOnEquity = (borrowApr: number, leverage: number) => borrowApr * Math.max(leverage - 1, 0);
 export const perpCarryOnEquity = (fundingApr: number, leverage: number) => fundingApr * leverage;
 

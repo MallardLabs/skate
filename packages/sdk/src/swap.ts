@@ -2,6 +2,7 @@ import {
   encodeAbiParameters,
   encodeFunctionData,
   keccak256,
+  maxUint256,
   type Address,
   type Hex,
   type PublicClient,
@@ -12,8 +13,19 @@ import { BPS, ORACLE_PRICE_SCALE } from "./math";
 
 /**
  * Swaps go through Uniswap v4 pools via UniversalRouter 2.1.1, the same contracts on Robinhood Chain testnet and
- * mainnet. A bundle sends the input tokens to the router, then calls `execute` with one V4_SWAP command:
- *   SETTLE(tokenIn, router's whole balance) → SWAP_EXACT_IN_SINGLE(open delta) → TAKE(tokenOut, all, → adapter)
+ * mainnet. A bundle sends the input tokens to the router, then calls `execute`. A swap is a V4_SWAP command, then a
+ * SWEEP:
+ *   SETTLE(tokenIn, exactly what was sent) → SWAP_EXACT_IN_SINGLE(open delta) → TAKE(tokenOut, all, → payer),
+ *   SWEEP(tokenIn, all the router holds, → payer)
+ * The settle names the amount rather than the router's balance: anything else parked in the router (anyone can send it
+ * tokens) would otherwise be sold into the swap. On a buy it would push the fill past the account's premium ceiling
+ * (2026-10-29 S-01); on a sale it isn't free proceeds either, since V4Router holds the hop's average price on everything
+ * settled to `minHopPriceX36`, and enough parked collateral drags that average under the floor and reverts the sale
+ * (2026-10-29 final F-02). The sweep hands back whatever input is left (the payer sent more than planned, e.g. after a
+ * fee cut, or someone's donation) rather than leave it for anyone to sweep. Only a whole account close settles the
+ * router's balance (maxUint256): the account decides how much it sells when the close lands (a trim landing first
+ * shrinks it), so its bound is per unit, and the app sweeps the router's collateral to the wallet before sending it
+ * (sweepRouterTx).
  * Three on-chain guards bound what a sandwich or a stale transaction can cost:
  *   - amountOutMinimum: the higher of the plan's own minimum (quote less slippage, or the oracle-sized target) and the
  *     oracle limit on the amount sold, so a pool pushed before quoting can't loosen it,
@@ -31,6 +43,7 @@ const V4_SWAP = 0x10;
 const SETTLE = 0x0b;
 const SWAP_EXACT_IN_SINGLE = 0x06;
 const TAKE = 0x0e;
+const SWEEP = 0x04;
 /** ActionConstants: "the contract's whole balance" and "the open delta". */
 const CONTRACT_BALANCE = 1n << 255n;
 const OPEN_DELTA = 0n;
@@ -92,17 +105,30 @@ export interface SwapBounds {
 }
 
 /**
- * UniversalRouter.execute calldata that sells the router's whole balance of `tokenIn` in `pool` and sends the output
- * to `recipient`. Mirrors contracts/test/SkateBundles.sol `swapCalldata`.
+ * UniversalRouter.execute calldata that sells `amountIn` of `tokenIn` in `pool`, exactly what the payer sent the router,
+ * sends the output to `recipient`, then sweeps whatever `tokenIn` the router still holds to `refundTo` (default
+ * `recipient`). maxUint256 sells the router's whole balance instead, with nothing left to sweep: only for a whole
+ * account close, whose amount the account decides when it lands. Whatever else is parked in the router is sold with
+ * it and counts toward the hop's per-unit floor, which it can drag under (sweep the router first: sweepRouterTx).
  */
-export function encodeRouterSwap(pool: PoolKey, tokenIn: Address, recipient: Address, b: SwapBounds): Hex {
+export function encodeRouterSwap(
+  pool: PoolKey,
+  tokenIn: Address,
+  recipient: Address,
+  b: SwapBounds,
+  amountIn: bigint,
+  refundTo: Address = recipient,
+): Hex {
+  if (amountIn <= 0n) throw new Error("Swap has no amount");
+  const whole = amountIn === maxUint256;
+  const settle = whole ? CONTRACT_BALANCE : amountIn;
   const zeroForOne = isZeroForOne(pool, tokenIn);
   const currencyIn = zeroForOne ? pool.currency0 : pool.currency1;
   const currencyOut = zeroForOne ? pool.currency1 : pool.currency0;
 
   const actions = `0x${[SETTLE, SWAP_EXACT_IN_SINGLE, TAKE].map((a) => a.toString(16).padStart(2, "0")).join("")}` as Hex;
   const params: Hex[] = [
-    encodeAbiParameters([{ type: "address" }, { type: "uint256" }, { type: "bool" }], [currencyIn, CONTRACT_BALANCE, false]),
+    encodeAbiParameters([{ type: "address" }, { type: "uint256" }, { type: "bool" }], [currencyIn, settle, false]),
     encodeAbiParameters(EXACT_INPUT_SINGLE, [
       {
         poolKey: pool,
@@ -116,11 +142,13 @@ export function encodeRouterSwap(pool: PoolKey, tokenIn: Address, recipient: Add
     encodeAbiParameters([{ type: "address" }, { type: "address" }, { type: "uint256" }], [currencyOut, recipient, OPEN_DELTA]),
   ];
   const input = encodeAbiParameters([{ type: "bytes" }, { type: "bytes[]" }], [actions, params]);
-  return encodeFunctionData({
-    abi: universalRouterAbi,
-    functionName: "execute",
-    args: [`0x${V4_SWAP.toString(16)}`, [input], b.deadline],
-  });
+  if (whole) {
+    return encodeFunctionData({ abi: universalRouterAbi, functionName: "execute", args: [`0x${V4_SWAP.toString(16)}`, [input], b.deadline] });
+  }
+  // SWEEP(token, recipient, amountMin): the router's whole balance of the token, none required.
+  const sweep = encodeAbiParameters([{ type: "address" }, { type: "address" }, { type: "uint256" }], [currencyIn, refundTo, 0n]);
+  const commands = `0x${[V4_SWAP, SWEEP].map((c) => c.toString(16).padStart(2, "0")).join("")}` as Hex;
+  return encodeFunctionData({ abi: universalRouterAbi, functionName: "execute", args: [commands, [input, sweep], b.deadline] });
 }
 
 /* QUOTES */
@@ -308,13 +336,19 @@ export const poolId = (p: PoolKey): Hex =>
 const slot0Slot = (p: PoolKey): Hex =>
   keccak256(encodeAbiParameters([{ type: "bytes32" }, { type: "uint256" }], [poolId(p), 6n]));
 
-/** The pool's current sqrtPriceX96 (0 if the pool doesn't exist). */
-export async function readPoolSqrtPrice(client: PublicClient, d: Pick<SkateDeployment, "uniswap">, pool: PoolKey): Promise<bigint> {
+/** The pool's current sqrtPriceX96 (0 if the pool doesn't exist), at `blockNumber` when given. */
+export async function readPoolSqrtPrice(
+  client: PublicClient,
+  d: Pick<SkateDeployment, "uniswap">,
+  pool: PoolKey,
+  blockNumber?: bigint,
+): Promise<bigint> {
   const word = await client.readContract({
     address: d.uniswap.poolManager,
     abi: poolManagerAbi,
     functionName: "extsload",
     args: [slot0Slot(pool)],
+    ...(blockNumber !== undefined && { blockNumber }),
   });
   return BigInt(word) & ((1n << 160n) - 1n);
 }
@@ -364,7 +398,9 @@ export function shortfallBps(fair: bigint, actual: bigint, side: "received" | "p
 
 /**
  * Thrown at planning time when the price can't be used to add leverage (see `refuseWhenStale`): a feed past its max
- * age, or (`paused`) the collateral's issuer pausing its price for a corporate action.
+ * age, or the account factory's open check said no: (`paused`) the collateral's issuer paused its price for a corporate
+ * action, (`pool`) the market's pool trades too far under the oracle, (`refused`) another refusal, or (`unknown`) the
+ * check couldn't be read.
  */
 export class StalePriceError extends Error {
   constructor(
@@ -372,16 +408,27 @@ export class StalePriceError extends Error {
     readonly ageSeconds: number,
     readonly maxSeconds: number,
     action: "increase" | "reduce" = "increase",
-    readonly reason: "stale" | "paused" = "stale",
+    /** Why: the factory's open check's answer (OpenCheck), or "stale" for a price past its age. */
+    readonly reason: "stale" | "paused" | "pool" | "refused" | "unknown" = "stale",
   ) {
-    super(
-      reason === "paused"
-        ? `${symbol} price is paused by its issuer. ` +
-            (action === "increase" ? "Adding leverage resumes when it's back." : "Try again when it's back.")
-        : `${symbol} price hasn't updated for ${fmtAge(ageSeconds)}. ` +
-            (action === "increase" ? "Adding leverage resumes when it does." : "Try again when it does."),
-    );
+    super(stalePriceMessage(symbol, ageSeconds, action === "increase", reason));
     this.name = "StalePriceError";
+  }
+}
+
+/** What StalePriceError says, in a few words: what's wrong, then when an add (`adding`) or a retry works again. */
+function stalePriceMessage(symbol: string, ageSeconds: number, adding: boolean, reason: StalePriceError["reason"]): string {
+  switch (reason) {
+    case "unknown":
+      return `Couldn't check ${symbol}'s price. Try again.`;
+    case "pool":
+      return `${symbol}'s pool is far under its price. ${adding ? "Adding leverage resumes when it catches up." : "Try again when it catches up."}`;
+    case "refused":
+      return adding ? `${symbol} isn't taking new money right now. Try again later.` : `${symbol}'s price check refuses this right now. Try again later.`;
+    case "paused":
+      return `${symbol} price is paused by its issuer. ${adding ? "Adding leverage resumes when it's back." : "Try again when it's back."}`;
+    default:
+      return `${symbol} price hasn't updated for ${fmtAge(ageSeconds)}. ${adding ? "Adding leverage resumes when it does." : "Try again when it does."}`;
   }
 }
 

@@ -16,7 +16,10 @@ function SideStat({ label, value }: { label: string; value: string }) {
   );
 }
 
-/** Total equity (big), unrealized P&L under it, exposure and debt on the right. */
+/**
+ * Total equity (big), unrealized P&L under it, exposure and debt on the right. `note`: what the totals leave out, in a
+ * line under them.
+ */
 export function Totals({
   equity,
   exposure,
@@ -24,6 +27,7 @@ export function Totals({
   pnl,
   pnlPct,
   pnlStatus,
+  note,
 }: {
   equity: number;
   exposure: number;
@@ -31,6 +35,7 @@ export function Totals({
   pnl: number | null;
   pnlPct: number | null;
   pnlStatus: PnlStatus;
+  note?: string;
 }) {
   const tone = pnlTone(pnl ?? 0, pnlPct);
   const Trend = tone === "up" ? TrendingUp : tone === "down" ? TrendingDown : MoveRight;
@@ -60,6 +65,7 @@ export function Totals({
         <SideStat label="Exposure" value={fmtUsd(exposure, { cents: false })} />
         <SideStat label="Debt" value={fmtUsd(debt, { cents: false })} />
       </dl>
+      {note && <p className="w-full text-[13px] font-medium text-ink-3">{note}</p>}
     </section>
   );
 }

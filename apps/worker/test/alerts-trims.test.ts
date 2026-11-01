@@ -89,4 +89,39 @@ describe('readHealth: trims', () => {
     expect((await read(ACCOUNT, { off: true })).trimsAt).toBeUndefined();
     expect((await read(ACCOUNT, { authorized: false })).trimsAt).toBeUndefined();
   });
+
+  it("keeps the margin over the earliest trim line when the market's trims are unknown (2026-10-29 final F-03)", async () => {
+    // A retune: the factory lists a trim contract the deployment doesn't pin yet, so the snapshot says trimsUnknown.
+    const RETUNED = '0x00000000000000000000000000000000000c0ffe' as Address;
+    const readRetuned = async (opts: { off?: boolean } = {}) => {
+      const client = fakeClient({
+        positions: { [ACCOUNT]: { [MSTR.id]: at(MSTR, 1.06) } },
+        trims: { [MSTR.id]: { address: RETUNED, preLltv: 600_000_000_000_000_000n } },
+        trimsOff: new Set(opts.off ? [`${ACCOUNT}:${MSTR.id}`] : []),
+      });
+      return (await readHealth(client, d, [WALLET])).byAddress.get(WALLET)![0]!;
+    };
+    const p = await readRetuned();
+    // The factory lets a trim contract start at most 3 points under MSTR's 62.5% LLTV.
+    expect(p.trimsAt).toBeCloseTo(0.625 / 0.595, 10);
+    expect(p.trimsUnknown).toBe(true);
+    expect(thresholdFor(1.05, 'MSTR', p.trimsAt)).toBeCloseTo(0.625 / 0.595 + TRIM_ALERT_MARGIN, 10);
+    expect(checkSubscription({ threshold: 1.05, below: {} }, [p], T0).alerts).toHaveLength(1);
+    expect(describePosition(p)).toContain('health 1.06. Trims may start at 1.05.');
+    // An account that turned trims off still gets none.
+    expect((await readRetuned({ off: true })).trimsAt).toBeUndefined();
+  });
+});
+
+describe("readHealth: a market whose oracle can't price it (2026-10-29 final F-01)", () => {
+  it('leaves it out as unread, keeping its alert state, and reads the others', async () => {
+    const MSTR = D.markets.find((m) => m.symbol === 'MSTR') as SkateMarket;
+    const NVDA = D.markets.find((m) => m.symbol === 'NVDA') as SkateMarket;
+    const d = { ...D, markets: [MSTR, NVDA] } as SkateDeployment;
+    const holder = WALLET.toLowerCase();
+    const client = fakeClient({ positions: { [holder]: { [MSTR.id]: at(MSTR, 1.06), [NVDA.id]: at(NVDA, 1.5) } }, unpriced: new Set([MSTR.id]) });
+    const r = await readHealth(client, d, [WALLET]);
+    expect(r.byAddress.get(WALLET)!.map((p) => p.symbol)).toEqual(['NVDA']);
+    expect(r.errors).toEqual(['MSTR: no oracle price']);
+  });
 });

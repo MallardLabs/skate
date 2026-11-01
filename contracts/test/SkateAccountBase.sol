@@ -67,7 +67,7 @@ abstract contract SkateAccountBase is SkateTestBase {
     uint16 internal constant FEE_BPS = 5;
     uint16 internal constant DEV_BPS = 150;
 
-    function setUp() public {
+    function setUp() public virtual {
         vm.warp(1_790_000_000);
         _deploy();
         plFactory = deployCode("PreLiquidationFactory.sol:PreLiquidationFactory", abi.encode(address(d.morpho)));
@@ -93,18 +93,20 @@ abstract contract SkateAccountBase is SkateTestBase {
 
     /* HELPERS */
 
-    /// @dev `list` and a closure far ahead (2100), so the closure calendar doesn't run out under the tests: from v10
-    /// keeper fills on session markets stop once it does (calendarEnd).
+    /// @dev `list` and a one-second closure as far ahead as the factory takes (v11: MAX_CALENDAR_AHEAD), so the closure
+    /// calendar doesn't run out under the tests: from v10 keeper fills on session markets stop once it does
+    /// (calendarEnd).
     function _withCalendar(SkateAccountFactory.Closure[] memory list)
         internal
-        pure
+        view
         returns (SkateAccountFactory.Closure[] memory out)
     {
         out = new SkateAccountFactory.Closure[](list.length + 1);
         for (uint256 i; i < list.length; ++i) {
             out[i] = list[i];
         }
-        out[list.length] = SkateAccountFactory.Closure({from: 4_102_444_800, until: 4_102_444_801});
+        uint256 end = vm.getBlockTimestamp() + 730 days;
+        out[list.length] = SkateAccountFactory.Closure({from: uint40(end - 1), until: uint40(end)});
     }
 
     /// @dev A guard the factory accepts on `m` (v9 refuses all-zero ages on an oracle with feeds): the longest age
@@ -125,6 +127,28 @@ abstract contract SkateAccountBase is SkateTestBase {
 
     function mp() internal view returns (MarketParams memory) {
         return market(NVDA).params;
+    }
+
+    /// @dev A UniversalRouter buy of NVDA with exactly `amountIn` USDG, as the SDK and keeper build it (2026-10-29
+    /// S-01): SETTLE(amountIn) and a SWEEP of the router's USDG back to the account. urSwap sells the router's whole
+    /// balance, the SDK's sale shape, which tests that tweak a buy's amounts after building it keep using.
+    function urBuy(uint256 amountIn) internal view returns (Swap memory) {
+        return Swap({
+            target: d.uniswap.universalRouter,
+            spender: address(0),
+            prefund: true,
+            data: SkateBundles.swapCalldata(
+                market(NVDA).poolKey, address(d.usdg), amountIn, SkateBundles.Bounds(0, 0), acct, block.timestamp
+            )
+        });
+    }
+
+    /// @dev What a chunk fill of `amount` loan token on NVDA swaps: skate9's fee is the lower of the one in force and
+    /// the order's (checkBuy), rounded up.
+    function fillIn(uint256 amount, uint16 orderFee) internal view returns (uint256) {
+        uint256 bps = factory.feeBps(market(NVDA).id);
+        if (orderFee < bps) bps = orderFee;
+        return amount - (amount * bps + 9_999) / 10_000;
     }
 
     function urSwap(address tokenIn) internal view returns (Swap memory) {

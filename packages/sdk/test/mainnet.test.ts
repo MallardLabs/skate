@@ -1,4 +1,4 @@
-import type { Address, Hex, PublicClient } from "viem";
+import { BaseError, type Address, type Hex, type PublicClient } from "viem";
 import { describe, expect, it } from "vitest";
 import { robinhoodMainnet } from "../src/deployments";
 import {
@@ -11,7 +11,7 @@ import {
   robinhoodMainnetView as view,
   vaultCapIds,
 } from "../src/mainnet";
-import { rateToApy, SECONDS_PER_YEAR, toAssetsUp, WAD } from "../src/math";
+import { rateToApr, rateToApy, SECONDS_PER_YEAR, toAssetsUp, WAD } from "../src/math";
 
 const NOW = 1_800_000_000n;
 const USER = "0x00000000000000000000000000000000000000aA" as Address;
@@ -30,6 +30,10 @@ interface Fake {
   caps?: Record<Hex, [bigint, bigint, bigint]>;
   supplied?: Record<Hex, bigint>;
   adapterMarkets?: Hex[];
+  /** Oracles whose price() reverts (a MorphoChainlinkOracleV2 on a negative answer, say). */
+  revertingOracles?: Address[];
+  /** What their price() throws; a plain "execution reverted" by default. */
+  oracleError?: Error;
 }
 
 /** A client serving reads from `f`, recording each call as "address.functionName". */
@@ -62,7 +66,10 @@ function fakeClient(f: Fake) {
         }
         if (functionName === "position") return f.positions?.[arg] ?? [0n, 0n, 0n];
       }
-      if (functionName === "price") return a === nvda.params.oracle.toLowerCase() ? 2189n * 10n ** 23n : 1023n * 10n ** 33n;
+      if (functionName === "price") {
+        if (f.revertingOracles?.some((o) => o.toLowerCase() === a)) throw f.oracleError ?? new Error("execution reverted");
+        return a === nvda.params.oracle.toLowerCase() ? 2189n * 10n ** 23n : 1023n * 10n ** 33n;
+      }
       if (functionName === "borrowRateView") return RATE;
       if (a === view.usdg.toLowerCase() && functionName === "balanceOf") return arg === USER ? usdg(5) : vaultReads.idle;
       if (a === view.vault.adapter.toLowerCase()) {
@@ -165,10 +172,13 @@ describe("readMainnetVault", () => {
     expect(v.otherAssets).toBe(usdg(50));
     expect(v.unlistedMarkets).toEqual([unknown]);
 
-    const marketApy = rateToApy(RATE) * 0.5;
-    expect(v.grossApy).toBeCloseTo(0.8 * marketApy, 12);
+    // D-14 (2026-10-29 final audit): the vault accrues per second, so its rate is the markets' supply rates by weight
+    // (NVDA at half utilization, no Morpho fee), less the performance fee's share and the management fee, compounded
+    // once. Subtracting a simple management rate from a compounded APY mixed two conventions.
+    const rate = 0.8 * rateToApr(RATE) * 0.5;
+    expect(v.grossApy).toBeCloseTo(Math.expm1(rate), 12);
     expect(v.managementFee).toBeCloseTo(0.01, 6);
-    expect(v.apy).toBeCloseTo(0.8 * marketApy * 0.9 - 0.01, 6);
+    expect(v.apy).toBeCloseTo(Math.expm1(rate * 0.9 - v.managementFee), 12);
   });
 
   it("reuses market snapshots it is given", async () => {
@@ -238,8 +248,69 @@ describe("readMainnetOverview", () => {
     const { client, calls } = fakeClient({ vault: { totalAssets: usdg(3), totalSupply: usdg(3) * 10n ** 12n, idle: usdg(3) } });
     const o = await readMainnetOverview(client, view, USER);
     expect(o.markets).toHaveLength(2);
+    expect(o.unavailable).toEqual([]);
     expect(o.wallet?.user).toBe(USER);
     expect(calls.filter((c) => c.endsWith(".market"))).toHaveLength(2);
     expect((await readMainnetOverview(client, view)).wallet).toBeNull();
+  });
+});
+
+// F-09 (2026-10-29 final audit): one market whose oracle reverts made every read wait on it, so the whole view (the
+// vault, every market, the wallet) showed "Failed". Each market now reads on its own.
+describe("a market that can't be read", () => {
+  const borrowShares = usdg(100) * 10n ** 6n;
+  const fake: Fake = {
+    revertingOracles: [nvda.params.oracle],
+    markets: {
+      [nvda.id]: [usdg(1000), usdg(1000) * 10n ** 6n, usdg(500), usdg(500) * 10n ** 6n],
+      [vintage.id]: [usdg(100), usdg(100) * 10n ** 6n, usdg(50), usdg(50) * 10n ** 6n],
+    },
+    positions: { [nvda.id]: [0n, borrowShares, 2n * WAD], [vintage.id]: [usdg(10) * 10n ** 6n, 0n, 0n] },
+    vault: { totalAssets: usdg(1000), totalSupply: usdg(1000) * 10n ** 12n, idle: usdg(150), userShares: 3n * WAD },
+    supplied: { [nvda.id]: usdg(800), [vintage.id]: usdg(50) },
+    caps: { [caps[0]!.market]: [usdg(790), usdg(2000), WAD / 2n] },
+    adapterMarkets: [nvda.id, vintage.id],
+  };
+
+  it("is listed as unavailable while the vault, the other markets and the wallet still read", async () => {
+    const { client } = fakeClient(fake);
+    const o = await readMainnetOverview(client, view, USER);
+    expect(o.markets.map((s) => s.market)).toEqual([vintage]);
+    expect(o.unavailable.map((u) => u.market)).toEqual([nvda]);
+    expect(o.unavailable[0]!.reason).toMatch(/reverted/);
+
+    // The vault's own reads need no price: its totals and NVDA's share of it are still known.
+    expect(o.vault.totalAssets).toBe(usdg(1000));
+    expect(o.vault.allocations.map((a) => a.market.market)).toEqual([vintage]);
+    expect(o.vault.unavailable).toEqual([
+      { market: nvda, allocation: usdg(790), supplied: usdg(800), weight: 0.8, absoluteCap: usdg(2000), relativeCap: 0.5 },
+    ]);
+    // 1000 = 150 idle + 800 in NVDA + 50 in the vintage market: nothing is "somewhere else".
+    expect(o.vault.otherAssets).toBe(0n);
+    // Only what read earns in the estimate: the vintage market's 5% of the vault.
+    expect(o.vault.grossApy).toBeCloseTo(Math.expm1(0.05 * rateToApr(RATE) * 0.5), 12);
+
+    // The wallet: vault shares, the vintage position valued, NVDA's raw position without a price.
+    expect(o.wallet!.vaultAssets).toBe(usdg(3));
+    expect(o.wallet!.positions.map((p) => p.market)).toEqual([vintage]);
+    expect(o.wallet!.unavailable).toEqual([{ market: nvda, supplyShares: 0n, borrowShares, collateral: 2n * WAD }]);
+  });
+
+  it("is unavailable to the vault and the wallet read on their own too", async () => {
+    const { client } = fakeClient(fake);
+    const v = await readMainnetVault(client, view);
+    expect(v.allocations.map((a) => a.market.market)).toEqual([vintage]);
+    expect(v.unavailable.map((a) => a.market)).toEqual([nvda]);
+    const w = await readMainnetWallet(client, view, USER);
+    expect(w.positions.map((p) => p.market)).toEqual([vintage]);
+    expect(w.unavailable.map((p) => p.market)).toEqual([nvda]);
+  });
+
+  it("keeps the reason short: no RPC URL from viem's full message", async () => {
+    const err = new BaseError('The contract function "price" reverted.', { metaMessages: ["URL: https://rpc.example/key-123"] });
+    const { client } = fakeClient({ ...fake, oracleError: err });
+    const o = await readMainnetOverview(client, view);
+    expect(err.message).toContain("key-123");
+    expect(o.unavailable[0]!.reason).toBe('The contract function "price" reverted.');
   });
 });

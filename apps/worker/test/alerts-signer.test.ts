@@ -49,7 +49,12 @@ beforeEach(() => {
     const answer = (x: { id: number; method: string }) => ({
       jsonrpc: '2.0',
       id: x.id,
-      result: x.method === 'eth_getCode' ? '0x6080604052' : encodeAbiParameters([{ type: 'bool' }], [!refuse.has(host)]),
+      result:
+        x.method === 'eth_chainId'
+          ? (host.startsWith('base') ? '0x14a34' : '0xb626')
+          : x.method === 'eth_getCode'
+            ? '0x6080604052'
+            : encodeAbiParameters([{ type: 'bool' }], [!refuse.has(host)]),
     });
     return Response.json(Array.isArray(c) ? c.map(answer) : answer(c));
   });

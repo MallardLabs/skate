@@ -29,6 +29,8 @@ const authorization: SignedAuthorization = {
 const close: DeleverageArgs = {
   repayShares: 2_000n * 10n ** 12n,
   collateralToSell: maxUint256,
+  // The whole position as planned: the swap settles exactly this (2026-10-29 final F-02).
+  routeIn: 12n * 10n ** 18n,
   minLoanOut: 2_100n * 10n ** 6n,
   minPriceX36: 10n ** 20n,
   deadline: 2_000_000_000n,

@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { ArrowRight } from "lucide-react";
 import { AnimatePresence, m, useReducedMotion } from "motion/react";
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { cn } from "../../lib/cn";
 import { introMode, useIntroDone } from "../../lib/intro";
 import { marketMeta } from "../../lib/skate";
@@ -21,6 +21,26 @@ export interface HeroItem {
   save: number;
 }
 
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isHeroItem = (v: unknown): v is HeroItem => {
+  const i = v as Partial<Record<keyof HeroItem, unknown>> | null;
+  return typeof i === "object" && i !== null && typeof i.symbol === "string" && isNum(i.lev) && isNum(i.save);
+};
+
+/** Reels as the app builds them: what useLastSeen may hand back for the headline (its `valid`). */
+export const isHeroItems = (v: unknown): v is HeroItem[] => Array.isArray(v) && v.every(isHeroItem);
+
+/** Earn's headline as useEarnHeadline builds it, or null. */
+export function heroEarn(v: unknown): EarnHeadline | null {
+  const e = v as Partial<Record<keyof EarnHeadline, unknown>> | null;
+  return typeof e === "object" && e !== null && typeof e.symbol === "string" && isNum(e.apy) && isNum(e.lev) ? (v as EarnHeadline) : null;
+}
+
+/** What useLastSeen may hand back for Earn's line: one of the app's shape, or none (its `valid`). */
+export const isHeroEarn = (v: unknown): v is EarnHeadline | null => v === null || heroEarn(v) !== null;
+
+const NO_ITEMS: HeroItem[] = [];
+
 const SPIN_MS = 4000;
 /** Left-to-right stagger between the three reels. */
 const STAGGER = 0.12;
@@ -34,11 +54,11 @@ const STAGGER = 0.12;
  * With reduced motion the phases still alternate, as a plain swap, and the market stays put.
  */
 export const Hero = memo(function Hero({
-  items,
+  items: given,
   locked,
   symbol,
   reserve,
-  earn,
+  earn: givenEarn,
 }: {
   items: HeroItem[];
   /** The user's own market and leverage, compared with the cheapest perp. `null` (with an amount) hides the reels. */
@@ -50,6 +70,10 @@ export const Hero = memo(function Hero({
   /** Earn's headline, for the second phase. null or a non-positive rate: longs only. */
   earn?: EarnHeadline | null;
 }) {
+  // Both may be the last values seen, read back from localStorage for the first paint: only reels and an Earn line of
+  // the app's own shape render, never one that throws mid-render (2026-10-29 final F-08).
+  const items = useMemo(() => (Array.isArray(given) ? given.filter(isHeroItem) : NO_ITEMS), [given]);
+  const earn = heroEarn(givenEarn);
   const reduced = useReducedMotion();
   const intro = useIntroMount("stage");
   const introDone = useIntroDone();

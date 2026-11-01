@@ -174,8 +174,9 @@ export const vaultAbi = parseAbi([
 ]);
 
 /**
- * SkateVaultRouter: deposits or redeems exactly the amount it is given (and paid beforehand) for the receiver, sending
- * any more it holds back to the caller; accounts prefund it like UniversalRouter.
+ * SkateVaultRouter: deposits or redeems exactly the amount it is given for the receiver, sending any more it holds back
+ * to the caller. Accounts before v11 prefund it like UniversalRouter; a v11 account approves it, and the pull router
+ * (the deployment's `vaultRouterPull`) takes exactly that (maxUint256: the whole approval).
  */
 export const vaultRouterAbi = parseAbi([
   "function deposit(address vault, address receiver, uint256 assets, uint256 minShares) returns (uint256 shares)",
@@ -201,9 +202,10 @@ export const morphoErrors: Record<string, string> = {
 const SWAP = "(address target, address spender, bool prefund, bytes data)";
 
 /**
- * A skate9 account version, as the deployment names it: 9, 8, 7.1, 7 and so on. Each version's accounts keep their
- * own ABI for as long as they hold positions, so anything that encodes or decodes an account call picks it by the
- * holder's version (accountAbiFor).
+ * A skate9 account version, as the deployment names it: 11, 10, 9, 8, 7.1, 7 and so on. Each version's accounts keep
+ * their own ABI for as long as they hold positions, so anything that encodes or decodes an account call picks it by
+ * the holder's version (accountAbiFor). Every gate is "this version or later": v10 and v11 keep v9's account ABI, and
+ * v11 pays a pulling vault router by approval (vaultRouterPulls).
  */
 export type AccountVersion = number;
 
@@ -224,6 +226,8 @@ const FACTORY_ERRORS = [
   "error NotKeeper()",
   "error SessionClosed()",
   "error BadDelay()",
+  // v11: a market whose loan and collateral token are the same can't be listed.
+  "error BadMarket()",
 ] as const;
 
 /** A chunk order's later chunks (SkateAccount ChunkParams). */
@@ -396,10 +400,17 @@ export const accountFactoryAbi = parseAbi([
   "function guardCount(bytes32 id) view returns (uint256)",
   `function guardAt(bytes32 id, uint256 i) view returns (${GUARD})`,
   "function sessionClosed() view returns (bool)",
+  // The holiday closures keeper fills on stock markets stop for, as unix seconds (session.ts reads them).
+  "function closures() view returns ((uint40 from, uint40 until)[])",
   // v10: where the holiday calendar runs out; keeper fills on stock markets stop from then.
   "function calendarEnd() view returns (uint256)",
   "function SESSION_PRICE_AGE() view returns (uint256)",
   "function checkFiller(bytes32 id, address filler) view returns (bool listed)",
+  // v11: whether the order on `id` may still fill (checkFiller, and its guard names no other pool than the one it was
+  // placed under: a pool change ends older orders at their next fill, deposit refunded), and setClosures' bounds.
+  "function checkFill(bytes32 id, address filler, uint256 order) view returns (bool live)",
+  "function MAX_CLOSURE_LENGTH() view returns (uint256)",
+  "function MAX_CALENDAR_AHEAD() view returns (uint256)",
   `function moveTerms(${MP} mp, address source, address owner) view returns (uint256 fee, bool trimsOff)`,
   `function saleTerms(${MP} mp, uint256 amount) view returns (uint256 fair, uint256 bps)`,
   "function feeTerms(bytes32 id) view returns (uint256 bps, address recipient)",

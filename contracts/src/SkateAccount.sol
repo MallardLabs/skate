@@ -60,7 +60,7 @@ interface ISkateAccountFactory {
         external
         view
         returns (uint256 order, uint256 fee);
-    function checkFiller(Id id, address filler) external view returns (bool listed);
+    function checkFill(Id id, address filler, uint256 order) external view returns (bool live);
     function moveTerms(MarketParams calldata mp, address source, address owner)
         external
         view
@@ -150,15 +150,16 @@ struct Swap {
 ///     `maxLtv` and under the line where trims start. Orders are bounded, and must be able to finish under that
 ///     ceiling at today's price (the factory's checkOrder). An order ends when the owner cancels, reduces the position,
 ///     takes collateral out of it or moves a position in, the position loses collateral any other way (a trim or a
-///     liquidation), or the market is delisted; anyone can end an expired one. The unused deposit goes back to the
-///     owner.
+///     liquidation), the market is delisted, or its guard no longer names the pool the order was placed under (moved
+///     to another pool or dropped); anyone can end an expired one. The unused deposit goes back to the owner.
 ///   - Gentle trims: when a market has a Morpho PreLiquidation contract listed, the account lets it trim the position a
 ///     little before Morpho's liquidation line, a slice at a time, for a small fee instead of the liquidation bonus,
 ///     if the factory's fixed checks find it gentle (trimmerFor). The owner can switch trims off per market.
 ///   - Moving in: `migrate` moves a Morpho position from the owner's wallet (or from the owner's account on an older
 ///     skate9 version the factory recognizes) into this account in one transaction, with a flash loan and no swap.
 ///   - Moving on: `authorizeSuccessor` lets the owner's account on the next skate9 version take positions over, once
-///     the factory has named it for its successor delay. The owner (or that account) can take the permission back.
+///     the factory has named it for its successor delay. The permission stays after a move until the owner takes it
+///     back (`revokeSuccessor`); no account version takes it back on its own.
 contract SkateAccount {
     using SafeERC20 for IERC20;
     using MarketParamsLib for MarketParams;
@@ -180,7 +181,9 @@ contract SkateAccount {
         uint16 maxOracleDeviationBps;
         /// Unix seconds after which the action reverts. Some routes (0x, Velora) carry no deadline of their own.
         uint256 deadline;
-        /// The highest skate9 fee, in bps, this open accepts: it reverts if the fee in force is higher.
+        /// The highest skate9 fee, in bps, this open accepts: it reverts if the fee in force is higher. Sign the fee
+        /// the buy was planned with: the oracle floor supplied up front is on what's left after the fee at this cap,
+        /// so a looser one lowers it, and a borrow near Morpho's LLTV can then revert inside the callback.
         uint16 maxFeeBps;
         /// Highest LTV (WAD) a buy may leave the position at, from the leverage the owner chose: an open sized on a
         /// wrong read of the position reverts instead of landing deeper. Ignored when adding collateral alone.
@@ -254,13 +257,15 @@ contract SkateAccount {
         uint256 minOut;
         uint16 maxOracleDeviationBps;
         uint256 order; // buy: the factory's order ref for a keeper fill (zero: the owner's own buy)
+        uint256 least; // buy: the least of amountIn its route may swap (what's left after the fee at the buy's cap)
         Swap swap;
     }
 
     /* CONSTANTS AND IMMUTABLES (shared by every clone through the implementation's code) */
 
     uint256 internal constant BPS = 10_000;
-    uint256 internal constant WAD = 1e18;
+    /// @dev The factory's MAX_FEE_BPS: no fee in force is ever higher, so no buy's cap needs to be.
+    uint16 internal constant MAX_FEE_BPS = 100;
 
     IMorpho public immutable MORPHO;
     ISkateAccountFactory public immutable FACTORY;
@@ -437,15 +442,17 @@ contract SkateAccount {
 
     /// @notice The keeper fills the next chunk of `id`'s order, through a route it picked. The order's tolerance, the
     /// keeper's own minimum, the order's guard and LTV ceiling, and the trim line all apply; the last chunk takes
-    /// whatever is left. On a market that's been delisted, or a position that's lost collateral since the last fill
-    /// (trimmed, liquidated or closed), it ends the order instead.
+    /// whatever is left. On a market that's been delisted or whose guard no longer names the pool the order was placed
+    /// under, or a position that's lost collateral since the last fill (trimmed, liquidated or closed), it ends the
+    /// order instead.
     function fillChunk(Id id, uint256 minCollateralOut, Swap calldata swap)
         external
         lock
         returns (uint256 collateralBought)
     {
-        // Only the keeper, with no code (the factory's checkFiller).
-        bool listed = FACTORY.checkFiller(id, msg.sender);
+        // Only the keeper, with no code; false once the market is delisted or its pool replaced (the factory's
+        // checkFill).
+        bool live = FACTORY.checkFill(id, msg.sender, _orders[id].guard);
         ChunkOrder storage o = _orders[id];
         uint256 left = o.chunksLeft;
         if (left == 0) revert NoOrder();
@@ -454,7 +461,7 @@ contract SkateAccount {
         // While an order is live the owner can only add collateral (taking any out ends it), so less than after the
         // last fill means a trim or a liquidation took some: the position the order was building is gone.
         uint256 held = MORPHO.position(id, address(this)).collateral;
-        if (!listed || held < o.collateralAfter) {
+        if (!live || held < o.collateralAfter) {
             _endOrder(id, left);
             return 0;
         }
@@ -587,13 +594,16 @@ contract SkateAccount {
             return 0;
         }
         // Supply at least the oracle floor up front: the borrow inside the callback then never leaves the position
-        // deeper while the route runs than the tolerance allows, whoever picked `minOut`. The floor is on what's
-        // swapped: the loan token put in, less the fee.
+        // deeper while the route runs than the tolerance allows, whoever picked `minOut`. The floor is on the least
+        // the route may swap: the loan token put in, less the fee at the buy's cap. A route swaps what it was planned
+        // with, the fee at the cap (the planner's), and hands back the rest when a fee cut since leaves more (_swap).
+        if (feeCap > MAX_FEE_BPS) feeCap = MAX_FEE_BPS;
         uint256 fee;
         (minOut, fee) = FACTORY.checkBuy(mp, amountIn, tolerance, minOut, feeCap, order);
+        uint256 least = amountIn - _fee(amountIn, feeCap);
         amountIn -= fee;
         IERC20 collateral = IERC20(mp.collateralToken);
-        uint256 before = collateral.balanceOf(address(this)) - depositCollateral;
+        uint256 before = _balance(collateral) - depositCollateral;
         bytes memory data = abi.encode(
             Callback({
                 market: mp,
@@ -602,13 +612,14 @@ contract SkateAccount {
                 minOut: minOut,
                 maxOracleDeviationBps: tolerance,
                 order: order,
+                least: least,
                 swap: swap
             })
         );
         _setLock(AWAITING_CALLBACK);
         _supply(mp, depositCollateral + minOut, data);
         // The swap's surplus over the minimum.
-        uint256 surplus = collateral.balanceOf(address(this)) - before;
+        uint256 surplus = _balance(collateral) - before;
         if (surplus > 0) _supply(mp, surplus, "");
         collateralBought = minOut + surplus;
         // A fee the recipient can't receive stays here and goes back to the owner with the leftovers.
@@ -635,7 +646,7 @@ contract SkateAccount {
         // (repaying from the wallet, with no sale, is `repay`).
         (uint256 fair, uint256 bps) = FACTORY.saleTerms(mp, sold);
         IERC20 loan = IERC20(mp.loanToken);
-        uint256 loanBefore = loan.balanceOf(address(this));
+        uint256 loanBefore = _balance(loan);
         bytes memory data = abi.encode(
             Callback({
                 market: mp,
@@ -644,6 +655,7 @@ contract SkateAccount {
                 minOut: p.minLoanOut,
                 maxOracleDeviationBps: p.maxOracleDeviationBps,
                 order: 0,
+                least: 0,
                 swap: p.swap
             })
         );
@@ -652,7 +664,7 @@ contract SkateAccount {
         (assetsRepaid,) = MORPHO.repay(mp, 0, shares, address(this), data);
         loan.forceApprove(address(MORPHO), 0);
 
-        uint256 received = loan.balanceOf(address(this)) + assetsRepaid - loanBefore;
+        uint256 received = _balance(loan) + assetsRepaid - loanBefore;
         uint256 fee = fair == 0 ? 0 : _fee(received > fair ? received : fair, bps);
         if (received < assetsRepaid + fee) revert TooLittleReceived(received, assetsRepaid + fee);
         // Reducing stops any chunk order on this market: an order that keeps buying into a position its owner is
@@ -780,15 +792,16 @@ contract SkateAccount {
             _endOrder(id, _orders[id].chunksLeft);
         }
         address previous = successor;
-        if (previous != address(0) && previous != next) MORPHO.setAuthorization(previous, false);
+        if (previous != address(0) && previous != next) _authorize(previous, false);
         successor = next;
-        if (!MORPHO.isAuthorized(address(this), next)) MORPHO.setAuthorization(next, true);
+        _authorize(next, true);
         emit SuccessorAuthorized(next);
     }
 
-    /// @notice Take the successor's permission back: the owner changing their mind, the successor itself once it has
-    /// moved the positions in, or anyone once the factory no longer names that version as the successor (the
-    /// guardian cancelled it), so a cancel reaches permissions already given.
+    /// @notice Take the successor's permission back: the owner, before a move (changing their mind) or after one (the
+    /// successor's code never calls this, so the permission stays until the owner does), or anyone once the factory no
+    /// longer names that version as the successor (the guardian cancelled it), so a cancel reaches permissions already
+    /// given. The successor's own address may call it too.
     function revokeSuccessor() external lock {
         address next = successor;
         if (next == address(0)) revert NothingToDo();
@@ -796,7 +809,7 @@ contract SkateAccount {
             revert NotOwner();
         }
         successor = address(0);
-        MORPHO.setAuthorization(next, false);
+        _authorize(next, false);
         emit SuccessorRevoked(next);
     }
 
@@ -818,15 +831,22 @@ contract SkateAccount {
     }
 
     /// @dev Authorize the trim contract the factory vets for this market (and revoke a previous one), unless the owner
-    /// switched trims off.
+    /// switched trims off. Through _authorize, so a Morpho bit that ever differs from `trimmer` can't block opens,
+    /// fills or moves.
     function _syncTrims(MarketParams memory mp, Id id) internal {
         address want = trimsOff[id] ? address(0) : FACTORY.trimmerFor(mp);
         address current = trimmer[id];
         if (want == current) return;
-        if (current != address(0)) MORPHO.setAuthorization(current, false);
-        if (want != address(0)) MORPHO.setAuthorization(want, true);
+        if (current != address(0)) _authorize(current, false);
+        if (want != address(0)) _authorize(want, true);
         trimmer[id] = want;
         emit TrimsSet(id, want);
+    }
+
+    /// @dev Set this account's Morpho permission for `who` to `on`, unless it already is: Morpho reverts setting a
+    /// permission to what it is.
+    function _authorize(address who, bool on) internal {
+        if (MORPHO.isAuthorized(address(this), who) != on) MORPHO.setAuthorization(who, on);
     }
 
     /// @notice Send this account's whole balance of `token` to the owner (anything sent here by mistake).
@@ -915,8 +935,9 @@ contract SkateAccount {
 
     /// @dev Run the route, then check what arrived: at least `minOut`, at least the oracle value of the input less
     /// the tolerance (both from the factory, read before the route runs), and on a buy, once the route has run, no
-    /// more than the premium above it with the market's pool still in line (the factory's checkBought). The route may
-    /// not touch this account's own Morpho position, e.g. by running a trim while the borrow is in flight.
+    /// more than the premium above it with the market's pool still in line (the factory's checkBought). A buy's input
+    /// is what its route kept: what it was sent less what came back. The route may not touch this account's own
+    /// Morpho position, e.g. by running a trim while the borrow is in flight.
     function _swap(Callback memory c, address tokenIn, address tokenOut, uint256 amountIn, bool selling)
         internal
         returns (uint256 out)
@@ -928,7 +949,8 @@ contract SkateAccount {
 
         Id id = c.market.id();
         Position memory p0 = MORPHO.position(id, address(this));
-        uint256 before = IERC20(tokenOut).balanceOf(address(this));
+        uint256 before = _balance(IERC20(tokenOut));
+        uint256 held = _balance(IERC20(tokenIn));
         if (s.prefund) IERC20(tokenIn).safeTransfer(s.target, amountIn);
         else IERC20(tokenIn).forceApprove(s.spender, amountIn);
 
@@ -942,7 +964,26 @@ contract SkateAccount {
         Position memory p1 = MORPHO.position(id, address(this));
         if (p1.collateral != p0.collateral || p1.borrowShares != p0.borrowShares) revert PositionMoved();
 
-        out = IERC20(tokenOut).balanceOf(address(this)) - before;
+        out = _balance(IERC20(tokenOut)) - before;
+        if (!selling) {
+            // A buy's route settles the amount it was planned with and hands back the rest (more than planned when a
+            // fee cut landed first), so hold what arrived to what it kept, with the oracle value read before it ran.
+            // Never to less than `least`: anything else handed back with it (a donation parked in the router) mustn't
+            // shrink the input and so trip the premium check.
+            // The clamp has a cost for a route planned below the buy's cap (on a lower fee in force): loan token
+            // parked in the router and swept back with the route's leftover sets `kept` to `least` though the route
+            // swapped more, so the premium ceiling (checkBought) tightens by up to the fee delta, the cap less the fee
+            // planned with. A buy at the edge of the max premium then reverts, and the parked tokens stay in the
+            // router for anyone to sweep. So routes are planned at the cap, where the clamp is exact: the keeper plans
+            // each fill at the order's fee, and an owner's buy signs its cap at the fee it planned with.
+            uint256 back = _balance(IERC20(tokenIn)) + amountIn - held;
+            uint256 kept = amountIn - c.least > back ? amountIn - back : c.least;
+            if (kept < amountIn) {
+                fair = fair * kept / amountIn;
+                minimum = fair * (BPS - c.maxOracleDeviationBps) / BPS;
+                if (minimum < c.minOut) minimum = c.minOut;
+            }
+        }
         if (out < minimum) revert TooLittleReceived(out, minimum);
         if (!selling) FACTORY.checkBought(c.market, out, fair, c.order);
         emit Swapped(s.target, tokenIn, amountIn, tokenOut, out);
@@ -974,10 +1015,15 @@ contract SkateAccount {
     /// @dev This account's balance of `token` that no live order has reserved. Reverts if an action spent reserved
     /// tokens, so no action can.
     function _free(IERC20 token) internal view returns (uint256) {
-        uint256 bal = token.balanceOf(address(this));
+        uint256 bal = _balance(token);
         uint256 kept = reserved[address(token)];
         if (bal < kept) revert ReservedSpent();
         return bal - kept;
+    }
+
+    /// @dev This account's balance of `token`: one function for every read keeps the account under the size limit.
+    function _balance(IERC20 token) internal view returns (uint256) {
+        return token.balanceOf(address(this));
     }
 
     function _refund(IERC20 token) internal {

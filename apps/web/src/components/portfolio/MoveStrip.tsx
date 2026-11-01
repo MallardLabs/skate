@@ -6,6 +6,7 @@ import {
   collateralValue,
   feeRoundsUp,
   morphoAbi,
+  toHuman,
   tradeFee,
   viaAccount,
   type AccountHolder,
@@ -30,21 +31,32 @@ const WAD = 10n ** 18n;
 /**
  * What a move would do: refused (`blocked`) when Morpho doesn't hold the USDG to flash the whole debt for a moment
  * (B:L-23); `inBand` when it lands at or past the trim line, a wallet move's fee taken from the collateral first, so a
- * trim could follow right after (B:I-21).
+ * trim could follow right after (B:I-21). Trims the snapshot couldn't read (`trimsUnknown`: a failed read, or a contract
+ * the factory listed that the deployment doesn't pin yet, which the move authorizes) may start anywhere: a move with
+ * debt counts as in the band (2026-10-29 final F-03).
  */
 export function moveTerms(p: {
-  snap: Pick<MarketSnapshot, "trims" | "oraclePrice" | "tradeFeeBps" | "accountVersion">;
+  snap: Pick<MarketSnapshot, "trims" | "trimsUnknown" | "oraclePrice" | "tradeFeeBps" | "accountVersion">;
   position: UserPosition;
   fromWallet: boolean;
   /** USDG Morpho holds idle (its balance). */
   idle: bigint;
-}): { blocked: string | null; inBand: boolean } {
+}): { blocked: string | null; inBand: boolean; trimsUnknown: boolean } {
   const { snap, position } = p;
   const blocked = position.debt > p.idle ? "Not enough USDG in Morpho to move this now." : null;
   const fee = p.fromWallet ? tradeFee(position.collateral, snap.tradeFeeBps, feeRoundsUp(snap.accountVersion)) : 0n;
   const value = collateralValue(position.collateral - fee, snap.oraclePrice);
-  const inBand = !!snap.trims && position.debt > 0n && (value === 0n || (position.debt * WAD) / value >= snap.trims.preLltv);
-  return { blocked, inBand };
+  const trimsUnknown = !snap.trims && !!snap.trimsUnknown;
+  const past = (preLltv: bigint) => value === 0n || (position.debt * WAD) / value >= preLltv;
+  const inBand = position.debt > 0n && (trimsUnknown || (!!snap.trims && past(snap.trims.preLltv)));
+  return { blocked, inBand, trimsUnknown };
+}
+
+/** The move strip's line: why it can't move now, what trims may do after, or what moving gives. */
+export function moveHint(terms: ReturnType<typeof moveTerms> | null, inBand: boolean, fromOld: boolean): string {
+  if (terms?.blocked) return terms.blocked;
+  if (inBand) return terms?.trimsUnknown ? "Couldn't read this market's trims: they may start right after." : "Lands in the trim band: trims can start right after.";
+  return fromOld ? "Move it to the new skate9 account. Free, no swap." : "Move it to your skate9 account for chunks and trims. No swap.";
 }
 
 /**
@@ -140,16 +152,10 @@ export function MoveStrip({ view }: { view: PositionView }) {
   const failed = runner.steps?.find((s) => s.status === "error");
   const label = active ? (active.status === "wallet" ? "Confirm in wallet" : "Moving…") : failed ? "Try again" : "Move";
   const title = fromOld ? "Held by your old skate9 account" : "Held by your wallet";
-  const hint =
-    terms?.blocked ??
-    (inBand
-      ? "Lands in the trim band: trims can start right after."
-      : fromOld
-        ? "Move it to the new skate9 account. Free, no swap."
-        : "Move it to your skate9 account for chunks and trims. No swap.");
+  const hint = moveHint(terms, inBand, fromOld);
   // skate9's fee on a move from the wallet: a share of the collateral, taken in the asset.
   const fee = fromOld ? 0n : tradeFee(view.position.collateral, view.snap.tradeFeeBps);
-  const feeUsd = Number(collateralValue(fee, view.snap.oraclePrice)) / 1e6;
+  const feeUsd = toHuman(collateralValue(fee, view.snap.oraclePrice), view.market.loan.decimals);
   return (
     <div className="mt-3.5 flex items-center gap-3 rounded-2xl bg-raised px-3.5 py-2.5" onClick={(e) => e.stopPropagation()}>
       <ArrowRightLeft width={16} height={16} aria-hidden className="shrink-0 text-ink-2" />
@@ -199,7 +205,7 @@ export function TrimNote({ view }: { view: PositionView }) {
   const dec = view.market.collateral.decimals;
   const fee = today.reduce((sum, i) => {
     const taken = (Number(-i.collateralDelta) / 10 ** dec) * view.snap.priceUsd;
-    const repaid = Number(-i.debtDelta) / 1e6;
+    const repaid = toHuman(-i.debtDelta, view.market.loan.decimals);
     return sum + Math.max(taken - repaid, 0);
   }, 0);
   return (

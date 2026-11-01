@@ -1,4 +1,4 @@
-import { collateralValue, type ActivityItem, type ActivityKind } from "@skate/sdk";
+import { collateralValue, toHuman, type ActivityItem, type ActivityKind } from "@skate/sdk";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -104,31 +104,33 @@ export function amountParts(i: ActivityItem, priceAt?: (block: bigint) => bigint
   if (!mk) return [{ text: i.authorized === false ? "It can't manage your Morpho positions now" : "It can manage your Morpho positions" }];
   const sym = mk.symbol;
   const dec = mk.collateral.decimals;
-  const usd = (raw: bigint | undefined) => (raw === undefined ? "" : ` (${fmtUsd(Number(raw) / 1e6, { cents: true })})`);
+  // Debt, fees and values are in the market's loan token: its own decimals and name (2026-10-29 final D-07).
+  const loan = mk.loan;
+  const usd = (raw: bigint | undefined) => (raw === undefined ? "" : ` (${fmtUsd(toHuman(raw, loan.decimals), { cents: true })})`);
   const parts: Part[] = [];
   if (i.kind === "liquidation" && i.liquidation) {
     const l = i.liquidation;
     const price = priceAt?.(i.blockNumber);
     parts.push({ text: `−${fmtToken(l.seized, dec, 4)} ${sym} seized${usd(price === undefined ? undefined : collateralValue(l.seized, price))}`, tone: "down" });
-    parts.push({ text: `${fmtToken(l.repaid, 6, 2)} USDG repaid` });
-    if (l.badDebt > 0n) parts.push({ text: `${fmtToken(l.badDebt, 6, 2)} USDG bad debt`, tone: "down" });
+    parts.push({ text: `${fmtToken(l.repaid, loan.decimals, 2)} ${loan.symbol} repaid` });
+    if (l.badDebt > 0n) parts.push({ text: `${fmtToken(l.badDebt, loan.decimals, 2)} ${loan.symbol} bad debt`, tone: "down" });
     parts.push({ text: `by ${shortAddr(l.liquidator)}`, wide: true });
     return parts;
   }
   if (i.kind === "move") {
     // Nothing traded: the same collateral and debt, now held by the account.
     parts.push({ text: `${fmtToken(abs(i.collateralDelta), dec, 4)} ${sym}` });
-    if (i.debtDelta !== 0n) parts.push({ text: `${fmtToken(abs(i.debtDelta), 6, 2)} USDG debt` });
+    if (i.debtDelta !== 0n) parts.push({ text: `${fmtToken(abs(i.debtDelta), loan.decimals, 2)} ${loan.symbol} debt` });
     if (i.feeCollateral) parts.push({ text: `${fmtToken(i.feeCollateral, dec, 4)} ${sym} fee`, wide: true });
     parts.push({ text: "no swap", wide: true });
     return parts;
   }
   if (i.collateralDelta !== 0n) parts.push({ text: `${signed(i.collateralDelta, dec, 4)} ${sym}${usd(priceAt && collateralWorth(i, priceAt))}` });
   if (i.debtDelta !== 0n)
-    parts.push({ text: `${fmtToken(abs(i.debtDelta), 6, 2)} USDG ${i.debtDelta > 0n ? "borrowed" : "repaid"}` });
+    parts.push({ text: `${fmtToken(abs(i.debtDelta), loan.decimals, 2)} ${loan.symbol} ${i.debtDelta > 0n ? "borrowed" : "repaid"}` });
   // skate9's fee on the trade (a "fee" entry from an older account is all fee already).
   if (i.kind !== "fee") {
-    if (i.fee) parts.push({ text: `${fmtToken(i.fee, 6, 2)} USDG fee`, wide: true });
+    if (i.fee) parts.push({ text: `${fmtToken(i.fee, loan.decimals, 2)} ${loan.symbol} fee`, wide: true });
     if (i.feeCollateral) parts.push({ text: `${fmtToken(i.feeCollateral, dec, 4)} ${sym} fee`, wide: true });
   }
   const after = i.after;
@@ -153,10 +155,11 @@ export function ActivityRow({
   const Badge = BADGE[i.kind];
   const label = (sym && isYieldMarket(sym) && LOOP_LABELS[i.kind]) || LABELS[i.kind];
   const base = i.kind === "authorize" ? (i.authorized === false ? "Turned off Morpho's adapter" : "Allowed Morpho's adapter") : label.replace("{s}", sym ?? "");
-  // A chunk order: "Opened NVDA in 4 chunks", or where it stopped if it didn't finish.
+  // A chunk order: "Opened NVDA in 4 chunks", or where it stopped if it didn't finish, and the deposit that came back.
   const c = i.chunks;
+  const back = c?.refunded && i.market ? `, ${fmtUsd(toHuman(c.refunded, i.market.loan.decimals))} returned` : "";
   const title = c
-    ? `${base} in ${c.total} chunks${!c.ended ? `, ${c.parts.length} so far` : c.parts.length < c.total ? `, stopped at ${c.parts.length}` : ""}`
+    ? `${base} in ${c.total} chunks${!c.ended ? `, ${c.parts.length} so far` : c.parts.length < c.total ? `, stopped at ${c.parts.length}${back}` : ""}`
     : base;
   const parts = amountParts(i, priceAt);
   const href = explorerTxUrl(chainId, i.txHash);
@@ -233,8 +236,8 @@ function ChunkParts({ parts, market, chainId }: { parts: NonNullable<ActivityIte
   return (
     <ol className="mb-1 ml-[68px] flex flex-col gap-1.5 border-l border-line pr-3.5 pl-3.5">
       {parts.map((p) => {
-        const qty = Number(p.collateral) / 10 ** dec;
-        const price = qty > 0 ? Number(p.amountIn) / 1e6 / qty : 0;
+        const qty = toHuman(p.collateral, dec);
+        const price = qty > 0 ? toHuman(p.amountIn, market.loan.decimals) / qty : 0;
         const href = explorerTxUrl(chainId, p.txHash);
         const row = (
           <>

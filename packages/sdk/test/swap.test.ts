@@ -1,4 +1,4 @@
-import { decodeAbiParameters, decodeFunctionData, type Address } from "viem";
+import { decodeAbiParameters, decodeFunctionData, maxUint256, type Address } from "viem";
 import { describe, expect, it } from "vitest";
 import { universalRouterAbi } from "../src/abis";
 import { poolKeyFor, type SkateMarket } from "../src/deployments";
@@ -87,8 +87,8 @@ describe("UniversalRouter encoding", () => {
     expect(() => isZeroForOne(market.pool, ADAPTER)).toThrow();
   });
 
-  it("encodes V4_SWAP [SETTLE balance, SWAP_EXACT_IN_SINGLE open delta, TAKE all] with every guard", () => {
-    const data = encodeRouterSwap(market.pool, NVDA, ADAPTER, { minAmountOut: 123n, minPriceX36: 456n, deadline: 789n });
+  it("encodes a sale as V4_SWAP [SETTLE balance, SWAP_EXACT_IN_SINGLE open delta, TAKE all] with every guard", () => {
+    const data = encodeRouterSwap(market.pool, NVDA, ADAPTER, { minAmountOut: 123n, minPriceX36: 456n, deadline: 789n }, maxUint256);
     const { functionName, args } = decodeFunctionData({ abi: universalRouterAbi, data });
     expect(functionName).toBe("execute");
     const [commands, inputs, deadline] = args as readonly [string, readonly `0x${string}`[], bigint];
@@ -102,7 +102,7 @@ describe("UniversalRouter encoding", () => {
       params[0]!,
     );
     expect(settleCurrency.toLowerCase()).toBe(NVDA.toLowerCase());
-    expect(settleAmount).toBe(1n << 255n); // ActionConstants.CONTRACT_BALANCE
+    expect(settleAmount).toBe(1n << 255n); // ActionConstants.CONTRACT_BALANCE: a sale sells what the router holds (buys: routerSettle.test.ts)
     expect(payerIsUser).toBe(false);
 
     const [swap] = decodeAbiParameters(

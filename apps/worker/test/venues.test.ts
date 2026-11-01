@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clearMemoryCache } from '../src/cache';
 import { DAY_MS, windowApr } from '../src/funding/math';
 import { normalizeArcusCurrent, normalizeArcusHistory, OFF_HOURS_NOTE, type ArcusFundingRates, type ArcusMarkets } from '../src/venues/arcus';
 import {
+  binance,
+  INTERVAL_UNKNOWN_NOTE,
   intervalFromInfo,
   normalizeBinanceCurrent,
   normalizeBinanceHistory,
@@ -215,5 +218,66 @@ describe('bitget', () => {
     expect(pts[0]).toEqual({ time: 1791158400000, rate: 0 });
     const now = pts[0]!.time + 60_000;
     expect(windowApr(pts, now, 30, 8).apr).toBeCloseTo(refApr(pts, now, 30), 12);
+  });
+});
+
+describe('binance without /fundingInfo (2026-10-29 D-05)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    clearMemoryCache();
+  });
+
+  it("gives no current APR when the symbol's interval can't be read, rather than the 8h default's", async () => {
+    clearMemoryCache();
+    vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.includes('/premiumIndex')) return Response.json(binancePremiumNvda);
+      return new Response('busy', { status: 503 });
+    });
+    const cur = await binance.fetchCurrent({ symbol: 'NVDAUSDT' });
+    expect(cur.currentApr).toBeNull();
+    expect(cur.notes).toEqual([INTERVAL_UNKNOWN_NOTE]);
+    expect(cur.markPrice).toBeCloseTo(235.59563428, 6);
+  });
+});
+
+describe('intervals a venue reports (2026-10-29 D-23)', () => {
+  it("falls back to the default for one that isn't whole hours from 1 to 24", () => {
+    const rate = { code: '00000', msg: 'success', data: [{ symbol: 'NVDAUSDT', fundingRate: '0.0001', fundingRateInterval: '0' }] } as BitgetEnvelope<BitgetCurrentRate[]>;
+    const cur = normalizeBitgetCurrent(rate, null);
+    expect(cur.intervalHours).toBe(8);
+    expect(cur.currentApr).toBeCloseTo(0.0001 * 3 * 365, 12);
+    expect(intervalFromInfo([{ symbol: 'NVDAUSDT', fundingIntervalHours: -4 }], 'NVDAUSDT')).toBe(8);
+  });
+});
+
+describe("the units the recorded answers pin (2026-10-29 D-24; the rest isn't verified without the network)", () => {
+  it('Arcus: history in microseconds and nextFundingAt in seconds, an hour apart, at one rate basis', () => {
+    const rows = (arcusFundingNvda as ArcusFundingRates).fundingRates;
+    const nvda = (arcusMarkets as ArcusMarkets).markets.find((m) => m.marketDisplayName === 'NVDA-USD')!;
+    const newest = rows.reduce((a, b) => (b.time > a.time ? b : a));
+    // Settlements an hour apart, and the next one an hour after the newest: only if `time` is µs and nextFundingAt s.
+    const times = rows.map((r) => r.time).sort((a, b) => b - a);
+    expect(new Set(times.slice(1).map((t, i) => times[i]! - t))).toEqual(new Set([3_600_000_000]));
+    expect(nvda.nextFundingAt! * 1_000 - Math.floor(newest.time / 1_000)).toBe(3_600_000);
+    // The rate just applied is the newest settled one: current and history share a basis.
+    expect(nvda.fundingRate).toBe(newest.fundingRate);
+    // The base rates /markets lists (NVDA's and MSTR's off hours, BTC's floor) times 24 x 360 are whole bps a year
+    // (4.37%, 4.10%, 10.80%): an annual rate paid hourly, on a 360-day year. Annualized x 8760, they read 365/360 high.
+    for (const m of (arcusMarkets as ArcusMarkets).markets) {
+      for (const r of [m.fundingRate!, m.nextFundingRate!]) {
+        const bps = Number(r) * 8_640 * 10_000;
+        expect(Math.abs(bps - Math.round(bps))).toBeLessThan(1e-6);
+      }
+    }
+  });
+
+  it("Lighter: history hourly in seconds, its `rate` a percent of the mark (`value` is rate% x price)", () => {
+    const rows = (lighterFundings122 as LighterFundings).fundings as (LighterFundings['fundings'][number] & { value: string })[];
+    expect(new Set(rows.slice(1).map((r, i) => r.timestamp - rows[i]!.timestamp))).toEqual(new Set([3_600]));
+    // value / (rate / 100) is one price for every row (MSTR's, about $153 to $166 over the month): `rate` is a percent.
+    const prices = rows.filter((r) => Number(r.rate) > 0).map((r) => Number(r.value) / (Number(r.rate) / 100));
+    expect(Math.max(...prices) / Math.min(...prices)).toBeLessThan(1.1);
+    expect(Math.min(...prices)).toBeGreaterThan(100);
   });
 });

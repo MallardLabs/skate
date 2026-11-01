@@ -55,9 +55,9 @@ function toStatus(s: RateMarketState): RateMarketStatus {
     rateAtTargetApy: rateToApy(s.rateAtTarget),
     utilization: s.utilization,
     targetUtilization: d?.targetUtilization ?? null,
-    keeperDebt: Number(s.keeperDebt) / 1e6,
+    keeperDebt: Number(s.keeperDebt) / 10 ** s.market.loan.decimals,
     action: d?.action ?? 'hold',
-    amount: Number(d?.amount ?? 0n) / 1e6,
+    amount: Number(d?.amount ?? 0n) / 10 ** s.market.loan.decimals,
     reason: d?.reason ?? 'no target',
   };
 }

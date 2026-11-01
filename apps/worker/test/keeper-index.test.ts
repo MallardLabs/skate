@@ -22,6 +22,15 @@ describe('the Worker fetch handler', () => {
     expect(String(logged.mock.calls[0]?.[2])).toContain('read failed');
   });
 
+  it("logs a crash without the RPC's URL or a key (2026-10-29 final HW-3)", async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await get('/v1/keeper/status');
+    const out = logged.mock.calls.flat().map((a) => (a instanceof Error ? `${a.stack}\n${a.message}` : String(a))).join('\n');
+    expect(out).toContain('read failed');
+    expect(out).not.toContain('key-0123456789abcdef');
+    expect(out).not.toContain('ab'.repeat(32));
+  });
+
   it('routes every /v1/alerts/ path to the alert routes, which check their own methods', async () => {
     const nonce = await get('/v1/alerts/telegram/nonce');
     expect(nonce.status).toBe(503);

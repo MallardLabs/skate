@@ -68,6 +68,8 @@ const openArgs = {
   deadline: 1_790_000_600n,
   maxFeeBps: 10,
   maxLtv: 680_000_000_000_000_000n,
+  // 3,000 USDG put in, less the 10 bps fee.
+  routeIn: 2_997_000_000n,
 };
 
 describe("account ABIs by version", () => {
@@ -286,18 +288,19 @@ describe("testnet deployment versions", () => {
   const owner = getAddress("0x48b8dEC6329b6514a56BF98aC2188602D4709cF7");
 
   it("names the current, previous and older account versions", () => {
-    expect(d.accounts!.version).toBe(10);
-    expect(d.previousAccounts!.version).toBe(9);
-    expect(d.olderAccounts.map((a) => a.version)).toEqual([8, 7.1, 7, 6, 5, 4, 3]);
+    expect(d.accounts!.version).toBe(11);
+    expect(d.previousAccounts!.version).toBe(10);
+    expect(d.olderAccounts.map((a) => a.version)).toEqual([9, 8, 7.1, 7, 6, 5, 4, 3]);
   });
 
   it("predicts each version's account as its factory's accountOf does", () => {
     // cast call <factory> "accountOf(address)(address)" 0x48b8…cF7 on Robinhood Chain testnet, 2026-10-21 (v9 2026-10-26,
-    // v10 2026-10-29).
-    expect(predictAccount(d.accounts!, owner)).toBe(getAddress("0xB14559a5Ac30ad90B47C30A7E102DfA40f1E6c3B"));
-    expect(predictAccount(d.previousAccounts!, owner)).toBe(getAddress("0x1B0F86feC1651b83A8d99AfFA677a78Fd214a92E"));
+    // v10 2026-10-29, v11 2026-10-31).
+    expect(predictAccount(d.accounts!, owner)).toBe(getAddress("0x17956B3aeb8720863b1aEc171976bf3f92A7f178"));
+    expect(predictAccount(d.previousAccounts!, owner)).toBe(getAddress("0xB14559a5Ac30ad90B47C30A7E102DfA40f1E6c3B"));
     expect(d.olderAccounts.map((a) => predictAccount(a, owner))).toEqual(
       [
+        "0x1B0F86feC1651b83A8d99AfFA677a78Fd214a92E",
         "0xcf29Ee7592dDb1E5F422E1F5963DF40a597550e2",
         "0xb36a94fB7bCfBf1ccD10C96C5E2e44BFfEcA59E3",
         "0x93DDe6AA4B1E4260ebe3F09EF933094B0f92Af9D",
@@ -312,6 +315,6 @@ describe("testnet deployment versions", () => {
   it("gives the holder its version", async () => {
     const client = { getCode: async () => "0x" as Hex };
     const h = await readHolder(client as never, d, owner);
-    expect(h).toMatchObject({ kind: "account", deployed: false, version: 10 });
+    expect(h).toMatchObject({ kind: "account", deployed: false, version: 11 });
   });
 });

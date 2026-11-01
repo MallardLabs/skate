@@ -155,3 +155,13 @@ describe('a mainnet round ahead of the testnet clock (lead 12)', () => {
     expect(stored(kv).CBBTC!.mainnetAt).toBe(Number(s.now - 5n));
   });
 });
+
+describe("the window's move bound, exact (2026-10-29 D-16)", () => {
+  it('refuses a move a hair past MAX_WINDOW_MOVE_BPS, which the floored bps let through', () => {
+    // 20.0005% over the window's anchor; the testnet round is right next to it.
+    const mainnet: RoundData = { answer: 120_000_500n, updatedAt: 1_000n, decimals: 8 };
+    const testnet: RoundData = { answer: 120_000_000n, updatedAt: 900n, decimals: 8 };
+    expect(decideUpdate({ mainnet, testnet, testnetBlockTimestamp: 1_000n, anchor: 100_000_000n })).toMatchObject({ update: false });
+    expect(decideUpdate({ mainnet: { ...mainnet, answer: 120_000_000n }, testnet: { ...testnet, answer: 119_000_000n }, testnetBlockTimestamp: 1_000n, anchor: 100_000_000n })).toMatchObject({ update: true });
+  });
+});

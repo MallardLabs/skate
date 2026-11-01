@@ -12,9 +12,16 @@ const END = 1_829_700_000; // 2027-12-25 02:00 UTC, the end of the calendar sent
 afterEach(() => vi.restoreAllMocks());
 
 describe('calendarAlert', () => {
-  it('says nothing more than a month ahead, or when calendarEnd is unreadable', () => {
+  it('says nothing more than a month ahead', () => {
     expect(calendarAlert(BigInt(END), END - CALENDAR_WARN_S - 1)).toBeNull();
-    expect(calendarAlert(null, END)).toBeNull();
+  });
+
+  it("says, once a day, when calendarEnd can't be read (2026-10-29 final F-11)", () => {
+    expect(calendarAlert(null, END)).toEqual({
+      key: 'chunks:calendarUnread',
+      text: "Can't read when the holiday calendar runs out. Check calendarEnd.",
+      everyMs: 86_400_000,
+    });
   });
 
   it('warns from a month ahead, and says fills stopped once it ran out', () => {

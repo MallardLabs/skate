@@ -47,12 +47,13 @@ export function useViewNetwork(): ViewNetwork {
 
 const rpcKey = (chainId: number) => `skate9:rpc:${chainId}`;
 
-/** An RPC URL the app will use: https, or plain http to this machine (a local node). */
+/**
+ * An RPC URL the app will use: https only. The page's CSP (public/_headers connect-src) refuses plain http, a local
+ * node's included, so one saved here would only ever fail (2026-10-29 S-18).
+ */
 export function isRpcUrl(url: string): boolean {
   try {
-    const u = new URL(url);
-    if (u.protocol === "https:") return true;
-    return u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
+    return new URL(url).protocol === "https:";
   } catch {
     return false;
   }

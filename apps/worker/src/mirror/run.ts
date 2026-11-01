@@ -28,6 +28,7 @@ const RECEIPT_TIMEOUT_MS = 20_000;
 const FEED_ABI = parseAbi([
   'function latestRoundData() view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)',
   'function setAnswer(int256 answer, uint256 publishedAt)',
+  'function decimals() view returns (uint8)',
 ]);
 const MP = '(address loanToken, address collateralToken, address oracle, address irm, uint256 lltv)';
 const MARKET = '(uint128 totalSupplyAssets, uint128 totalSupplyShares, uint128 totalBorrowAssets, uint128 totalBorrowShares, uint128 lastUpdate, uint128 fee)';
@@ -123,7 +124,7 @@ const MAINNET_LAG_BLOCKS = 30n;
 /** The shared block sits this far under the heads, so every node behind a load-balanced RPC has it. */
 const MAINNET_MARGIN_BLOCKS = 2n;
 
-const roundKey = (r: Round) => `${r.answer}:${r.updatedAt}`;
+const roundKey = (r: Round) => `${r.answer}:${r.updatedAt}:${r.decimals}`;
 const totalsKey = (t: Totals) => `${t.supply}:${t.borrow}:${t.rate}`;
 
 /**
@@ -176,10 +177,13 @@ async function readView(client: PublicClient, d: SkateDeployment, blockNumber: b
   const morpho = d.mirror!.morpho;
   const ms = d.markets.filter((m) => m.mirror);
   // Feeds one at a time, not through Multicall3: some only answer readers they allow (deSPXA's NAV feed is "tolled":
-  // its Morpho oracle and plain eth_calls, not Multicall3).
+  // its Morpho oracle and plain eth_calls, not Multicall3). Each with its decimals, which decideFeed compares.
   const readFeed = (address: Address) =>
-    client.readContract({ address, abi: FEED_ABI, functionName: 'latestRoundData', blockNumber }).then(
-      (r): Round => ({ answer: r[1], updatedAt: r[3] }),
+    Promise.all([
+      client.readContract({ address, abi: FEED_ABI, functionName: 'latestRoundData', blockNumber }),
+      client.readContract({ address, abi: FEED_ABI, functionName: 'decimals', blockNumber }),
+    ]).then(
+      ([r, decimals]): Round => ({ answer: r[1], updatedAt: r[3], decimals }),
       () => undefined,
     );
   const [loanRound, rounds, reads] = await Promise.all([
@@ -250,18 +254,25 @@ interface TestnetMarket {
   collateralAllowance: bigint;
 }
 
+/**
+ * The testnet side: the loan token's (its feed, the keeper's balance and allowance, the IRM's cap), which every step
+ * needs, so a failed one throws; and each market's, where a failed read leaves that market out of the run (`failed`),
+ * not every market (2026-10-29 final review, T-1).
+ */
 async function readTestnet(client: PublicClient, d: SkateDeployment, keeper: Address, now: bigint) {
   const loan = d.markets[0]!.loan;
   const ms = d.markets.filter((m) => m.mirror);
-  const reads: unknown[] = await client.multicall({
-    allowFailure: false,
+  const results = await client.multicall({
+    allowFailure: true,
     contracts: [
       { address: loan.feed, abi: FEED_ABI, functionName: 'latestRoundData' },
       { address: loan.address, abi: MIRROR_ABI, functionName: 'balanceOf', args: [keeper] },
       { address: loan.address, abi: MIRROR_ABI, functionName: 'allowance', args: [keeper, d.morpho] },
       { address: d.irm, abi: MIRROR_ABI, functionName: 'MAX_RATE' },
+      { address: loan.feed, abi: FEED_ABI, functionName: 'decimals' },
       ...ms.flatMap((m) => [
         { address: m.collateral.feed, abi: FEED_ABI, functionName: 'latestRoundData' },
+        { address: m.collateral.feed, abi: FEED_ABI, functionName: 'decimals' },
         { address: d.morpho, abi: morphoAbi, functionName: 'market', args: [m.id] },
         { address: d.morpho, abi: morphoAbi, functionName: 'position', args: [m.id, keeper] },
         { address: d.irm, abi: MIRROR_ABI, functionName: 'rateOf', args: [m.id] },
@@ -273,31 +284,41 @@ async function readTestnet(client: PublicClient, d: SkateDeployment, keeper: Add
       ]),
     ] as never[],
   });
-  const asRound = (r: unknown): Round => ({ answer: (r as readonly bigint[])[1]!, updatedAt: (r as readonly bigint[])[3]! });
+  const loanFailed = results.slice(0, 5).find((r) => r.status !== 'success');
+  if (loanFailed) throw loanFailed.error;
+  const reads = results.map((r) => r.result) as unknown[];
+  const asRound = (r: unknown, decimals: unknown): Round => ({ answer: (r as readonly bigint[])[1]!, updatedAt: (r as readonly bigint[])[3]!, decimals: decimals as number });
   const markets = new Map<string, TestnetMarket>();
+  const failed = new Map<string, string>();
   ms.forEach((m, i) => {
-    const at = 4 + i * 7;
-    const t = reads[at + 1] as readonly bigint[];
-    const rate = reads[at + 3] as bigint;
-    const p = reads[at + 2] as readonly bigint[];
+    const at = 5 + i * 8;
+    const f = results.slice(at, at + 8).find((r) => r.status !== 'success');
+    if (f) {
+      failed.set(m.symbol, shortError(f.error));
+      return;
+    }
+    const t = reads[at + 2] as readonly bigint[];
+    const rate = reads[at + 4] as bigint;
+    const p = reads[at + 3] as readonly bigint[];
     markets.set(m.symbol, {
-      round: asRound(reads[at]),
+      round: asRound(reads[at], reads[at + 1]),
       state: accrue({ totalSupplyAssets: t[0]!, totalSupplyShares: t[1]!, totalBorrowAssets: t[2]!, totalBorrowShares: t[3]!, lastUpdate: t[4]!, fee: t[5]! }, rate, now),
       rate,
       supplyShares: p[0]!,
       borrowShares: p[1]!,
       collateral: p[2]!,
-      price: reads[at + 4] as bigint,
-      multiplier: m.b20 ? (reads[at + 5] as bigint) : null,
-      collateralAllowance: reads[at + 6] as bigint,
+      price: reads[at + 5] as bigint,
+      multiplier: m.b20 ? (reads[at + 6] as bigint) : null,
+      collateralAllowance: reads[at + 7] as bigint,
     });
   });
   return {
-    loanRound: asRound(reads[0]),
+    loanRound: asRound(reads[0], reads[4]),
     loanBalance: reads[1] as bigint,
     loanAllowance: reads[2] as bigint,
     maxRate: reads[3] as bigint,
     markets,
+    failed,
   };
 }
 
@@ -347,11 +368,14 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
   let main: Awaited<ReturnType<typeof readMainnet>>;
   let test: Awaited<ReturnType<typeof readTestnet>>;
   try {
-    [main, test] = await Promise.all([readMainnet(mainnetUrls, d, BigInt(Math.floor(Date.now() / 1000))), readTestnet(client, d, keeper, now)]);
+    // Both sides accrued to one time, the testnet block's, so their totals compare (2026-10-29 D-09).
+    [main, test] = await Promise.all([readMainnet(mainnetUrls, d, now), readTestnet(client, d, keeper, now)]);
   } catch (err) {
     return finish(`reads failed: ${shortError(err)}`);
   }
-  const ms = d.markets.filter((m) => m.mirror);
+  // A market whose testnet side couldn't be read sits this run out; the others go on.
+  for (const [market, error] of test.failed) actions.push({ market, action: 'read', error: `testnet: ${error}` });
+  const ms = d.markets.filter((m) => m.mirror && test.markets.has(m.symbol));
   const loan = d.markets[0]!.loan;
 
   // 1. Feed rounds, the loan token's too.
@@ -365,7 +389,11 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
       continue;
     }
     const dec = decideFeed(f.mainnet, f.testnet, now);
-    if (!dec.update) continue;
+    if (!dec.update) {
+      // Other decimals are a deploy to fix by hand, not a wait: said every run.
+      if (f.mainnet.decimals !== f.testnet.decimals) actions.push({ market: f.market, action: 'feed', error: dec.reason });
+      continue;
+    }
     await act(f.market, 'feed', f.feed, encodeFunctionData({ abi: FEED_ABI, functionName: 'setAnswer', args: [dec.answer, dec.publishedAt] }), 'feed', String(dec.answer));
   }
 
@@ -443,6 +471,7 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
       keeper: { supply: keeperSupply, borrow: keeperBorrow },
       collateralValue: (t.collateral * t.price) / ORACLE_PRICE_SCALE,
       lltv: m.params.lltv,
+      loanDecimals: m.loan.decimals,
     });
     const mp = params(m);
     if (plan.supply > 0n && (await haveLoan(m.symbol, plan.supply))) {
@@ -457,7 +486,10 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
     }
     if (plan.borrow > 0n) {
       if (plan.collateralValue > 0n) {
-        // A little over the value, so the oracle moving before it lands doesn't leave it short.
+        // A little over the value, so the oracle moving before it lands doesn't leave it short. `t.price` is from before
+        // step 1 copied this run's rounds (2026-10-29 D-09): a feed moves at most 25% a copy (decideFeed), so a borrow
+        // sized at the old price lands at most a third over KEEPER_TOPUP_LTV_SHARE (a quarter of the way to
+        // liquidation), under KEEPER_MAX_LTV_SHARE, and Morpho checks it at the new price.
         const amount = (plan.collateralValue * ORACLE_PRICE_SCALE * 101n) / (t.price * 100n) + 1n;
         const minted = await act(m.symbol, 'mint collateral', m.collateral.address, encodeFunctionData({ abi: MIRROR_ABI, functionName: 'mint', args: [keeper, amount] }), 'mint', String(amount));
         const approved =

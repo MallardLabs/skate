@@ -7,18 +7,21 @@ import {IERC4626} from "@openzeppelin/contracts/interfaces/IERC4626.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 
 /// @title SkateVaultRouter
-/// @notice Enters and exits ERC-4626 vaults for skate9 accounts, the way the account pays any allowlisted router up
-/// front (`prefund`, like UniversalRouter's SETTLE): the caller transfers the input here, then calls `deposit` or
-/// `redeem` in the same transaction for exactly that amount, and the output goes to `receiver`. That lets a market
-/// whose collateral is a vault on its loan token (Spark's spUSDG on USDG) buy and sell at the vault's own rate, with no
-/// pool.
+/// @notice Enters and exits ERC-4626 vaults for skate9 accounts, so a market whose collateral is a vault on its loan
+/// token (Spark's spUSDG on USDG) buys and sells at the vault's own rate, with no pool. The caller pays the input in
+/// one of two ways, then calls `deposit` or `redeem` for that amount, and the output goes to `receiver`:
+///  - pull (the caller approved this router for the input, as an account does with `prefund` off): the router takes
+///    exactly the amount from the caller, and type(uint256).max means the whole approval;
+///  - prefund (no approval, as older accounts pay any allowlisted router, like UniversalRouter's SETTLE): the caller
+///    transfers the input here first, in the same transaction.
 /// @dev Stateless and ownerless; it holds nothing between calls. Each call:
 ///  - spends exactly the amount it is given, and sends anything else it holds of the input back to the caller, so
-///    tokens sent here outside a call can't change what a call buys (a skate9 account refunds them to its owner).
-///    On a redeem, type(uint256).max spends all of it instead: the caller pays in its whole balance (a full close,
-///    whose size can change between signing and landing, e.g. when a trim lands first) and the call takes what
-///    arrived. A deposit refuses it: whatever sat here (anyone's donation) would join the buy and could trip the
-///    buyer's premium check;
+///    tokens sent here outside a call can't change what a call buys or sells (a skate9 account refunds them to its
+///    owner). On a redeem, type(uint256).max spends a full close, whose size can change between signing and landing
+///    (a trim can land first): pulled, the whole approval, which the account sets to what it sells, so shares parked
+///    here go back to the caller rather than join the sale (where they could push it past what the vault can pay);
+///    prefunded, all it holds, parked shares included. A deposit refuses it: whatever sat here (anyone's donation)
+///    would join the buy and could trip the buyer's premium check;
 ///  - measures the output as the change in `receiver`'s balance, so a vault that reports more than it delivers
 ///    can't pass the minimum;
 ///  - approves the vault for exactly the deposit and resets the approval to zero;
@@ -40,8 +43,8 @@ contract SkateVaultRouter is ReentrancyGuardTransient {
     error LeftoverBalance(address token, uint256 amount);
     error WholeBalanceOnRedeemOnly();
 
-    /// @notice Deposit `assets` of `vault.asset()`, paid to this router beforehand, into `vault` for shares to
-    /// `receiver`. Any more of the asset held here goes back to the caller.
+    /// @notice Deposit `assets` of `vault.asset()`, pulled from the caller (or paid to this router beforehand), into
+    /// `vault` for shares to `receiver`. Any more of the asset held here goes back to the caller.
     /// @param minShares The fewest shares `receiver` must get; zero is refused.
     /// @return shares The shares `receiver` got.
     function deposit(IERC4626 vault, address receiver, uint256 assets, uint256 minShares)
@@ -65,8 +68,9 @@ contract SkateVaultRouter is ReentrancyGuardTransient {
         emit Deposited(address(vault), receiver, assets, shares);
     }
 
-    /// @notice Redeem `shares` of `vault`, paid to this router beforehand, for its asset to `receiver`. Any more of the
-    /// shares held here go back to the caller; type(uint256).max redeems all of them.
+    /// @notice Redeem `shares` of `vault`, pulled from the caller (or paid to this router beforehand), for its asset to
+    /// `receiver`. Any more of the shares held here go back to the caller; type(uint256).max redeems the caller's whole
+    /// approval (prefunded: all the shares held here).
     /// @param minAssets The least of the asset `receiver` must get; zero is refused.
     /// @return assets The asset `receiver` got.
     function redeem(IERC4626 vault, address receiver, uint256 shares, uint256 minAssets)
@@ -87,11 +91,17 @@ contract SkateVaultRouter is ReentrancyGuardTransient {
         emit Redeemed(address(vault), receiver, shares, assets);
     }
 
-    /// @dev Check the call, and that `amount` of `token` was paid in (type(uint256).max: all that's held); send the
-    /// caller any more than that. Returns the amount to spend.
+    /// @dev Check the call, and take `amount` of `token`: pulled from a caller that approved this router
+    /// (type(uint256).max: the whole approval), otherwise paid in beforehand (type(uint256).max: all that's held). Send
+    /// the caller anything else held here. Returns the amount to spend.
     function _take(IERC20 token, uint256 amount, address receiver, uint256 minimum) internal returns (uint256) {
         if (receiver == address(0) || receiver == address(this)) revert InvalidReceiver();
         if (minimum == 0) revert NoMinimum();
+        uint256 approved = token.allowance(msg.sender, address(this));
+        if (approved != 0) {
+            if (amount == type(uint256).max) amount = approved;
+            if (amount != 0) token.safeTransferFrom(msg.sender, address(this), amount);
+        }
         uint256 held = token.balanceOf(address(this));
         if (amount == type(uint256).max) amount = held;
         if (amount == 0) revert NothingToDo();

@@ -196,14 +196,23 @@ export async function unlinkAddress(kv: AlertsKv, address: Address, nowMs = Date
 }
 
 /**
- * Sets `address`'s level in every chat that watches it, re-arming each market. How many chats it found to change; one
- * its list() missed is changed by applyChanges.
+ * Sets `address`'s level in every chat that watches it, re-arming each market. How many chats it changed; one its
+ * list() missed is changed by applyChanges. Each chat is read back first and changed only while it still watches
+ * `address`, so a /stop or a link to another wallet that list() doesn't show yet stands (2026-10-29 audit lead). Not
+ * stillStored: the cron rewriting a chat's alert state meanwhile mustn't cost it the new level.
  */
 export async function setThresholdOf(kv: AlertsKv, address: Address, threshold: AlertThreshold, nowMs = Date.now()): Promise<number> {
   await kv.put(levelKey(address), JSON.stringify({ threshold, at: nowMs }), { expirationTtl: CHANGE_TTL_S }).catch(() => undefined);
-  const subs = (await listSubscriptions(kv)).filter((s) => isAddressEqual(s.address, address));
-  await Promise.all(subs.map((s) => putSubscription(kv, { ...s, threshold, below: {} }, nowMs)));
-  return subs.length;
+  const listed = (await listSubscriptions(kv)).filter((s) => isAddressEqual(s.address, address));
+  const changed = await Promise.all(
+    listed.map(async (s) => {
+      const sub = await getSubscription(kv, s.chatId);
+      if (!sub || !isAddressEqual(sub.address, address)) return false;
+      await putSubscription(kv, { ...sub, threshold, below: {} }, nowMs);
+      return true;
+    }),
+  );
+  return changed.filter(Boolean).length;
 }
 
 /**
@@ -274,10 +283,10 @@ export interface RunState {
   privateStart: number;
   groupStart: number;
   /**
-   * Per chain id, where the next run's reads there start among the subscribed wallets (index into them, sorted); a chain
-   * whose last run read them all has none.
+   * Per chain id, the first wallet the last run's reads there left unread: the next run starts at it, or at the next
+   * one after it in sorted order once it has gone. A chain whose last run read them all has none.
    */
-  walletStarts: Record<string, number>;
+  walletStarts: Record<string, Address>;
   /** Telegram asked to wait (429 retry_after) until then (unix ms). */
   pauseUntil?: number;
 }
@@ -290,8 +299,11 @@ export async function getRunState(kv: AlertsKv): Promise<RunState> {
   return {
     privateStart: int(o?.privateStart),
     groupStart: int(o?.groupStart),
+    // An index (stored before 2026-10-29) is dropped: that chain's reads start from the first wallet once.
     walletStarts: Object.fromEntries(
-      Object.entries(o?.walletStarts && typeof o.walletStarts === 'object' ? o.walletStarts : {}).flatMap(([k, v]) => (int(v) ? [[k, int(v)]] : [])),
+      Object.entries(o?.walletStarts && typeof o.walletStarts === 'object' ? o.walletStarts : {}).flatMap(([k, v]) =>
+        typeof v === 'string' && isAddress(v) ? [[k, getAddress(v)]] : [],
+      ),
     ),
     ...(typeof o?.pauseUntil === 'number' && { pauseUntil: o.pauseUntil }),
   };

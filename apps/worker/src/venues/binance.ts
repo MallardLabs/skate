@@ -1,6 +1,6 @@
 import { cached, type WaitUntil } from '../cache';
 import { fetchJson, num } from '../http';
-import { annualize, inferIntervalHours, type FundingPoint } from '../funding/math';
+import { annualize, inferIntervalHours, validIntervalHours, type FundingPoint } from '../funding/math';
 import { MAX_PAGES, type CurrentFunding, type FundingHistory, type VenueAdapter } from './types';
 
 const BASE = 'https://fapi.binance.com/fapi/v1';
@@ -25,19 +25,28 @@ export interface BinanceFundingRow {
   rateType?: string;
 }
 
-export function normalizeBinanceCurrent(premium: BinancePremiumIndex, intervalHours: number): CurrentFunding {
+/** Said when /fundingInfo couldn't be read: the symbol's interval, and so its current APR, is unknown. */
+export const INTERVAL_UNKNOWN_NOTE = 'Funding interval unavailable';
+
+/**
+ * `intervalHours` null: /fundingInfo couldn't be read, so the rate's interval is unknown and no current APR is given.
+ * The 8h default would show a 4h or 1h symbol's at a half or an eighth (2026-10-29 D-05). The note marks the 8h
+ * `intervalHours` as a stand-in, which venueFunding swaps for the interval history settles at.
+ */
+export function normalizeBinanceCurrent(premium: BinancePremiumIndex, intervalHours: number | null): CurrentFunding {
   const rate = num(premium.lastFundingRate);
   return {
-    currentApr: rate === null ? null : annualize(rate, intervalHours),
-    intervalHours,
+    currentApr: rate === null || intervalHours === null ? null : annualize(rate, intervalHours),
+    intervalHours: intervalHours ?? DEFAULT_INTERVAL,
     nextFundingTime: num(premium.nextFundingTime),
     markPrice: num(premium.markPrice),
+    ...(intervalHours === null && { notes: [INTERVAL_UNKNOWN_NOTE] }),
   };
 }
 
-/** Symbols absent from /fundingInfo use the default 8h interval. */
+/** Symbols absent from /fundingInfo use the default 8h interval; a listed interval that isn't one does too. */
 export function intervalFromInfo(info: readonly BinanceFundingInfo[], symbol: string): number {
-  return info.find((x) => x.symbol === symbol)?.fundingIntervalHours ?? DEFAULT_INTERVAL;
+  return validIntervalHours(info.find((x) => x.symbol === symbol)?.fundingIntervalHours, DEFAULT_INTERVAL);
 }
 
 /**
@@ -84,9 +93,9 @@ export const binance: VenueAdapter = {
   async fetchCurrent({ symbol }, ctx) {
     const [premium, info] = await Promise.all([
       fetchJson<BinancePremiumIndex>(`${BASE}/premiumIndex?symbol=${symbol}`),
-      loadIntervals(ctx).catch(() => []),
+      loadIntervals(ctx).catch(() => null),
     ]);
-    return normalizeBinanceCurrent(premium, intervalFromInfo(info, symbol));
+    return normalizeBinanceCurrent(premium, info === null ? null : intervalFromInfo(info, symbol));
   },
 
   async fetchHistory({ symbol }, startMs, endMs) {

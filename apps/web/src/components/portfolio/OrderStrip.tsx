@@ -1,6 +1,6 @@
 import { Layers } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { clock, useCancelOrder, useNow, useOrderFor, type IslandOrder } from "../../lib/orders";
+import { clock, useCancelOrder, useNowS, useOrderFor, type IslandOrder } from "../../lib/orders";
 
 /** A position with a chunk order still filling: what it's doing, when the next chunk lands, and Cancel. */
 export function OrderStrip({ symbol }: { symbol: string }) {
@@ -24,7 +24,7 @@ export function OrderStrip({ symbol }: { symbol: string }) {
 }
 
 function Strip({ o }: { o: IslandOrder }) {
-  const now = useNow();
+  const now = useNowS();
   const { state, cancel } = useCancelOrder(o);
   const title = o.lev ? `Increasing to ${Number(o.lev.toFixed(2))}× in chunks` : "Filling in chunks";
   const next = o.status === "paused" ? (o.why ?? "Paused") : `Next in ${clock(Math.max(0, (o.nextAt ?? now) - now))}`;

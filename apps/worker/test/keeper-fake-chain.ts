@@ -119,6 +119,8 @@ export interface FakeFactory {
   keeper: Address;
   /** v9: Saturday 00:00 to Monday 02:00 UTC. */
   sessionClosed?: boolean;
+  /** v10: when the holiday calendar runs out (default the end of 2027's); null: the read fails. */
+  calendarEnd?: bigint | null;
   /** Market symbol → what trimmerFor answers (default: the market's pin). */
   trimmerFor?: Record<string, Address>;
   /** Market symbol → listed (default true). */
@@ -127,6 +129,8 @@ export interface FakeFactory {
   unreadable?: boolean;
   /** accountsPage reverts for a start at or past this index. */
   failPagesFrom?: number;
+  /** v11: market symbols whose guard now names another pool than their orders were placed under (checkFill false). */
+  poolReplaced?: Set<string>;
 }
 
 export interface SentTx {
@@ -162,6 +166,15 @@ export interface FakeState {
   revertPrice: Set<string>;
   /** Market symbol → the factory's checkOpen revert (e.g. 'PricePaused'). */
   checkOpenError: Record<string, string>;
+  /** Market symbols whose checkOpen and guardOf reads fail (an RPC's internal error, no revert). */
+  failCheckOpen: Set<string>;
+  failGuard: Set<string>;
+  /** Market symbols whose Morpho totals (market(id)) can't be read: their whole snapshot fails. */
+  failMarket: Set<string>;
+  /** Market symbol → a fee change the factory has scheduled (marketConfig's nextFeeBps from nextFeeFrom, unix s). */
+  nextFee: Record<string, { bps: number; from: number }>;
+  /** How long ago every market's totals were last booked (seconds; default 0, at `now`). */
+  marketAge: bigint;
   usdg: Map<string, bigint>;
   eth: Map<string, bigint>;
   allowance: Map<string, bigint>;
@@ -183,8 +196,12 @@ export interface FakeState {
   vsr: Record<string, bigint>;
   /** Hashes whose receipt says reverted. */
   reverted: Set<string>;
-  /** The next this many sends are refused for their nonce, as when another run's transactions just landed. */
+  /**
+   * The next this many sends are refused for their nonce, with `refuseNonceAs` (default "nonce too low", as when another
+   * run's transactions just landed, or this one's own took the nonce).
+   */
   refuseNonce: number;
+  refuseNonceAs?: string;
   sent: SentTx[];
   /** Every eth_call's function and every RPC method, with the URL that answered. */
   calls: { url: string; method: string; fn?: string; to?: string; args?: string }[];
@@ -230,6 +247,11 @@ export function fakeState(d: SkateDeployment): FakeState {
     prices: { ...PRICES },
     revertPrice: new Set(),
     checkOpenError: {},
+    failCheckOpen: new Set(),
+    failGuard: new Set(),
+    failMarket: new Set(),
+    nextFee: {},
+    marketAge: 0n,
     usdg: new Map([[lc(KEEPER), 10n ** 12n]]),
     eth: new Map([[lc(KEEPER), 10n ** 16n]]),
     allowance: new Map(),
@@ -401,13 +423,23 @@ function answer(s: FakeState, to: string, data: Hex, liar: Liar | undefined, url
     }
     case 'keeper':
       return r(fac?.keeper ?? ZERO);
+    case 'checkFill': {
+      if (!fac || fac.version < 11) throw new Revert();
+      const symbol = market(a![0])!.symbol;
+      return r((fac.listed?.[symbol] ?? true) && !fac.poolReplaced?.has(symbol));
+    }
     case 'sessionClosed':
       if (!fac || fac.version < 9) throw new Revert();
       return r(!!fac.sessionClosed);
+    case 'calendarEnd':
+      if (!fac || fac.version < 10) throw new Revert();
+      if (fac.calendarEnd === null) throw new RpcError(-32603, 'internal error');
+      return r(fac.calendarEnd ?? 1_829_700_000n);
     case 'isListed':
       return r(fac?.listed?.[market(a![0])!.symbol] ?? true);
     case 'market':
-      return r([10n ** 13n, 10n ** 19n, 10n ** 12n, 10n ** 18n, s.now, 0n]);
+      if (s.failMarket.has(market(a![0])?.symbol ?? '')) throw new RpcError(-32603, 'internal error');
+      return r([10n ** 13n, 10n ** 19n, 10n ** 12n, 10n ** 18n, s.now - s.marketAge, 0n]);
     case 'price': {
       const m = s.d.markets.find((x) => lc(x.params.oracle) === lc(to))!;
       if (s.revertPrice.has(m.symbol)) throw new Revert();
@@ -434,6 +466,11 @@ function answer(s: FakeState, to: string, data: Hex, liar: Liar | undefined, url
     }
     case 'feeBps':
       return r(10);
+    case 'marketConfig': {
+      const m = market(a![0])!;
+      const next = s.nextFee[m.symbol];
+      return r([fac?.listed?.[m.symbol] ?? true, 10, next?.bps ?? 0, next?.from ?? 0, true]);
+    }
     case 'trimmerFor': {
       const m = market(a![0])!;
       return r(fac?.trimmerFor?.[m.symbol] ?? m.preLiquidation ?? ZERO);
@@ -449,6 +486,7 @@ function answer(s: FakeState, to: string, data: Hex, liar: Liar | undefined, url
     }
     case 'checkOpen': {
       const m = market(a![0])!;
+      if (s.failCheckOpen.has(m.symbol)) throw new RpcError(-32603, 'internal error');
       const err = s.checkOpenError[m.symbol];
       if (err) throw new Revert(encodeErrorResult({ abi: accountFactoryAbi, errorName: err } as never));
       return r(0);
@@ -456,6 +494,7 @@ function answer(s: FakeState, to: string, data: Hex, liar: Liar | undefined, url
     case 'guardOf': {
       const version = fac?.version ?? 8;
       const m = market(a![0])!;
+      if (s.failGuard.has(m.symbol)) throw new RpcError(-32603, 'internal error');
       const g = { maxAge: [86_400, 0, 0, 0], maxPremiumBps: 100, minChunk: 10n ** 6n, poolId: `0x${'00'.repeat(32)}` };
       const session = m.symbol === 'NVDA' || m.symbol === 'MSTR';
       return r(version >= 9 ? { ...g, session, pauseProbe: false } : g, factoryAbiOf(version));
@@ -610,7 +649,7 @@ async function rpc(s: FakeState, ep: Endpoint, url: string, method: string, para
   if (method !== 'eth_call') s.calls.push({ url, method });
   switch (method) {
     case 'eth_chainId':
-      return numberToHex(46630);
+      return numberToHex(ep.chainId ?? 46630);
     case 'eth_blockNumber':
       return numberToHex(s.head);
     case 'eth_getBlockByNumber': {
@@ -637,7 +676,7 @@ async function rpc(s: FakeState, ep: Endpoint, url: string, method: string, para
     case 'eth_sendRawTransaction': {
       if (s.refuseNonce > 0) {
         s.refuseNonce--;
-        throw new RpcError(-32000, 'nonce too low');
+        throw new RpcError(-32000, s.refuseNonceAs ?? 'nonce too low');
       }
       const raw = params[0] as Hex;
       const tx = parseTransaction(raw);
@@ -668,6 +707,30 @@ async function rpc(s: FakeState, ep: Endpoint, url: string, method: string, para
         logsBloom: `0x${'00'.repeat(256)}`,
         status: s.reverted.has(hash) ? '0x0' : '0x1',
         type: '0x2',
+      };
+    }
+    case 'eth_getTransactionByHash': {
+      // keeper/send.ts asks after a failed send whether the chain took it anyway.
+      const tx = s.sent.find((t) => t.hash === params[0]);
+      if (!tx) return null;
+      return {
+        hash: tx.hash,
+        blockNumber: numberToHex(s.head),
+        blockHash: keccak256(toHex(`block${s.head}`)),
+        transactionIndex: '0x0',
+        from: tx.from,
+        to: tx.to,
+        nonce: numberToHex(tx.nonce),
+        gas: numberToHex(tx.gas),
+        maxFeePerGas: numberToHex(tx.maxFeePerGas),
+        maxPriorityFeePerGas: '0x0',
+        value: '0x0',
+        input: '0x',
+        type: '0x2',
+        chainId: numberToHex(46630),
+        v: '0x0',
+        r: '0x1',
+        s: '0x1',
       };
     }
     case 'eth_getLogs':
@@ -702,6 +765,8 @@ export interface Endpoint {
   liar?: Liar;
   /** This RPC's latest block time (default the chain's `now`). */
   blockTimestamp?: bigint;
+  /** What it answers for eth_chainId (default Robinhood Chain testnet's). */
+  chainId?: number;
 }
 
 /** A fetch stub serving each URL from the shared state, with per-URL behaviour. Anything else fails the test. */

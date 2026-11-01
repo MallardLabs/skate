@@ -143,6 +143,27 @@ describe("foldChunks", () => {
       { blockNumber: second[0]!.blockNumber, collateralDelta: 2n * E18, debtDelta: 200n * USDG, fee: 7n, feeCollateral: 0n },
       { blockNumber: third[0]!.blockNumber, collateralDelta: 3n * E18, debtDelta: 300n * USDG, fee: 0n, feeCollateral: 0n },
     ]);
+    expect(order!.chunks!.refunded).toBeUndefined();
+  });
+
+  // v11: a guard that names another pool ends older orders at their next fill (the account refunds the deposit, as a
+  // delisting does). The entry says it stopped, and what came back.
+  it("keeps what an order that ended early refunded (2026-10-29 S-02)", () => {
+    const first = txLogs(
+      { event: "SupplyCollateral", id: ID, assets: E18 },
+      { event: "Borrow", id: ID, assets: 100n * USDG, shares: 100n * SH },
+    ).map((l) => ({ ...l, holder: ACCOUNT }));
+    const items = buildActivity(first, [usdc]);
+    const at = { id: ID, txHash: first[0]!.txHash, blockNumber: first[0]!.blockNumber, account: ACCOUNT };
+    const events: ChunkEvent[] = [
+      { ...at, kind: "placed", chunks: 3, logIndex: 9 },
+      { ...at, kind: "filled", chunk: 1, amountIn: 1n, collateral: E18, logIndex: 10 },
+      // The fill that found the pool replaced: no ChunkFilled, only OrderEnded, in the keeper's transaction.
+      { id: ID, txHash: `0x${"ee".repeat(32)}`, blockNumber: first[0]!.blockNumber + 5n, account: ACCOUNT, kind: "ended", refunded: 200n * USDG, logIndex: 0 },
+    ];
+    const [order] = foldChunks(items, events);
+    expect(order!.chunks).toMatchObject({ total: 3, ended: true, refunded: 200n * USDG });
+    expect(order!.chunks!.parts).toHaveLength(1);
   });
 });
 

@@ -60,8 +60,9 @@ contract SkateAccountChunksTest is SkateAccountBase {
         uint256 loanIn = o.chunksLeft == 1 ? o.loanLeft : o.loanLeft / o.chunksLeft;
         uint256 borrow = o.chunksLeft == 1 ? o.borrowLeft : o.borrowLeft / o.chunksLeft;
         uint256 minOut = quote(NVDA, address(d.usdg), loanIn + borrow) * 995 / 1000;
+        Swap memory s = urBuy(fillIn(loanIn + borrow, o.feeBps));
         vm.prank(keeper, keeper);
-        return account().fillChunk(market(NVDA).id, minOut, urSwap(address(d.usdg)));
+        return account().fillChunk(market(NVDA).id, minOut, s);
     }
 
     function test_chunks_fillToTheSamePosition() public {

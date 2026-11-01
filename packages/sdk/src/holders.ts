@@ -3,7 +3,7 @@ import { accountFactoryAbi, morphoAbi, type AccountVersion } from "./abis";
 import { predictAccount, type Holder } from "./account";
 import type { SkateDeployment, SkateMarket } from "./deployments";
 import { toAssetsUp } from "./math";
-import type { MarketSnapshot, UserPosition } from "./reads";
+import type { AnyMarketSnapshot, UserPosition } from "./reads";
 
 /**
  * Every address that can hold a wallet's positions: its account on the current skate9 version, on the previous one,
@@ -55,9 +55,14 @@ export interface Holding {
   tradeFeeBps: number | null;
 }
 
-export interface MarketHoldings {
+/**
+ * One market's holders. `snap` is the snapshot the positions were read against, priced or not: a position's debt
+ * needs only the market's totals, so a market whose oracle can't price it still lists its holders (2026-10-29 final
+ * F-01). `S` narrows it for a caller that passed priced snapshots only.
+ */
+export interface MarketHoldings<S extends AnyMarketSnapshot = AnyMarketSnapshot> {
   market: SkateMarket;
-  snap: MarketSnapshot;
+  snap: S;
   /**
    * Where new positions go: the current account (the wallet on a deployment without accounts), even when empty. If
    * it is in `unreadable`, its position here is a placeholder.
@@ -92,14 +97,15 @@ async function readAll(client: PublicClient, contracts: Read[]): Promise<{ ok: b
 /**
  * Every holder's position in each market `snaps` covers, with the current holder's always there and every other
  * non-empty one beside it. One multicall for the positions and the older factories' fees, plus a code check for the
- * current account and any other account that holds something.
+ * current account and any other account that holds something. A snapshot without a price works as well as a priced
+ * one: only its market, totals and fee are read.
  */
-export async function readHoldings(
+export async function readHoldings<S extends AnyMarketSnapshot>(
   client: PublicClient,
   d: SkateDeployment,
   wallet: Address,
-  snaps: readonly MarketSnapshot[],
-): Promise<MarketHoldings[]> {
+  snaps: readonly S[],
+): Promise<MarketHoldings<S>[]> {
   const refs = holdersOf(d, wallet);
   const reads: Read[] = [];
   const at = new Map<string, number>();
@@ -124,7 +130,7 @@ export async function readHoldings(
 
   // Where new positions go: shown even when empty.
   const home: HolderRole = d.accounts ? "current" : "wallet";
-  const holding = async (ref: HolderRef, snap: MarketSnapshot, p: { collateral: bigint; borrowShares: bigint }, fee: number | null) => {
+  const holding = async (ref: HolderRef, snap: S, p: { collateral: bigint; borrowShares: bigint }, fee: number | null) => {
     const holder: Holder =
       ref.role === "wallet"
         ? { kind: "wallet", address: ref.address }

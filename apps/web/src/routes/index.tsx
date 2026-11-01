@@ -5,7 +5,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useEarnHeadline } from "../components/earn/useEarnHeadline";
 import { MainnetTrade } from "../components/mainnet/MainnetViews";
 import { NoMarkets } from "../components/NoMarkets";
-import { Hero, type HeroItem } from "../components/trade/Hero";
+import { Hero, isHeroEarn, isHeroItems, type HeroItem } from "../components/trade/Hero";
 import { costCompare, marketSavings, useMedia } from "../components/trade/lib";
 import { PositionPanel } from "../components/trade/PositionPanel";
 import { TradeWidget, type WidgetView } from "../components/trade/TradeWidget";
@@ -75,10 +75,11 @@ function TradeMarket({ market, markets, onSelect }: { market: SkateMarket; marke
     }
     return out;
   }, [markets, rates, funding.data]);
-  // The headline renders with the page from the last values seen, then rolls to live ones once they load.
+  // The headline renders with the page from the last values seen, then rolls to live ones once they load. Each is
+  // shape-checked on the way back: anything on this origin can write localStorage (2026-10-29 final F-08).
   const heroLive = rates && (funding.data || funding.isError) ? heroItems : undefined;
-  const hero = useLastSeen(`hero:${chainId}`, heroLive, !!funding.data) ?? NO_ITEMS;
-  const earn = useLastSeen(`earn:${chainId}`, rates ? earnLive : undefined) ?? null;
+  const hero = useLastSeen(`hero:${chainId}`, heroLive, !!funding.data, isHeroItems) ?? NO_ITEMS;
+  const earn = useLastSeen(`earn:${chainId}`, rates ? earnLive : undefined, true, isHeroEarn) ?? null;
   const hasAmount = t.amountRaw > 0n;
   const save = cmp?.save;
   const locked = useMemo(

@@ -14,5 +14,6 @@ export * from "./oracle";
 export * from "./plan";
 export * from "./position";
 export * from "./reads";
+export * from "./session";
 export * from "./swap";
 export * from "./trims";

@@ -113,6 +113,11 @@ export function toRawDeployment(file, d) {
       return { factory: f.factory, implementation: f.implementation, version: f.version };
     }),
     vaultRouter: d.vaultRouter ?? null,
+    // vaultRouterPull: written by the deploy scripts once the vault router pulls (v11). loanDecimals: written by every
+    // deploy from v11 on (the loan token's own decimals()). Each is left out when the file has none, so older files
+    // generate as they did.
+    ...(d.vaultRouterPull === true ? { vaultRouterPull: true } : {}),
+    ...(d.loanDecimals != null ? { loanDecimals: Number(d.loanDecimals) } : {}),
     // Base mirror deployments only.
     ...(d.irmKind
       ? {

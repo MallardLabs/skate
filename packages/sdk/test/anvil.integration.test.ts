@@ -43,6 +43,7 @@ import {
   PriceDeviationError,
   StalePriceError,
   readMarketSnapshot,
+  requirePrice,
   readPosition,
   readWallet,
   uniswapQuoter,
@@ -75,14 +76,14 @@ async function mined(hash: Hex) {
   expect(r.status).toBe("success");
 }
 
-/** A searcher's plain pool trade: mint `amountIn` of `tokenIn`, pay the router, sell its balance. */
+/** A searcher's plain pool trade: mint `amountIn` of `tokenIn`, pay the router, sell it. */
 async function searcherSwap(pool: Parameters<typeof encodeRouterSwap>[0], tokenIn: Address, amountIn: bigint) {
   await mined(await owner.writeContract({ address: tokenIn, abi: mintAbi, functionName: "mint", args: [searcher.address, amountIn] }));
   await mined(
     await attacker.writeContract({ address: tokenIn, abi: mintAbi, functionName: "transfer", args: [d!.uniswap.universalRouter, amountIn] }),
   );
   const { timestamp } = await publicClient.getBlock();
-  const data = encodeRouterSwap(pool, tokenIn, searcher.address, { minAmountOut: 0n, minPriceX36: 0n, deadline: timestamp + 600n });
+  const data = encodeRouterSwap(pool, tokenIn, searcher.address, { minAmountOut: 0n, minPriceX36: 0n, deadline: timestamp + 600n }, amountIn);
   await mined(await attacker.sendTransaction({ to: d!.uniswap.universalRouter, data }));
 }
 
@@ -165,7 +166,7 @@ describe.skipIf(!reachable)("Skate on anvil", () => {
   });
 
   it("opens NVDA at 3x in one transaction with an in-bundle authorization signature", async () => {
-    const snap = await readMarketSnapshot(publicClient, d!, nvda);
+    const snap = requirePrice(await readMarketSnapshot(publicClient, d!, nvda));
     const before = await readPosition(publicClient, d!, snap, account.address);
     const plan = await planIncrease({ snap, position: before, addCollateral: 10n * 10n ** 18n, targetLeverage: 3, quoter });
 
@@ -174,7 +175,7 @@ describe.skipIf(!reachable)("Skate on anvil", () => {
     const bundle = buildOpenBundle({ deployment: d!, market: nvda, user: account.address }, { ...plan.args, authorization });
     await send(d!.bundler3, encodeMulticall(bundle));
 
-    const snap2 = await readMarketSnapshot(publicClient, d!, nvda);
+    const snap2 = requirePrice(await readMarketSnapshot(publicClient, d!, nvda));
     const after = await readPosition(publicClient, d!, snap2, account.address);
     const m = positionMetrics(nvda, after, snap2.oraclePrice);
     expect(m.leverage).toBeGreaterThan(2.97);
@@ -184,13 +185,13 @@ describe.skipIf(!reachable)("Skate on anvil", () => {
   });
 
   it("deleverages 3x -> 2x, then closes back to NVDA", async () => {
-    let snap = await readMarketSnapshot(publicClient, d!, nvda);
+    let snap = requirePrice(await readMarketSnapshot(publicClient, d!, nvda));
     let pos = await readPosition(publicClient, d!, snap, account.address);
     const down = await planDecrease({ snap, position: pos, targetLeverage: 2, quoter });
     expect(down.closes).toBe(false);
     await send(d!.bundler3, encodeMulticall(buildDeleverageBundle({ deployment: d!, market: nvda, user: account.address }, down.args)));
 
-    snap = await readMarketSnapshot(publicClient, d!, nvda);
+    snap = requirePrice(await readMarketSnapshot(publicClient, d!, nvda));
     pos = await readPosition(publicClient, d!, snap, account.address);
     const lev = positionMetrics(nvda, pos, snap.oraclePrice).leverage;
     expect(lev).toBeGreaterThan(1.97);
@@ -198,19 +199,19 @@ describe.skipIf(!reachable)("Skate on anvil", () => {
 
     const close = await planClose({ snap, position: pos, receive: "collateral", quoter });
     await send(d!.bundler3, encodeMulticall(buildDeleverageBundle({ deployment: d!, market: nvda, user: account.address }, close.args)));
-    snap = await readMarketSnapshot(publicClient, d!, nvda);
+    snap = requirePrice(await readMarketSnapshot(publicClient, d!, nvda));
     pos = await readPosition(publicClient, d!, snap, account.address);
     expect(pos.borrowShares).toBe(0n);
     expect(pos.collateral).toBe(0n);
   });
 
   it("opens cbBTC at 4x from USDG equity and closes to USDG", async () => {
-    let snap = await readMarketSnapshot(publicClient, d!, cbbtc);
+    let snap = requirePrice(await readMarketSnapshot(publicClient, d!, cbbtc));
     let pos = await readPosition(publicClient, d!, snap, account.address);
     const plan = await planIncrease({ snap, position: pos, addLoan: 2_000n * 10n ** 6n, targetLeverage: 4, quoter });
     await send(d!.bundler3, encodeMulticall(buildOpenBundle({ deployment: d!, market: cbbtc, user: account.address }, plan.args)));
 
-    snap = await readMarketSnapshot(publicClient, d!, cbbtc);
+    snap = requirePrice(await readMarketSnapshot(publicClient, d!, cbbtc));
     pos = await readPosition(publicClient, d!, snap, account.address);
     const m = positionMetrics(cbbtc, pos, snap.oraclePrice);
     expect(m.leverage).toBeGreaterThan(3.95);
@@ -232,7 +233,7 @@ describe.skipIf(!reachable)("Skate on anvil", () => {
     it("refuses to plan against a pool pushed away from the oracle (poisoned quote)", async () => {
       // A searcher buys ~$400k of NVDA, lifting the pool ~8% above the oracle before the user quotes.
       await searcherSwap(nvda.pool, d!.usdg, 400_000n * 10n ** 6n);
-      const snap = await readMarketSnapshot(publicClient, d!, nvda);
+      const snap = requirePrice(await readMarketSnapshot(publicClient, d!, nvda));
       expect(snap.poolDeviationBps).toBeGreaterThan(150);
       const position = await readPosition(publicClient, d!, snap, account.address);
       await expect(planIncrease({ snap, position, addCollateral: equity, targetLeverage: 3, quoter })).rejects.toBeInstanceOf(
@@ -241,7 +242,7 @@ describe.skipIf(!reachable)("Skate on anvil", () => {
 
       // Once arbitrage restores the price, the same plan goes through.
       await alignPools();
-      const fresh = await readMarketSnapshot(publicClient, d!, nvda);
+      const fresh = requirePrice(await readMarketSnapshot(publicClient, d!, nvda));
       expect(fresh.poolDeviationBps).toBeLessThanOrEqual(1);
       const plan = await planIncrease({ snap: fresh, position, addCollateral: equity, targetLeverage: 3, quoter });
       expect(plan.preview.oracleDeviationBps).toBeLessThan(50);
@@ -249,7 +250,7 @@ describe.skipIf(!reachable)("Skate on anvil", () => {
 
     it("reverts a signed open when a searcher front-runs it past the slippage limit", async () => {
       await send(nvda.collateral.address, encodeFunctionData(tokenCall("faucet")));
-      const snap = await readMarketSnapshot(publicClient, d!, nvda);
+      const snap = requirePrice(await readMarketSnapshot(publicClient, d!, nvda));
       const position = await readPosition(publicClient, d!, snap, account.address);
       const plan = await planIncrease({ snap, position, addCollateral: equity, targetLeverage: 3, quoter, slippageBps: 30 });
       const data = encodeMulticall(buildOpenBundle({ deployment: d!, market: nvda, user: account.address }, plan.args));
@@ -262,7 +263,7 @@ describe.skipIf(!reachable)("Skate on anvil", () => {
     it("lands a sandwiched open inside the slippage limit and never below the oracle limit", async () => {
       await send(nvda.collateral.address, encodeFunctionData(tokenCall("faucet")));
       await alignPools();
-      const snap = await readMarketSnapshot(publicClient, d!, nvda);
+      const snap = requirePrice(await readMarketSnapshot(publicClient, d!, nvda));
       const position = await readPosition(publicClient, d!, snap, account.address);
       const plan = await planIncrease({ snap, position, addCollateral: equity, targetLeverage: 3, quoter });
       const amountIn = plan.args.borrowAssets + plan.args.equityLoan;
@@ -285,7 +286,7 @@ describe.skipIf(!reachable)("Skate on anvil", () => {
       const [, answer] = await publicClient.readContract({ address: nvda.collateral.feed, abi: feedAbi, functionName: "latestRoundData" });
       const { timestamp } = await publicClient.getBlock();
       await mined(await owner.writeContract({ address: nvda.collateral.feed, abi: setAnswer, functionName: "setAnswer", args: [answer, timestamp - 7_200n] }));
-      const snap = await readMarketSnapshot(publicClient, d!, nvda);
+      const snap = requirePrice(await readMarketSnapshot(publicClient, d!, nvda));
       expect(snap.priceStale).toBe(true);
       const position = await readPosition(publicClient, d!, snap, account.address);
       await expect(planIncrease({ snap, position, addCollateral: equity, targetLeverage: 3, quoter })).rejects.toBeInstanceOf(StalePriceError);
@@ -295,7 +296,7 @@ describe.skipIf(!reachable)("Skate on anvil", () => {
     });
 
     it("reverts once the deadline has passed, so a held-back transaction can't be mined later", async () => {
-      const snap = await readMarketSnapshot(publicClient, d!, nvda);
+      const snap = requirePrice(await readMarketSnapshot(publicClient, d!, nvda));
       const position = await readPosition(publicClient, d!, snap, account.address);
       const plan = await planIncrease({ snap, position, addCollateral: equity, targetLeverage: 3, quoter, deadlineSeconds: 60 });
       const data = encodeMulticall(buildOpenBundle({ deployment: d!, market: nvda, user: account.address }, plan.args));
@@ -316,7 +317,7 @@ describe.skipIf(!reachable)("Repay from the wallet", () => {
     "function approve(address, uint256) returns (bool)",
   ]);
   const balance = (token: Address) => publicClient.readContract({ address: token, abi: erc20, functionName: "balanceOf", args: [account.address] });
-  const position = async () => readPosition(publicClient, d!, await readMarketSnapshot(publicClient, d!, syrup), account.address);
+  const position = async () => readPosition(publicClient, d!, requirePrice(await readMarketSnapshot(publicClient, d!, syrup)), account.address);
   const ctx = () => ({ deployment: d!, market: syrup, user: account.address });
 
   beforeAll(async () => {
@@ -334,7 +335,7 @@ describe.skipIf(!reachable)("Repay from the wallet", () => {
 
   /** A 5x syrupUSDG loop from 1,000 USDG, signing the adapter's authorization the first time. */
   async function openLoop() {
-    const snap = await readMarketSnapshot(publicClient, d!, syrup);
+    const snap = requirePrice(await readMarketSnapshot(publicClient, d!, syrup));
     const pos = await readPosition(publicClient, d!, snap, account.address);
     const plan = await planIncrease({ snap, position: pos, addLoan: 1_000n * 10n ** 6n, targetLeverage: 5, quoter });
     const w = await readWallet(publicClient, d!, syrup, account.address);
@@ -347,7 +348,7 @@ describe.skipIf(!reachable)("Repay from the wallet", () => {
 
   /** Close with USDG from the wallet; the position must end empty with every unit of collateral back. */
   async function repayClose() {
-    const snap = await readMarketSnapshot(publicClient, d!, syrup);
+    const snap = requirePrice(await readMarketSnapshot(publicClient, d!, syrup));
     const pos = await readPosition(publicClient, d!, snap, account.address);
     const plan = planRepayClose({ snap, position: pos });
     const [collateralBefore, usdgBefore] = await Promise.all([balance(syrup.collateral.address), balance(d!.usdg)]);
@@ -372,7 +373,7 @@ describe.skipIf(!reachable)("Repay from the wallet", () => {
     await openLoop();
     // A seller dumps 10M syrupUSDG into the pool, ~5% under Maple's rate. The oracle (the rate) doesn't move.
     await searcherSwap(syrup.pool, syrup.collateral.address, 10_000_000n * 10n ** 6n);
-    const snap = await readMarketSnapshot(publicClient, d!, syrup);
+    const snap = requirePrice(await readMarketSnapshot(publicClient, d!, syrup));
     expect(snap.poolDeviationBps).toBeGreaterThan(150);
     const pos = await readPosition(publicClient, d!, snap, account.address);
     await expect(planClose({ snap, position: pos, receive: "loan", quoter })).rejects.toBeInstanceOf(PriceDeviationError);

@@ -43,20 +43,31 @@ library SkateBundles {
         return Call({to: to, data: data, value: 0, skipRevert: false, callbackHash: keccak256(abi.encode(inner))});
     }
 
-    /// @notice UniversalRouter calldata that sells the router's whole balance of `tokenIn` in the market's pool and
-    /// sends the output to `recipient`: V4_SWAP [SETTLE(balance), SWAP_EXACT_IN_SINGLE(open delta), TAKE(open delta)].
-    /// Reverts unless the output clears both bounds and the deadline hasn't passed.
-    function swapCalldata(PoolKey memory pool, address tokenIn, Bounds memory b, address recipient, uint256 deadline)
-        internal
-        pure
-        returns (bytes memory)
-    {
+    /// @notice UniversalRouter calldata as the SDK's encodeRouterSwap builds it (packages/sdk/src/swap.ts, 2026-10-29
+    /// S-01 and final F-02): sell exactly `amountIn` of `tokenIn` in the market's pool, send the output to `recipient`,
+    /// then sweep the `tokenIn` the router still holds to `refundTo`: V4_SWAP [SETTLE(amountIn),
+    /// SWAP_EXACT_IN_SINGLE(open delta), TAKE(open delta)], SWEEP(tokenIn, refundTo, 0). A buy's shape and a sale's
+    /// whose amount is fixed when it lands (saleCalldata): a donation parked in the router is neither sold into it
+    /// (where it could push a buy past its premium or drag a sale under its per-hop floor) nor left behind.
+    /// type(uint256).max sells the router's whole balance instead, with no sweep: only a whole account close, whose
+    /// amount the account decides when it lands. Reverts unless the output clears both bounds and the deadline hasn't
+    /// passed.
+    function swapCalldata(
+        PoolKey memory pool,
+        address tokenIn,
+        uint256 amountIn,
+        Bounds memory b,
+        address recipient,
+        uint256 deadline,
+        address refundTo
+    ) internal pure returns (bytes memory) {
+        bool whole = amountIn == type(uint256).max;
         bool zeroForOne = Currency.unwrap(pool.currency0) == tokenIn;
         Currency currencyIn = zeroForOne ? pool.currency0 : pool.currency1;
         Currency currencyOut = zeroForOne ? pool.currency1 : pool.currency0;
 
         bytes[] memory params = new bytes[](3);
-        params[0] = abi.encode(currencyIn, ActionConstants.CONTRACT_BALANCE, false);
+        params[0] = abi.encode(currencyIn, whole ? ActionConstants.CONTRACT_BALANCE : amountIn, false);
         params[1] = abi.encode(
             IV4Router.ExactInputSingleParams({
                 poolKey: pool,
@@ -69,13 +80,60 @@ library SkateBundles {
         );
         params[2] = abi.encode(currencyOut, recipient, uint256(ActionConstants.OPEN_DELTA));
 
-        bytes[] memory inputs = new bytes[](1);
+        bytes[] memory inputs = new bytes[](whole ? 1 : 2);
         inputs[0] = abi.encode(
             abi.encodePacked(uint8(Actions.SETTLE), uint8(Actions.SWAP_EXACT_IN_SINGLE), uint8(Actions.TAKE)), params
         );
+        if (whole) {
+            return abi.encodeWithSignature(
+                "execute(bytes,bytes[],uint256)", abi.encodePacked(uint8(Commands.V4_SWAP)), inputs, deadline
+            );
+        }
+        inputs[1] = abi.encode(tokenIn, refundTo, uint256(0));
         return abi.encodeWithSignature(
-            "execute(bytes,bytes[],uint256)", abi.encodePacked(uint8(Commands.V4_SWAP)), inputs, deadline
+            "execute(bytes,bytes[],uint256)",
+            abi.encodePacked(uint8(Commands.V4_SWAP), uint8(Commands.SWEEP)),
+            inputs,
+            deadline
         );
+    }
+
+    /// @notice As above, the leftover swept to `recipient` (an account's own buy).
+    function swapCalldata(
+        PoolKey memory pool,
+        address tokenIn,
+        uint256 amountIn,
+        Bounds memory b,
+        address recipient,
+        uint256 deadline
+    ) internal pure returns (bytes memory) {
+        return swapCalldata(pool, tokenIn, amountIn, b, recipient, deadline, recipient);
+    }
+
+    /// @notice An account's sale of exactly `amountIn` of `tokenIn` (a partial sale), as the SDK builds it since
+    /// 2026-10-29 final F-02: the proceeds to `payer`, then any `tokenIn` still in the router (someone's donation)
+    /// swept back to `payer` too, which the account refunds to its owner. A wallet bundle's sale pays the adapter and
+    /// sweeps to the wallet (deleverage with `routeIn`).
+    function saleCalldata(
+        PoolKey memory pool,
+        address tokenIn,
+        uint256 amountIn,
+        Bounds memory b,
+        address payer,
+        uint256 deadline
+    ) internal pure returns (bytes memory) {
+        return swapCalldata(pool, tokenIn, amountIn, b, payer, deadline, payer);
+    }
+
+    /// @notice As above, selling the router's whole balance of `tokenIn` (the SDK's whole-close shape, the sale shape
+    /// of every sale before 2026-10-29 final F-02, and what the tests' own pool trades and routes that don't know their
+    /// input use).
+    function swapCalldata(PoolKey memory pool, address tokenIn, Bounds memory b, address recipient, uint256 deadline)
+        internal
+        pure
+        returns (bytes memory)
+    {
+        return swapCalldata(pool, tokenIn, type(uint256).max, b, recipient, deadline, recipient);
     }
 
     /// @notice Open or increase a leveraged position.
@@ -91,7 +149,10 @@ library SkateBundles {
         inner[0] = call(
             c.adapter, abi.encodeCall(GeneralAdapter1.morphoBorrow, (c.market, borrowAssets, 0, 0, c.router))
         );
-        inner[1] = call(c.router, swapCalldata(c.pool, c.market.loanToken, b, c.adapter, c.deadline));
+        // As the SDK: exactly the borrow, any USDG left in the router swept to the user, not the adapter.
+        inner[1] = call(
+            c.router, swapCalldata(c.pool, c.market.loanToken, borrowAssets, b, c.adapter, c.deadline, c.user)
+        );
 
         uint256 n = equity > 0 ? 4 : 3;
         bundle = new Call[](n);
@@ -135,11 +196,28 @@ library SkateBundles {
         Bounds memory b,
         bool withdrawRest
     ) internal pure returns (Call[] memory bundle) {
+        return deleverage(c, repayShares, collateralToSell, type(uint256).max, b, withdrawRest);
+    }
+
+    /// @notice As above, the swap settling exactly `routeIn` (what the plan sells: `collateralToSell`, or the whole
+    /// position as planned) and sweeping any collateral left in the router to the user's wallet, as the SDK's
+    /// buildDeleverageBundle does since 2026-10-29 final F-02. type(uint256).max settles the router's balance with no
+    /// sweep (the shape before it).
+    function deleverage(
+        Ctx memory c,
+        uint256 repayShares,
+        uint256 collateralToSell,
+        uint256 routeIn,
+        Bounds memory b,
+        bool withdrawRest
+    ) internal pure returns (Call[] memory bundle) {
         Call[] memory inner = new Call[](2);
         inner[0] = call(
             c.adapter, abi.encodeCall(GeneralAdapter1.morphoWithdrawCollateral, (c.market, collateralToSell, c.router))
         );
-        inner[1] = call(c.router, swapCalldata(c.pool, c.market.collateralToken, b, c.adapter, c.deadline));
+        inner[1] = call(
+            c.router, swapCalldata(c.pool, c.market.collateralToken, routeIn, b, c.adapter, c.deadline, c.user)
+        );
 
         bundle = new Call[](withdrawRest ? 3 : 2);
         uint256 i;

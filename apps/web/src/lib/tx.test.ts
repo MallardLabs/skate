@@ -8,9 +8,9 @@
  * - the adapter step says what it allows (B:L-20, A:H677).
  */
 import { accountAbi, deployments, type TxRequest } from "@skate/sdk";
-import { createPublicClient, custom, encodeErrorResult, getAddress, WaitForTransactionReceiptTimeoutError, type CallParameters, type Hash, type Hex } from "viem";
+import { createPublicClient, custom, encodeErrorResult, getAddress, WaitForTransactionReceiptTimeoutError, type Address, type CallParameters, type Hash, type Hex } from "viem";
 import { describe, expect, it } from "vitest";
-import { makeIo, planSteps, runJob, type TxIo, type TxJob, type TxStep } from "./tx";
+import { assertNotReplaced, makeIo, planSteps, runJob, type TxIo, type TxJob, type TxStep } from "./tx";
 
 const d = deployments[46630]!;
 const user = getAddress("0x48b8dEC6329b6514a56BF98aC2188602D4709cF7");
@@ -156,7 +156,7 @@ describe("a sent transaction is never shown as failed by a receipt read (B:L-19)
       },
     };
     const { client, io } = setup();
-    const real = makeIo({ getClient: () => chain } as never, 46630, chain as never);
+    const real = makeIo({ getClient: () => chain } as never, 46630, chain as never, user);
     let slept = 0;
     const wired: TxIo = {
       ...io,
@@ -186,7 +186,7 @@ describe("a sent transaction is never shown as failed by a receipt read (B:L-19)
       },
     };
     const { client, io } = setup();
-    const real = makeIo({ getClient: () => chain } as never, 46630, chain as never);
+    const real = makeIo({ getClient: () => chain } as never, 46630, chain as never, user);
     const { steps } = await run(job(client), { ...io, receipt: real.receipt, revertReason: real.revertReason });
     expect(steps.at(-1)).toMatchObject({ status: "error", error: "Transaction reverted." });
   });
@@ -252,5 +252,216 @@ describe("the adapter step says what it allows (B:L-20, A:H677)", () => {
     const step = planSteps({ authorizeNonce: 0n, submitLabel: "x" }).find((s) => s.id === "authorize")!;
     expect(step.label).toBe("Allow Morpho's adapter");
     expect(step.hint).toBe("Free signature. Covers your Morpho positions until you turn it off.");
+  });
+});
+
+describe("a transaction the wallet cancels or replaces isn't shown as done (2026-10-29 S-05)", () => {
+  const SENT = `0x${"ab".repeat(32)}` as Hash;
+  const OTHER = `0x${"cd".repeat(32)}` as Hash;
+  const hex = (n: bigint | number) => `0x${n.toString(16)}`;
+  const txObj = (hash: Hash, to: string, input: string, blockNumber: string | null) => ({
+    hash, from: user, to, input, value: "0x0", nonce: "0x5", gas: "0x186a0", gasPrice: "0x1", type: "0x0",
+    blockNumber, blockHash: blockNumber ? `0x${"11".repeat(32)}` : null, transactionIndex: blockNumber ? "0x0" : null,
+    chainId: hex(46630), v: "0x1b", r: `0x${"22".repeat(32)}`, s: `0x${"33".repeat(32)}`,
+  });
+
+  /** A node where the sent open never lands and `replacement` takes its nonce (the audit's poc-web/replaced.test.ts). */
+  function node(replacement: { to: string; input: string }) {
+    return createPublicClient({
+      pollingInterval: 10,
+      transport: custom({
+        request: async ({ method, params }: { method: string; params?: unknown[] }) => {
+          const p = (params ?? []) as unknown[];
+          if (method === "eth_chainId") return hex(46630);
+          if (method === "eth_blockNumber") return hex(16);
+          if (method === "eth_getTransactionByHash") return p[0] === SENT ? txObj(SENT, account, TX.data, null) : null;
+          if (method === "eth_getTransactionReceipt") {
+            if (p[0] !== OTHER) return null;
+            return {
+              transactionHash: OTHER, transactionIndex: "0x0", blockHash: `0x${"11".repeat(32)}`, blockNumber: hex(16),
+              from: user, to: replacement.to, cumulativeGasUsed: "0x5208", gasUsed: "0x5208", effectiveGasPrice: "0x1",
+              contractAddress: null, logs: [], logsBloom: `0x${"00".repeat(256)}`, status: "0x1", type: "0x0",
+            };
+          }
+          if (method === "eth_getBlockByNumber") {
+            return {
+              number: hex(16), hash: `0x${"11".repeat(32)}`, parentHash: `0x${"00".repeat(32)}`, timestamp: "0x6a000000",
+              nonce: "0x0", difficulty: "0x0", gasLimit: "0x1c9c380", gasUsed: "0x5208", miner: user, extraData: "0x",
+              baseFeePerGas: "0x1", logsBloom: `0x${"00".repeat(256)}`, transactionsRoot: `0x${"00".repeat(32)}`,
+              stateRoot: `0x${"00".repeat(32)}`, receiptsRoot: `0x${"00".repeat(32)}`, sha3Uncles: `0x${"00".repeat(32)}`,
+              size: "0x1", totalDifficulty: "0x0", uncles: [], mixHash: `0x${"00".repeat(32)}`,
+              transactions: [txObj(OTHER, replacement.to, replacement.input, hex(16))],
+            };
+          }
+          throw new Error(`unexpected ${method}`);
+        },
+      }),
+    });
+  }
+
+  async function runOver(replacement: { to: string; input: string }) {
+    const { client, io } = setup();
+    const real = makeIo({} as never, 46630, node(replacement) as never, user);
+    let confirmed = 0;
+    const result = await run(job(client, { onConfirmed: () => void confirmed++ }), { ...io, send: async () => SENT, receipt: real.receipt });
+    return { ...result, confirmed };
+  }
+
+  it("fails a trade the wallet cancelled (a 0-value transfer to itself), and records nothing", async () => {
+    const { hash, steps, confirmed } = await runOver({ to: user, input: "0x" });
+    expect(hash).toBeNull();
+    expect(steps.at(-1)).toMatchObject({ id: "submit", status: "error", error: "Cancelled in your wallet." });
+    expect(confirmed).toBe(0);
+  });
+
+  it("fails one another transaction replaced", async () => {
+    const { hash, steps, confirmed } = await runOver({ to: d.morpho, input: "0x5678" });
+    expect(hash).toBeNull();
+    expect(steps.at(-1)).toMatchObject({ status: "error", error: "Replaced by another transaction in your wallet." });
+    expect(confirmed).toBe(0);
+  });
+
+  it("follows a sped-up one (the same call), linking the hash that landed", async () => {
+    const { hash, steps, confirmed } = await runOver({ to: account, input: TX.data });
+    expect(hash).toBe(OTHER);
+    expect(steps.at(-1)).toMatchObject({ status: "done", hash: OTHER });
+    expect(confirmed).toBe(1);
+  });
+
+  it("refuses the same way for the order cancel and the faucet", () => {
+    expect(() => assertNotReplaced("cancelled")).toThrow("Cancelled in your wallet.");
+    expect(() => assertNotReplaced("replaced")).toThrow("Replaced by another transaction in your wallet.");
+    expect(() => assertNotReplaced("repriced")).not.toThrow();
+    expect(() => assertNotReplaced(undefined)).not.toThrow();
+  });
+});
+
+describe("every wallet prompt comes from the job's user (2026-10-29 S-06)", () => {
+  const B = getAddress("0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC");
+
+  /** wagmi's state with `connected` as the connection's account, and what the wallet was asked to send or sign. */
+  function wallet(connected: Address) {
+    const asked: { method: string; from?: string }[] = [];
+    const provider = {
+      request: async ({ method, params }: { method: string; params?: unknown[] }) => {
+        if (method === "eth_chainId") return "0xb626";
+        if (method === "eth_sendTransaction") {
+          asked.push({ method, from: (params![0] as { from: string }).from });
+          return HASH;
+        }
+        if (method === "eth_signTypedData_v4") {
+          asked.push({ method, from: params![0] as string });
+          return `0x${"11".repeat(32)}${"22".repeat(32)}1b`;
+        }
+        throw new Error(method);
+      },
+    };
+    const connector = { id: "injected", uid: "c1", getChainId: async () => 46630, getProvider: async () => provider, getAccounts: async () => [connected] };
+    const config = {
+      chains: [{ id: 46630, name: "rh" }],
+      state: { current: "c1", status: "connected", connections: new Map([["c1", { accounts: [connected], chainId: 46630, connector }]]) },
+    };
+    return { asked, config };
+  }
+
+  // A first trade: no account yet, so it goes to the factory's createAndCall, which opens on the sender's account.
+  const firstTrade = (client: unknown) => job(client, { build: () => ({ to: d.accounts!.factory, data: "0x1234" }) });
+  const receipts = { waitForTransactionReceipt: async () => ({ status: "success", blockNumber: 1n }) };
+
+  it("stops with a plain message when the wallet switched accounts after Submit, and sends nothing", async () => {
+    const { asked, config } = wallet(B);
+    const { client } = setup();
+    const { hash, steps } = await run(firstTrade(client), makeIo(config as never, 46630, receipts as never, user));
+    expect(hash).toBeNull();
+    expect(steps.at(-1)).toMatchObject({ status: "error", error: "Your wallet switched accounts. Switch back to 0x48b8…9cF7." });
+    expect(asked).toEqual([]);
+  });
+
+  it("asks for a signature only from the job's user", async () => {
+    const { asked, config } = wallet(B);
+    const { client } = setup();
+    const { steps } = await run(job(client, { move: { authorized: account, nonce: 5n } }), makeIo(config as never, 46630, receipts as never, user));
+    expect(steps.find((s) => s.id === "move")).toMatchObject({ status: "error" });
+    expect(asked).toEqual([]);
+  });
+
+  it("pins each wallet call to that account, so wagmi refuses another", async () => {
+    const { asked, config } = wallet(B);
+    await expect(makeIo(config as never, 46630, receipts as never, user).send(TX, 100_000n)).rejects.toThrow(/not found/i);
+    expect(asked).toEqual([]);
+    // Connected with the job's user, the same job goes out from it.
+    const same = wallet(user);
+    const { client } = setup();
+    const { hash } = await run(firstTrade(client), makeIo(same.config as never, 46630, receipts as never, user));
+    expect(hash).toBe(HASH);
+    expect(same.asked.map((a) => ({ ...a, from: a.from?.toLowerCase() }))).toEqual([{ method: "eth_sendTransaction", from: user.toLowerCase() }]);
+  });
+});
+
+describe("a whole close clears the swap router first when something is parked there (2026-10-29 final F-02)", () => {
+  const SWEEP: TxRequest = { to: d.uniswap.universalRouter, data: "0x5555" };
+  const sweepOf = (tx: () => Promise<TxRequest | null>) => ({ label: "Clear the swap route", hint: "NVDA left there comes to you.", tx });
+  /** Runs a job, adding a step it reports that isn't listed yet before the main one, as the app's runner does. */
+  async function runAdding(j: TxJob, io: TxIo) {
+    let steps: TxStep[] = planSteps(j);
+    const patch = (id: TxStep["id"], p: Partial<TxStep>) => {
+      if (!steps.some((s) => s.id === id)) steps = [...steps.slice(0, -1), { id, label: "", hint: "", status: "todo", ...p }, steps[steps.length - 1]!];
+      else steps = steps.map((s) => (s.id === id ? { ...s, ...p } : s));
+    };
+    const hash = await runJob(j, io, patch);
+    return { hash, steps };
+  }
+
+  it("sends the sweep and waits for it before building and sending the close", async () => {
+    const { calls, client, io } = setup();
+    let sentBeforeBuild = -1;
+    const j = job(client, {
+      sweep: sweepOf(async () => SWEEP),
+      build: () => {
+        sentBeforeBuild = calls.sent.length;
+        return TX;
+      },
+    });
+    const { hash, steps } = await runAdding(j, io);
+    expect(hash).toBe(HASH);
+    expect(calls.sent).toEqual([SWEEP, TX]);
+    expect(sentBeforeBuild).toBe(1);
+    expect(steps.map((s) => [s.id, s.status])).toEqual([
+      ["sweep", "done"],
+      ["submit", "done"],
+    ]);
+    expect(steps[0]!.label).toBe("Clear the swap route");
+  });
+
+  it("adds no step and sends nothing more when the router holds none", async () => {
+    const { calls, client, io } = setup();
+    const { steps } = await runAdding(job(client, { sweep: sweepOf(async () => null) }), io);
+    expect(calls.sent).toEqual([TX]);
+    expect(steps.map((s) => s.id)).toEqual(["submit"]);
+  });
+
+  it("sends nothing when the router's balance can't be read", async () => {
+    const { calls, client, io } = setup();
+    const { hash, steps } = await runAdding(
+      job(client, {
+        sweep: sweepOf(async () => {
+          throw new Error("HTTP request failed. Status: 503");
+        }),
+      }),
+      io,
+    );
+    expect(hash).toBeNull();
+    expect(calls.sent).toEqual([]);
+    expect(steps.at(-1)).toMatchObject({ id: "submit", status: "error", error: "Network didn't respond. Try again." });
+  });
+
+  it("lists a step the runner adds once it's needed just before the main one", async () => {
+    const { patchSteps } = await import("./tx");
+    const steps = planSteps({ approve: { token: user, symbol: "USDG", amount: 1n, unlimited: false, spender: user }, submitLabel: "Close" });
+    const next = patchSteps(steps, "sweep", { label: "Clear the swap route", hint: "x", status: "wallet" });
+    expect(next.map((s) => s.id)).toEqual(["approve", "sweep", "submit"]);
+    expect(patchSteps(next, "sweep", { status: "done" })[1]).toMatchObject({ id: "sweep", status: "done", label: "Clear the swap route" });
+    // A patch with no label for a step that isn't there changes nothing.
+    expect(patchSteps(steps, "sweep", { status: "done" })).toEqual(steps);
   });
 });

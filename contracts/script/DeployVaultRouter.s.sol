@@ -5,8 +5,11 @@ import {Script, console2} from "forge-std/Script.sol";
 import {SkateSystem} from "./SkateSystem.sol";
 import {SkateVaultRouter} from "../src/SkateVaultRouter.sol";
 
-/// @notice Deploys a new SkateVaultRouter and swaps it in for the deployment's current one: allowed on the account
-/// factory, the old one disallowed there, and "vaultRouter" in deployments/<chainId>.json rewritten.
+/// @notice Deploys a new SkateVaultRouter and swaps it in for the deployment's current one (swapVaultRouter):
+/// allowed on the account factory as a router and an approval target (v11 accounts approve it), the old one taken off
+/// there as both, the new one listed on the file's older factories the broadcaster owns (their accounts sell through
+/// the file's router too), and "vaultRouter" and "vaultRouterPull" in deployments/<chainId>.json rewritten.
+/// DeployAccounts does the same on its own when it finds a router from before the pull shape.
 /// @dev Usage: forge script script/DeployVaultRouter.s.sol --rpc-url $RH_TESTNET_RPC_URL --broadcast --private-key ...
 /// Must be broadcast by the account factory's owner. Then run the SDK's `pnpm sync-deployments`.
 contract DeployVaultRouter is Script, SkateSystem {
@@ -19,11 +22,7 @@ contract DeployVaultRouter is Script, SkateSystem {
         SkateVaultRouter old = d.vaultRouter;
 
         vm.startBroadcast();
-        d.vaultRouter = new SkateVaultRouter();
-        d.accountFactory.setRouter(address(d.vaultRouter), true);
-        if (address(old) != address(0) && d.accountFactory.isRouter(address(old))) {
-            d.accountFactory.setRouter(address(old), false);
-        }
+        swapVaultRouter(d);
         vm.stopBroadcast();
 
         console2.log("Vault router", address(d.vaultRouter));

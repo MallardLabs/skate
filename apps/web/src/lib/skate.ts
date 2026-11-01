@@ -5,6 +5,7 @@ import {
   deployments,
   FEED_STALE_AFTER_S,
   holdersOf,
+  isPriced,
   positionMetrics,
   readHolder,
   readHoldings,
@@ -14,24 +15,47 @@ import {
   morphoAbi,
   preLiquidationAbi,
   tokenAbi,
+  type AnyMarketSnapshot,
   type Holder,
   type HolderRef,
   type HolderRole,
   type Holding,
   type MarketHoldings,
   type MarketSnapshot,
+  type MarketSnapshotBase,
   type SkateDeployment,
   type SkateMarket,
   type TrimParams,
+  type UnpricedMarketSnapshot,
   type UserPosition,
   type WalletState,
 } from "@skate/sdk";
 import { useQuery, useQueryClient, type Query } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
-import type { Address, Hex, PublicClient } from "viem";
+import {
+  AbiDecodingZeroDataError,
+  BaseError,
+  ContractFunctionRevertedError,
+  ContractFunctionZeroDataError,
+  isHex,
+  type Address,
+  type Hex,
+  type PublicClient,
+} from "viem";
 import { useAccount, usePublicClient } from "wagmi";
 import { ENABLE_LAB, FUNDING_API_URL, FUNDING_FIXTURE } from "./env";
-import { chainLag, fillPause, lastUsEquityClose, readSequencer } from "./hours";
+import {
+  chainLag,
+  chunksHeld,
+  fillPause,
+  fillsResumeIn,
+  lastUsEquityClose,
+  readSequencer,
+  useNowMs,
+  type CalendarEnd,
+  type Closure,
+  type SequencerState,
+} from "./hours";
 import { withLab } from "./lab";
 import { useViewNetwork } from "./network";
 import { viewChainId } from "./wagmi";
@@ -143,13 +167,20 @@ export const MAX_EQUITY_LOSS_BPS = 200;
  * a price guard (the snapshot's `openCheck`), it decides, exactly as the account will on-chain: each feed gets its own
  * heartbeat, and a stock's 100 hours cover a weekend on the last close (Morpho keeps lending and liquidating against
  * it too; the notice warns about the gap at the open). Without one, a stock may open on a price as old as the last
- * close, and a stale price at any other time means the feed is lagging, so adding leverage waits for it.
+ * close, a holiday in the factory's `closures` included (2026-10-29 final D-18), and a stale price at any other time
+ * means the feed is lagging, so adding leverage waits for it.
  */
-export function increaseOptions(snap: MarketSnapshot, nowMs = Date.now()): { maxEquityLossBps: number; maxStalenessSeconds?: number } {
+export function increaseOptions(
+  snap: MarketSnapshot,
+  closures: readonly Closure[] = [],
+  nowMs = Date.now(),
+): { maxEquityLossBps: number; maxStalenessSeconds?: number } {
   if (snap.openCheck !== null) return { maxEquityLossBps: MAX_EQUITY_LOSS_BPS };
-  const closedAt = marketMeta(snap.market.symbol).kind === "stock" ? lastUsEquityClose(nowMs) : null;
+  const closedAt = marketMeta(snap.market.symbol).kind === "stock" ? lastUsEquityClose(nowMs, closures) : null;
   if (closedAt === null) return { maxEquityLossBps: MAX_EQUITY_LOSS_BPS };
-  return { maxEquityLossBps: MAX_EQUITY_LOSS_BPS, maxStalenessSeconds: Math.ceil((nowMs - closedAt) / 1000) + FEED_STALE_AFTER_S };
+  // The market's own chain's allowance (D-06): 6 hours on Base, 26 on Robinhood Chain (a snapshot made by hand).
+  const allowance = snap.feedStaleAfterS ?? FEED_STALE_AFTER_S;
+  return { maxEquityLossBps: MAX_EQUITY_LOSS_BPS, maxStalenessSeconds: Math.ceil((nowMs - closedAt) / 1000) + allowance };
 }
 
 /** Price digits for a market: a dollar-pegged token needs four ($1.0145), everything else the usual cents. */
@@ -198,19 +229,72 @@ export const skateKeys = {
   balances: (chainId: number, user?: string) => ["skate", chainId, "balances", user] as const,
 };
 
-/** Live snapshots of every market on the read chain, keyed by symbol. */
-export function useSnapshots() {
+/** Every market's latest snapshot, by symbol, read one market at a time (2026-10-29 final F-01). */
+export interface MarketReads {
+  /** Markets with a price: what planning and the rest of the app take. */
+  priced: Record<string, MarketSnapshot>;
+  /** Markets whose oracle or feed can't price them: their positions can still close (repay, or sell it all). */
+  unpriced: Record<string, UnpricedMarketSnapshot>;
+  /** Markets whose last read failed. One read before keeps its last snapshot meanwhile, as a failed refetch would. */
+  failed: string[];
+}
+
+/**
+ * Read every market's snapshot on its own, so one market's failure is that market's alone: a market whose oracle or
+ * feed can't price it comes back unpriced (the SDK says so rather than throw), and one whose read failed is listed in
+ * `failed`, with its last snapshot from `prev` kept. Only when no market could be read at all (the network) does it
+ * throw, and the query keeps its last answer as before.
+ */
+export async function readMarkets(client: PublicClient, d: SkateDeployment, prev?: MarketReads): Promise<MarketReads> {
+  const settled = await Promise.allSettled(d.markets.map((m) => readMarketSnapshot(client, d, m)));
+  const out: MarketReads = { priced: {}, unpriced: {}, failed: [] };
+  settled.forEach((r, i) => {
+    const symbol = d.markets[i]!.symbol;
+    if (r.status === "fulfilled") {
+      if (isPriced(r.value)) out.priced[symbol] = r.value;
+      else out.unpriced[symbol] = r.value;
+      return;
+    }
+    out.failed.push(symbol);
+    const last = prev?.priced[symbol] ?? prev?.unpriced[symbol];
+    if (last && isPriced(last)) out.priced[symbol] = last;
+    else if (last) out.unpriced[symbol] = last;
+  });
+  const first = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
+  if (first && out.failed.length === d.markets.length) throw first.reason;
+  return out;
+}
+
+const selectPriced = (r: MarketReads) => r.priced;
+
+/** Every market's latest read on the read chain (readMarkets): priced, unpriced and failed, by symbol. */
+export function useMarketReads<T = MarketReads>(select?: (r: MarketReads) => T) {
   const { chainId, deployment } = useNetwork();
   const client = useSkateClient(chainId);
+  const qc = useQueryClient();
   return useQuery({
     queryKey: skateKeys.snapshots(chainId),
     enabled: !!deployment && !!client,
     refetchInterval: 15_000,
-    queryFn: async () => {
-      const snaps = await Promise.all(deployment!.markets.map((m) => readMarketSnapshot(client!, deployment!, m)));
-      return Object.fromEntries(snaps.map((s) => [s.market.symbol, s])) as Record<string, MarketSnapshot>;
-    },
+    queryFn: () => readMarkets(client!, deployment!, qc.getQueryData<MarketReads>(skateKeys.snapshots(chainId))),
+    select,
   });
+}
+
+/** Live snapshots of the markets on the read chain that have a price, keyed by symbol. */
+export function useSnapshots() {
+  return useMarketReads(selectPriced);
+}
+
+/**
+ * What the app says about one market's read, or null when it read with a price: no price right now (its positions
+ * close from Portfolio), or a read that failed (what's shown meanwhile is from the last one).
+ */
+export function marketReadNotice(symbol: string, r: MarketReads | undefined): { lead: string; body?: string } | null {
+  if (!r) return null;
+  if (r.unpriced[symbol]) return { lead: `No ${symbol} price right now`, body: "Opening waits for it. Positions here can close from Portfolio." };
+  if (r.failed.includes(symbol)) return { lead: `Couldn't read ${symbol}. Retrying.` };
+  return null;
 }
 
 /** A market's next fee on the current account factory: `nextFeeBps` from `nextFeeFrom` (unix seconds; 0: none). */
@@ -219,14 +303,23 @@ export interface FeeSchedule {
   nextFeeFrom: number;
 }
 
-/** A market's scheduled fee on `factory` (marketConfig), or null when it can't be read. */
-export async function readFeeSchedule(client: Pick<PublicClient, "readContract">, factory: Address, id: Hex): Promise<FeeSchedule | null> {
-  try {
-    const [, , nextFeeBps, nextFeeFrom] = await client.readContract({ address: factory, abi: accountFactoryAbi, functionName: "marketConfig", args: [id] });
-    return { nextFeeBps, nextFeeFrom };
-  } catch {
-    return null;
-  }
+/**
+ * A market's scheduled fee on `factory` (marketConfig). It throws when it can't be read: what the fee will be is then
+ * unknown, never "no change" (2026-10-29 final F-10).
+ */
+export async function readFeeSchedule(client: Pick<PublicClient, "readContract">, factory: Address, id: Hex): Promise<FeeSchedule> {
+  const [, , nextFeeBps, nextFeeFrom] = await client.readContract({ address: factory, abi: accountFactoryAbi, functionName: "marketConfig", args: [id] });
+  return { nextFeeBps, nextFeeFrom };
+}
+
+/**
+ * The current factory's schedule as a snapshot carries it (read at its block): null when it couldn't be read,
+ * undefined on a snapshot that doesn't carry one (made by hand).
+ */
+export function snapFeeSchedule(s: Pick<MarketSnapshotBase, "nextFeeBps" | "nextFeeFrom">): FeeSchedule | null | undefined {
+  if (s.nextFeeBps === undefined || s.nextFeeFrom === undefined) return undefined;
+  if (s.nextFeeBps === null || s.nextFeeFrom === null) return null;
+  return { nextFeeBps: s.nextFeeBps, nextFeeFrom: s.nextFeeFrom };
 }
 
 /** The factory whose fee schedule a holder's trades follow: from v8 on a rise waits FEE_DELAY; before, it applied at once. */
@@ -250,30 +343,6 @@ export function useHolderFeeSchedule(view: Pick<PositionView, "ref" | "market">)
     enabled: !!client && !!factory,
     staleTime: 5 * 60_000,
     queryFn: () => readFeeSchedule(client!, factory!, view.market.id),
-  });
-}
-
-/** The current factory's scheduled fee for every market, by symbol (marketConfig). Empty without accounts. */
-export function useFeeSchedule() {
-  const { chainId, deployment } = useNetwork();
-  const client = useSkateClient(chainId);
-  return useQuery({
-    queryKey: [...skateKeys.all(chainId), "feeSchedule"],
-    enabled: !!deployment && !!client,
-    staleTime: 5 * 60_000,
-    queryFn: async (): Promise<Record<string, FeeSchedule>> => {
-      const f = deployment!.accounts?.factory;
-      if (!f) return {};
-      const rows = await Promise.all(
-        deployment!.markets.map((m) =>
-          client!
-            .readContract({ address: f, abi: accountFactoryAbi, functionName: "marketConfig", args: [m.id] })
-            .then(([, , nextFeeBps, nextFeeFrom]) => [m.symbol, { nextFeeBps, nextFeeFrom }] as const)
-            .catch(() => null),
-        ),
-      );
-      return Object.fromEntries(rows.filter((r) => r !== null));
-    },
   });
 }
 
@@ -332,21 +401,69 @@ export interface MarketViews {
 /** A non-current holder's part of the key: its role, or its version for an older account. */
 const keyPart = (r: HolderRef) => (r.role === "older" ? `v${r.version}` : r.role);
 
-/** readHoldings' answer as views, keyed per holder. */
-export function toViews(hs: readonly MarketHoldings[]): MarketViews[] {
-  return hs.map(({ market, snap, current, others, unreadable }) => {
-    const view = (h: Holding, isCurrent: boolean): PositionView => ({
-      market,
-      snap,
-      position: h.position,
-      holder: h.holder,
-      role: h.ref.role,
-      ref: h.ref,
-      tradeFeeBps: h.tradeFeeBps,
-      key: isCurrent ? market.symbol : `${market.symbol}:${keyPart(h.ref)}`,
-    });
-    return { market, snap, current: view(current, true), others: others.map((h) => view(h, false)), unreadable };
-  });
+/** One holder's view of a market, keyed: the market's symbol for the current holder, `NVDA:wallet` and so on for others. */
+const viewOf = <S>(market: SkateMarket, snap: S, h: Holding, isCurrent: boolean) => ({
+  market,
+  snap,
+  position: h.position,
+  holder: h.holder,
+  role: h.ref.role,
+  ref: h.ref,
+  tradeFeeBps: h.tradeFeeBps,
+  key: isCurrent ? market.symbol : `${market.symbol}:${keyPart(h.ref)}`,
+});
+
+/** readHoldings' answer on priced markets as views, keyed per holder. */
+export function toViews(hs: readonly MarketHoldings<MarketSnapshot>[]): MarketViews[] {
+  return hs.map(({ market, snap, current, others, unreadable }) => ({
+    market,
+    snap,
+    current: viewOf(market, snap, current, true),
+    others: others.map((h) => viewOf(market, snap, h, false)),
+    unreadable,
+  }));
+}
+
+/**
+ * A position on a market whose oracle or feed can't price it (2026-10-29 final F-01): who holds it and what, with no
+ * value. It closes only the two ways that need no price: repaying from the wallet, or selling all of it.
+ */
+export type UnpricedView = Omit<PositionView, "snap" | "heldTrims"> & { snap: UnpricedMarketSnapshot };
+
+/** A wallet's holdings, split by whether the market has a price. */
+export interface Holdings {
+  /** Markets with a price: what Portfolio's rows, Trade and the liquidation watcher show. */
+  views: MarketViews[];
+  /** Positions with collateral or debt on markets with no price, the current holder's first in each market. */
+  unpriced: UnpricedView[];
+  /** Markets with no price where a holder couldn't be read: what it holds there is unknown. */
+  unpricedUnread: string[];
+  /**
+   * Markets with no snapshot at all (their first read failed), so no holder's position there was read: what anyone
+   * holds there is unknown, never "nothing" (2026-10-29 final R-1).
+   */
+  unreadMarkets: string[];
+}
+
+/**
+ * readHoldings' answer split by each market's snapshot: a market read without a price goes to `unpriced`, with that
+ * snapshot, and never into the priced views, whose value, health and alerts all need a price.
+ */
+export function splitHoldings(hs: readonly MarketHoldings[], unreadMarkets: string[] = []): Holdings {
+  const priced: MarketHoldings<MarketSnapshot>[] = [];
+  const out: Holdings = { views: [], unpriced: [], unpricedUnread: [], unreadMarkets };
+  for (const h of hs) {
+    const snap = h.snap;
+    if (isPriced(snap)) {
+      priced.push({ ...h, snap });
+      continue;
+    }
+    const views = [viewOf(h.market, snap, h.current, true), ...h.others.map((o) => viewOf(h.market, snap, o, false))];
+    out.unpriced.push(...views.filter((v) => hasPosition(v.position)));
+    if (h.unreadable.length) out.unpricedUnread.push(h.market.symbol);
+  }
+  out.views = toViews(priced);
+  return out;
 }
 
 /** Every view with collateral or debt, the current holder's first in each market. */
@@ -436,23 +553,30 @@ export const tradeFeeBpsFor = (snap: Pick<MarketSnapshot, "tradeFeeBps">, holder
 /**
  * The fee `view`'s holder pays now, read fresh before a build: the current account's from the fresh snapshot, an
  * older account's from its own factory (0 for accounts before v7, which charged a share of interest instead), and 0
- * for the wallet. For an `exit`, a rise its factory has scheduled before the plan's deadline counts (exitFeeBps).
+ * for the wallet. For an `exit`, a rise its factory has scheduled before the plan's deadline counts (exitFeeBps): the
+ * current factory's schedule comes with the fresh snapshot, an older one's is read. A schedule that couldn't be read
+ * plans on today's fee: an exit is never refused over it, and the manage panel says the schedule couldn't be checked
+ * (2026-10-29 final F-10, the lead's call). A rise landing first can then revert it; trying again plans on that.
  */
 export async function freshFeeBps(
   client: Pick<PublicClient, "readContract">,
   view: Pick<PositionView, "ref" | "key" | "market">,
-  fresh: Pick<MarketSnapshot, "tradeFeeBps" | "timestamp">,
+  fresh: Pick<MarketSnapshotBase, "tradeFeeBps" | "timestamp" | "nextFeeBps" | "nextFeeFrom">,
   o: { exit?: boolean } = {},
 ): Promise<number> {
   const factory = o.exit ? scheduleFactory(view.ref) : null;
-  const [fee, schedule] = await Promise.all([feeNow(client, view, fresh), factory ? readFeeSchedule(client, factory, view.market.id) : null]);
+  const carried = factory && canAdd(view) ? snapFeeSchedule(fresh) : undefined;
+  const [fee, schedule] = await Promise.all([
+    feeNow(client, view, fresh),
+    !factory ? null : carried !== undefined ? carried : readFeeSchedule(client, factory, view.market.id).catch(() => null),
+  ]);
   return exitFeeBps(fee, schedule, fresh.timestamp);
 }
 
 async function feeNow(
   client: Pick<PublicClient, "readContract">,
   view: Pick<PositionView, "ref" | "key" | "market">,
-  fresh: Pick<MarketSnapshot, "tradeFeeBps">,
+  fresh: Pick<MarketSnapshotBase, "tradeFeeBps">,
 ): Promise<number> {
   if (view.ref.role === "wallet") return 0;
   if (canAdd(view)) return fresh.tradeFeeBps;
@@ -462,24 +586,41 @@ async function feeNow(
 }
 
 /**
- * The connected wallet's positions in every market: the current account's view of each market (empty or not), plus a
- * view for every other holder with something there. One multicall per refresh.
+ * The connected wallet's holdings in every market read so far, priced or not (splitHoldings). One multicall per
+ * refresh, which follows the market reads.
  */
-export function useHoldings<T = MarketViews[]>(select?: (ms: MarketViews[]) => T) {
+function useHoldingsQuery<T>(select: (h: Holdings) => T) {
   const { chainId, deployment, address } = useNetwork();
   const client = useSkateClient(chainId);
-  const snaps = useSnapshots();
+  const reads = useMarketReads();
   return useQuery({
-    queryKey: [...skateKeys.positions(chainId, address), snaps.dataUpdatedAt],
-    enabled: !!deployment && !!client && !!address && !!snaps.data,
+    queryKey: [...skateKeys.positions(chainId, address), reads.dataUpdatedAt],
+    enabled: !!deployment && !!client && !!address && !!reads.data,
     placeholderData: keepForSameWallet(chainId, address),
     select,
-    queryFn: async (): Promise<MarketViews[]> => {
-      const list = deployment!.markets.map((m) => snaps.data![m.symbol]).filter((s): s is MarketSnapshot => !!s);
-      return toViews(await readHoldings(client!, deployment!, address as Address, list));
+    queryFn: async (): Promise<Holdings> => {
+      const r = reads.data!;
+      const snaps = deployment!.markets.map((m) => r.priced[m.symbol] ?? r.unpriced[m.symbol]).filter((s): s is AnyMarketSnapshot => !!s);
+      const unreadMarkets = deployment!.markets.filter((m) => !r.priced[m.symbol] && !r.unpriced[m.symbol]).map((m) => m.symbol);
+      // readHoldings reads only each snapshot's market, totals and fee, which a market with no price has too.
+      return splitHoldings(await readHoldings(client!, deployment!, address as Address, snaps), unreadMarkets);
     },
   });
 }
+
+/**
+ * The connected wallet's positions in every market with a price: the current account's view of each market (empty or
+ * not), plus a view for every other holder with something there.
+ */
+export function useHoldings<T = MarketViews[]>(select?: (ms: MarketViews[]) => T) {
+  const pick = useCallback((h: Holdings) => (select ? select(h.views) : (h.views as T)), [select]);
+  return useHoldingsQuery(pick);
+}
+
+const allHoldings = (h: Holdings) => h;
+
+/** Positions on markets with no price, and those markets' unread holders (Holdings.unpriced, unpricedUnread). */
+export const useUnpricedHoldings = () => useHoldingsQuery(allHoldings);
 
 /** Morpho permissions the wallet and its old accounts may have left on. */
 export interface PermissionState {
@@ -492,6 +633,8 @@ export interface PermissionState {
   adapter: boolean;
   /** An old account's permission for its successor to take its positions over, still on. */
   successors: { from: Address; to: Address }[];
+  /** A read failed: a permission left on may be missing above (2026-10-29 final F-10). */
+  unknown?: boolean;
 }
 
 export type PermissionOffer = { kind: "account"; account: Address } | { kind: "adapter" } | { kind: "successor"; from: Address; to: Address };
@@ -499,14 +642,38 @@ export type PermissionOffer = { kind: "account"; account: Address } | { kind: "a
 const ZERO_ADDRESS: Address = "0x0000000000000000000000000000000000000000";
 
 /**
+ * A read the contract answered: it reverted with data, or there was nothing to decode (no code, or no such function).
+ * Anything else, a node's limit or internal error or a revert with no data among them, may hide an answer, so it is no
+ * read at all (2026-10-29 final F-10).
+ */
+const contractAnswered = (e: unknown) =>
+  e instanceof BaseError &&
+  !!e.walk(
+    (x) =>
+      x instanceof ContractFunctionZeroDataError ||
+      x instanceof AbiDecodingZeroDataError ||
+      (x instanceof ContractFunctionRevertedError && !!x.raw && x.raw !== "0x" && isHex(x.raw)),
+  );
+
+/** successor() came with account v4; older accounts have no grant to read. */
+const SUCCESSOR_FROM = 4;
+
+/**
  * Permissions to offer turning off: a wallet permission an account kept; Morpho's adapter, once the wallet holds no
  * position the older bundles still manage; and an old account's successor permission, once its last market has moved
- * (not before: each later move needs it). Nothing while any holder couldn't be read.
+ * (not before: each later move needs it). A position on a market with no price counts as held: it still moves and
+ * closes through those permissions (2026-10-29 final N-8). Nothing while any holder or market couldn't be read: a
+ * position there may still need them (R-1).
  */
-export function permissionOffers(s: PermissionState, views: readonly MarketViews[], d: SkateDeployment): PermissionOffer[] {
-  if (views.some((m) => m.unreadable.length)) return [];
-  const held = new Set(openViews(views).map((v) => v.holder.address.toLowerCase()));
-  const walletHolds = openViews(views).some((v) => v.holder.kind === "wallet");
+export function permissionOffers(
+  s: PermissionState,
+  h: Pick<Holdings, "views" | "unpriced" | "unpricedUnread" | "unreadMarkets">,
+  d: SkateDeployment,
+): PermissionOffer[] {
+  if (h.views.some((m) => m.unreadable.length) || h.unpricedUnread.length || h.unreadMarkets.length) return [];
+  const open: Pick<PositionView, "holder">[] = [...openViews(h.views), ...h.unpriced];
+  const held = new Set(open.map((v) => v.holder.address.toLowerCase()));
+  const walletHolds = open.some((v) => v.holder.kind === "wallet");
   return [
     ...s.walletTo.map((account): PermissionOffer => ({ kind: "account", account })),
     ...(s.adapter && d.accounts && !walletHolds ? [{ kind: "adapter" } as const] : []),
@@ -514,17 +681,34 @@ export function permissionOffers(s: PermissionState, views: readonly MarketViews
   ];
 }
 
-/** What permissionOffers needs: one read per grant, and each old account's successor. A failed read counts as off. */
+/**
+ * What permissionOffers needs: one read per grant, and each old account's successor. A failed grant read leaves that
+ * grant out and marks the state `unknown`, so the app says it couldn't check rather than that nothing is on.
+ */
 export async function readPermissions(client: PublicClient, d: SkateDeployment, wallet: Address): Promise<PermissionState> {
   const accounts = holdersOf(d, wallet).filter((r) => r.role !== "wallet");
   const old = accounts.filter((r) => r.role !== "current");
+  let unknown = false;
   const allowed = (authorizer: Address, authorized: Address) =>
-    client.readContract({ address: d.morpho, abi: morphoAbi, functionName: "isAuthorized", args: [authorizer, authorized] }).catch(() => false);
+    client.readContract({ address: d.morpho, abi: morphoAbi, functionName: "isAuthorized", args: [authorizer, authorized] }).catch(() => {
+      unknown = true;
+      return false;
+    });
   const [walletTo, adapter, next] = await Promise.all([
     Promise.all(accounts.map((r) => allowed(wallet, r.address))),
     allowed(wallet, d.generalAdapter1),
-    // successor() has one selector on every version that has it; one that was never deployed answers nothing.
-    Promise.all(old.map((r) => client.readContract({ address: r.address, abi: accountAbi, functionName: "successor" }).catch(() => ZERO_ADDRESS))),
+    // successor() has one selector on every version that has it; an account never deployed answers nothing, which is
+    // no grant to read. Any other failure is unknown.
+    Promise.all(
+      old.map((r) =>
+        r.version !== null && r.version < SUCCESSOR_FROM
+          ? ZERO_ADDRESS
+          : client.readContract({ address: r.address, abi: accountAbi, functionName: "successor" }).catch((e: unknown) => {
+              if (!contractAnswered(e)) unknown = true;
+              return ZERO_ADDRESS;
+            }),
+      ),
+    ),
   ]);
   const grants = await Promise.all(
     old.map(async (r, i) => {
@@ -536,10 +720,11 @@ export async function readPermissions(client: PublicClient, d: SkateDeployment, 
     walletTo: accounts.filter((_, i) => walletTo[i]).map((r) => r.address),
     adapter,
     successors: grants.filter((g) => g !== null),
+    unknown,
   };
 }
 
-/** The wallet's permissions left on (readPermissions), refreshed after every Skate transaction. */
+/** The wallet's permissions left on (readPermissions), refreshed after every Skate transaction, and soon after a failed read. */
 export function usePermissions() {
   const { chainId, deployment, address } = useNetwork();
   const client = useSkateClient(chainId);
@@ -547,6 +732,7 @@ export function usePermissions() {
     queryKey: [...skateKeys.all(chainId), "permissions", address],
     enabled: !!deployment && !!client && !!address,
     staleTime: 60_000,
+    refetchInterval: (q) => (q.state.data?.unknown ? 15_000 : false),
     queryFn: () => readPermissions(client!, deployment!, address as Address),
   });
 }
@@ -692,22 +878,88 @@ function useSessionClosed() {
   });
 }
 
-/** What holds keeper fills: the sequencer as the keeper sees it, and v9's exchange session (null when unknown). */
+/**
+ * Where the factory's holiday calendar runs out (v10 on; 0 when none is set): from then no keeper fill lands on a
+ * session market, so the app stops offering chunks there (calendarRanOut). A failed read is "failed" and holds chunks
+ * too, so a stock market doesn't take an order whose fills may never land, while the form says it couldn't check
+ * (2026-10-29 final R-5); null until it's read (chunksHeld holds chunks then too); "none" before v10, whose factories
+ * have no calendar end.
+ */
+function useCalendarEnd(): CalendarEnd {
+  const { chainId, deployment } = useNetwork();
+  const client = useSkateClient(chainId);
+  const v10 = (deployment?.accounts?.version ?? 0) >= 10;
+  const q = useQuery({
+    queryKey: [...skateKeys.all(chainId), "calendarEnd"],
+    enabled: v10 && !!client,
+    staleTime: 60_000,
+    refetchInterval: 5 * 60_000,
+    queryFn: () => client!.readContract({ address: deployment!.accounts!.factory, abi: accountFactoryAbi, functionName: "calendarEnd" }),
+  });
+  if (!v10 && deployment) return "none";
+  return q.data ?? (q.isError ? "failed" : null);
+}
+
+/**
+ * What holds keeper fills: the sequencer as the keeper sees it, v9's exchange session, and where v10's holiday
+ * calendar runs out (each null when unknown). `sequencerUnknown` and `sessionUnknown`: that read failed, so null there
+ * doesn't mean "nothing holds them" (2026-10-29 final F-10).
+ */
 export function useKeeperState() {
   const sequencer = useSequencer();
   const session = useSessionClosed();
-  return { sequencer: sequencer.data ?? null, sessionClosed: session.data ?? null };
+  const calendarEnd = useCalendarEnd();
+  return {
+    sequencer: sequencer.data ?? null,
+    sessionClosed: session.data ?? null,
+    calendarEnd,
+    sequencerUnknown: sequencer.isError && sequencer.data === undefined,
+    sessionUnknown: session.isError && session.data === undefined,
+  };
+}
+
+/** Said where fills or opens would say what holds them, when that couldn't be checked. */
+export const FILLS_UNKNOWN = "Couldn't check when fills run.";
+export const CHAIN_UNKNOWN = "Couldn't check if the chain is behind.";
+
+/**
+ * Why chunk fills wait (fillPause, with `resumesIn` when the factory's window is known) and a word for opens
+ * (chainLag), or that they couldn't be checked: a failed sequencer read, or on a session market a failed session read,
+ * says so instead of nothing.
+ */
+export function gateWords(p: {
+  session: boolean;
+  sessionClosed: boolean | null;
+  sessionUnknown: boolean;
+  sequencer: SequencerState | null;
+  sequencerUnknown: boolean;
+  resumesIn?: string | null;
+}): { fills: string | null; opens: string | null } {
+  const unknown = p.sequencerUnknown || (p.session && p.sessionUnknown);
+  return {
+    fills: fillPause(p) ?? (unknown ? FILLS_UNKNOWN : null),
+    opens: chainLag(p.sequencer) ?? (p.sequencerUnknown ? CHAIN_UNKNOWN : null),
+  };
 }
 
 /**
  * Why chunk fills on `snap`'s market wait right now (fillPause), and a word for opens while the chain lags (chainLag).
- * Both null when nothing holds them.
+ * Both null when nothing holds them. `snap` may be one without a price: the guard needs none. With the factory's
+ * `closures` read, a closed session says when fills resume (2026-10-29 final N-13).
  */
-export function useKeeperGate(snap: Pick<MarketSnapshot, "guard"> | undefined) {
-  const { sequencer, sessionClosed } = useKeeperState();
+export function useKeeperGate(snap: Pick<MarketSnapshot, "guard" | "guardUnknown"> | undefined, closures?: readonly Closure[]) {
+  const { sequencer, sessionClosed, calendarEnd, sequencerUnknown, sessionUnknown } = useKeeperState();
+  const nowMs = useNowMs(60_000);
+  const session = !!snap?.guard?.session;
+  // An unread guard holds chunks: whether the market keeps exchange hours is unknown (2026-10-29 final F-06).
+  const held = chunksHeld({ session, guardUnknown: !!snap?.guardUnknown, calendarEnd, nowS: nowMs / 1000 });
+  const resumesIn = session && closures ? fillsResumeIn(nowMs, closures) : null;
   return {
-    fills: fillPause({ session: !!snap?.guard?.session, sessionClosed, sequencer }),
-    opens: chainLag(sequencer),
+    ...gateWords({ session, sessionClosed, sessionUnknown, sequencer, sequencerUnknown, resumesIn }),
+    /** No chunk orders on this market now: its calendar has run out or hasn't been read, or its guard couldn't be read. */
+    chunksHeld: held !== null,
+    /** Why chunks are held (chunksHeld), for the form's words (useTrade's chunksHeldText). */
+    held,
   };
 }
 

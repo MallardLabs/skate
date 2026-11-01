@@ -45,6 +45,14 @@ export interface KeeperChain {
   fillKey(env: Env): Hex | null;
   /** How often the signing client polls for receipts: a few times a block. */
   pollingMs: number;
+  /**
+   * The hour (UTC) each Friday from which the chain's stock feeds have stopped for the weekend, when that comes before
+   * the factory's session close (Saturday 00:00 UTC): chunk fills on its session markets wait from then (chunks/run.ts
+   * holdReason). Null where the feeds publish until the close.
+   */
+  fridayFeedsStopUtcHour: number | null;
+  /** The least tip (wei per gas) its sends carry where the sequencer orders by tip (keeper/send.ts keeperSender); null: none. */
+  minTipWei: bigint | null;
 }
 
 export const ROBINHOOD_TESTNET: KeeperChain = {
@@ -64,6 +72,10 @@ export const ROBINHOOD_TESTNET: KeeperChain = {
   // KEEPER_FILL_PK when set: a flood of orders can only spend its ETH.
   fillKey: (env) => normalizePrivateKey(env.KEEPER_FILL_PK) ?? normalizePrivateKey(env.KEEPER_PK),
   pollingMs: 500,
+  // Robinhood's stock feeds publish 24/5, to the factory's close.
+  fridayFeedsStopUtcHour: null,
+  // Its sequencer is first come, first served.
+  minTipWei: null,
 };
 
 export const BASE_SEPOLIA: KeeperChain = {
@@ -74,8 +86,8 @@ export const BASE_SEPOLIA: KeeperChain = {
   readUrls: (env) => rpcList(env.BASE_SEPOLIA_RPC_URL || DEFAULT_BASE_SEPOLIA_RPC, DEFAULT_BASE_SEPOLIA_RPC),
   signingUrl: (env) => rpcList(env.BASE_SEPOLIA_RPC_URL || DEFAULT_BASE_SEPOLIA_RPC, DEFAULT_BASE_SEPOLIA_RPC)[0]!,
   signingUrls: (env) => rpcList(env.BASE_SEPOLIA_RPC_URL || DEFAULT_BASE_SEPOLIA_RPC, DEFAULT_BASE_SEPOLIA_RPC),
-  // Base Sepolia's own RPC answers eth_getLogs over 200 blocks at most: three windows a run read ten minutes of blocks,
-  // well ahead of the chain's 30 a minute.
+  // Base Sepolia's own RPC answers eth_getLogs over 200 blocks at most: three windows a run read 600 blocks, twenty
+  // minutes of the chain's 30 a minute, well ahead of it (2026-10-29 D-28).
   logSpan: 200n,
   minLogSpan: 200n,
   logsFromDeployment: true,
@@ -84,6 +96,12 @@ export const BASE_SEPOLIA: KeeperChain = {
   // The mirror deploy named KEEPER_PK's address as the factory's keeper.
   fillKey: (env) => normalizePrivateKey(env.KEEPER_PK),
   pollingMs: 1_000,
+  // Coinbase's stock feeds stop on Friday about 20:00 UTC (docs/base-mirror.md), four hours before the factory's
+  // session closes; the oracle is frozen meanwhile while the tokens trade on (2026-10-29 audit, T-01).
+  fridayFeedsStopUtcHour: 20,
+  // Base's sequencer orders by tip, and a send nobody tips past blocks every later nonce: 0.001 gwei at least, a
+  // thousandth of the fee cap (2026-10-29 audit, lead b).
+  minTipWei: 1_000_000n,
 };
 
 export const KEEPER_CHAINS: readonly KeeperChain[] = [ROBINHOOD_TESTNET, BASE_SEPOLIA];
@@ -99,7 +117,7 @@ export function keeperChain(chainId: number): KeeperChain | null {
 export function chainSigningSender(env: Env, account: PrivateKeyAccount, chain: KeeperChain): { client: PublicClient; send: Sender } {
   const urls = chain.signingUrls(env);
   const client = createPublicClient({ chain: chain.chain, transport: keeperTransport(urls), pollingInterval: chain.pollingMs }) as PublicClient;
-  return { client, send: keeperSender(client, account.address, signAndSend(client, account, chain.chain)) };
+  return { client, send: keeperSender(client, account.address, signAndSend(client, account, chain.chain), chain.minTipWei) };
 }
 
 /** A client over `chain`'s read RPCs, for reads that lead to no signature. */

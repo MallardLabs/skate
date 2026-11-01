@@ -61,13 +61,26 @@ describe('runAlerts with one chain hanging', () => {
     await runAlerts(env, chain.now);
     expect(chain.calls.get(ROBINHOOD)).toHaveLength(WALLETS);
     expect(chain.calls.get(BASE)).toHaveLength(50);
-    const state = JSON.parse(kv.store.get('run:v1')!.value) as { walletStarts: Record<string, number> };
-    expect(state.walletStarts).toEqual({ [BASE]: 50 });
+    const state = JSON.parse(kv.store.get('run:v1')!.value) as { walletStarts: Record<string, string> };
+    expect(state.walletStarts[BASE]!.toLowerCase()).toBe(wallet(50));
+    expect(Object.keys(state.walletStarts)).toEqual([String(BASE)]);
 
     chain.calls = new Map();
     chain.now += 5 * 60_000;
     await runAlerts(env, chain.now);
     expect(chain.calls.get(ROBINHOOD)).toHaveLength(WALLETS);
     expect(chain.calls.get(BASE)![0]!.toLowerCase()).toBe(wallet(50));
+  });
+
+  it('resumes at the first wallet it left unread, though wallets read before it left meanwhile (2026-10-29 S-04)', async () => {
+    await runAlerts(env, chain.now);
+    expect(chain.calls.get(BASE)).toHaveLength(50);
+    // Twenty of the wallets it read stop their alerts before the next run.
+    for (let i = 0; i < 20; i++) await kv.delete(`sub:${i + 1}`);
+    chain.calls = new Map();
+    chain.now += 5 * 60_000;
+    await runAlerts(env, chain.now);
+    // The fifty after the first run's (the run sorts checksummed addresses, so not in numeric order).
+    expect(new Set(chain.calls.get(BASE)!.map((a) => a.toLowerCase()))).toEqual(new Set(Array.from({ length: 50 }, (_, i) => wallet(50 + i))));
   });
 });

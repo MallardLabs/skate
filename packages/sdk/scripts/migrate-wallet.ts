@@ -16,6 +16,7 @@ import {
   positionMetrics,
   readHolder,
   readMarketSnapshot,
+  requirePrice,
   readPosition,
   robinhoodTestnet,
   type AccountHolder,
@@ -48,7 +49,7 @@ console.log(`Moving ${signer.address}'s positions into ${holder.address} (${hold
 
 for (const market of d.markets) {
   if (only && !only.includes(market.symbol.toLowerCase())) continue;
-  const snap = await readMarketSnapshot(client, d, market);
+  const snap = requirePrice(await readMarketSnapshot(client, d, market));
   const p = await readPosition(client, d, snap, signer.address);
   if (p.collateral === 0n && p.borrowShares === 0n) continue;
   const m = positionMetrics(market, p, snap.oraclePrice);
@@ -71,7 +72,7 @@ for (const market of d.markets) {
 }
 
 for (const market of d.markets) {
-  const snap = await readMarketSnapshot(client, d, market);
+  const snap = requirePrice(await readMarketSnapshot(client, d, market));
   const [inWallet, inAccount] = await Promise.all([readPosition(client, d, snap, signer.address), readPosition(client, d, snap, holder.address)]);
   if (inAccount.collateral === 0n && inWallet.collateral === 0n) continue;
   const m = positionMetrics(market, inAccount, snap.oraclePrice);

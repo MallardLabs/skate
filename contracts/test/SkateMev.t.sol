@@ -351,9 +351,11 @@ contract SkateMevTest is SkateTestBase {
 
     /* SETTLEMENT */
 
-    /// @dev Stray tokens in the router or adapter only add to the user's fill (between transactions they are anyone's,
-    /// but the bundle pays the router and swaps atomically); nothing is left behind and no allowance to the router or
-    /// Permit2 survives the bundle.
+    /// @dev Stray tokens never stay behind, and none are bought with: USDG parked in the router goes back to the user's
+    /// wallet (the open settles exactly its borrow and sweeps the rest, so a donation can't push the buy past its
+    /// premium), and collateral parked in the adapter is added to the position. Between transactions they are anyone's.
+    /// No allowance to the router or Permit2 survives the bundle. A sale of the router's whole balance is another
+    /// matter: a large donation of its input can drag it under its per-hop floor (V11SaleSettle).
     function test_settlement_noLeakNoAllowances() public {
         SwapPlan memory s = _planOpen(NVDA, 10e18, 30_000, P);
         Call[] memory bundle = SkateBundles.open(ctx(NVDA, user), 10e18, s.borrowAssets, s.b);
@@ -361,9 +363,11 @@ contract SkateMevTest is SkateTestBase {
         address adapter = address(d.generalAdapter1);
         deal(address(d.usdg), router, 100e6);
         deal(address(market(NVDA).token), adapter, 1e18);
+        uint256 walletUsdg = d.usdg.balanceOf(user);
         Fill memory f = _run(NVDA, bundle, true);
         assertTrue(f.landed);
-        assertGe(f.out, s.b.minOut + 1e18, "donations went to the user");
+        assertGe(f.out, s.b.minOut + 1e18, "the adapter's collateral went to the user");
+        assertEq(d.usdg.balanceOf(user) - walletUsdg, 100e6, "the router's USDG went back to the user, unspent");
 
         SkateMockToken[2] memory tokens = [d.usdg, market(NVDA).token];
         for (uint256 k; k < 2; ++k) {

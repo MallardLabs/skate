@@ -16,6 +16,8 @@ Overlap with Robinhood Chain stock tokens: TSLA, GOOGL, COIN, HOOD are on all fi
 
 Use **time-weighted sums** (total funding paid over the window × 365 / days) for averages: weekend/off-hours behaviour differs per venue, so per-row means across venues with different intervals are not comparable.
 
+Not re-checked since these live calls (2026-10-29 audit, D-24): Lighter's current `rate` as an 8h equivalent, Hyperliquid's basis, and Binance's and Bitget's interval semantics. The recorded answers in `apps/worker/test/fixtures` neither confirm nor rule them out.
+
 ## Hyperliquid
 
 - `POST https://api.hyperliquid.xyz/info`, `Content-Type: application/json`. 1200 weight/min/IP (`metaAndAssetCtxs` = 20, `fundingHistory` = 20 + per-20-rows).
@@ -37,13 +39,13 @@ Use **time-weighted sums** (total funding paid over the window × 365 / days) fo
 - Docs https://docs.arcus.xyz (OpenAPI at `/api-reference/openapi.yml`). Base `https://api.arcus.xyz`. Trading is invite-only; **public market data needs no auth**. 1500 weight/min/IP.
 - Markets: `GET /v1/markets` → BTC-USD (1), NVDA-USD (28), MSTR-USD (47), TSLA-USD (29), GOOGL-USD (14), COIN-USD (43), HOOD-USD (18), SPY-USD (23), QQQ-USD (24). Each object has `fundingRate`, `nextFundingRate`, `nextFundingAt`, `isOutsideRth`, `category`, `regularTradingHours`.
 - History: `GET /v1/fundingRates?market=NVDA-USD&from=<µs>&to=<µs>&limit=1000`. **Timestamps are microseconds.** Newest first, max 1000 rows.
-- RWA base = SOFR + 0.5%/yr (360-day basis), locked to base outside regular trading hours (20:00–04:00 ET, weekends, holidays). Dividends pass through funding.
+- RWA base = SOFR + 0.5%/yr (360-day basis), locked to base outside regular trading hours (20:00–04:00 ET, weekends, holidays). Dividends pass through funding. The recorded base rates × 24 × 360 come out in whole bps, so `× 8760` reads a base rate 365/360 (about 1.4%) high. The worker keeps `× 8760`; it's display only.
 
 ## Binance USDⓈ-M
 
 - Base `https://fapi.binance.com`. Stock perps: `contractType: "TRADIFI_PERPETUAL"`. Symbols `NVDAUSDT`, `MSTRUSDT`, `TSLAUSDT`, `GOOGLUSDT`, `COINUSDT`, `HOODUSDT`, `SPYUSDT`, `BTCUSDT`.
 - Current: `GET /fapi/v1/premiumIndex?symbol=NVDAUSDT` → `lastFundingRate` (live estimate for next settlement), `interestRate` (0 for TradFi perps), `nextFundingTime`, `markPrice`.
-- Interval: `GET /fapi/v1/fundingInfo` → `fundingIntervalHours` (default 8 if a symbol is absent).
+- Interval: `GET /fapi/v1/fundingInfo` → `fundingIntervalHours` (default 8 if a symbol is absent). If the call itself fails, the worker gives no current APR ("Funding interval unavailable") rather than assume 8h.
 - History: `GET /fapi/v1/fundingRate?symbol=NVDAUSDT&startTime=ms&endTime=ms&limit=1000` → `{fundingTime, fundingRate, markPrice, rateType}`. `rateType: "Special"` rows (e.g. one-off corporate-action adjustments) should be excluded or flagged.
 
 ## Bitget
@@ -75,7 +77,7 @@ Found while building `apps/worker` (live calls on 2026-10-05). Code: `apps/worke
 - **Error formats**: Binance returns HTTP 400 `{code:-1121,msg:"Invalid symbol."}`. Arcus returns HTTP 400 `{error:"invalid or missing market"}`.
 - **Robinhood Chain Chainlink feeds are deviation-triggered (0.5%) with a 24h heartbeat.** NVDA had no round from 17:07 to 20:00 UTC on Friday 2026-10-02, while the market was open. USDG updates once a day (~15:40 UTC). The NVDA feed's first round of the week landed exactly at Sunday 20:00 ET (00:00 UTC Monday). So mainnet `updatedAt` age cannot tell whether a market is open.
 - **Keeper semantics: the testnet feed ages as mainnet's does.** The keeper (`apps/worker/src/keeper/decide.ts`) copies each mainnet round newer than the testnet one with mainnet's own answer and publish time, `setAnswer(mainnetAnswer, min(mainnet updatedAt, testnet block time))`, whatever the market hours. Nothing is re-stamped, so the account factory's price guard ages a testnet feed exactly as mainnet's (a feed that stops publishing is refused on testnet when it would be on mainnet). Until 2026-10 the keeper re-stamped open markets with the testnet block time every 5 min, because the app read a feed older than 30 min as "market closed". That kept a dead mainnet round passing the testnet guard up to a day longer (audit 2026-10-24, lead 13).
-  - **Market hours** come from the calendar, not feed age: Robinhood's 24/5 session (Sunday 20:00 to Friday 20:00 ET) and the account factory's holiday closures. The app's "Market closed, opens in" notice follows them. The SDK's `priceStale` means a feed past its 24h heartbeat and 2h grace (26h on Robinhood Chain), which a healthy feed never is.
+  - **Market hours** come from the calendar, not feed age: Robinhood's 24/5 session (Sunday 20:00 to Friday 20:00 ET) and the account factory's holiday closures. The app's "Market closed, opens in" notice follows New York's session with the closures on top; only "Fills resume in" follows the factory's own window (closed Saturday 00:00 to Monday 02:00 UTC, closures on top), up to two hours past New York's Sunday 20:00. The SDK's `priceStale` means a feed past its 24h heartbeat and 2h grace (26h on Robinhood Chain), which a healthy feed never is.
   - **Cost:** one write per mainnet round, about 70 a day across the five feeds on a weekday (their October 2026 rounds) × ~38k gas (measured) × 0.01 gwei ≈ 0.00003 testnet ETH/day, plus Orbit's small L1 data component.
   - **syrupUSDG** is not a price: the keeper copies Chainlink's mainnet syrupUSDG / USDG exchange rate (18 decimals, published daily) like any other feed. If mainnet can't be read, it grows the testnet answer at `SYRUP_APY` once a heartbeat (a day) instead, so the feed keeps accruing rather than going stale.
   - `/v1/keeper/status` reports `marketOpen` (the calendar), `testnetStale` (past 26h) and `testnetAgeSeconds` (both measured against the testnet block time, as the SDK does), and `mainnetAgeSeconds`.

@@ -11,7 +11,8 @@ import { keepOwnTrims, readTrimState, trimsOn, withOwnTrims } from "../../lib/sk
 import { fmtLiq } from "./fmt";
 import { d, HELD, nvda, snapAt } from "../trade/world.testkit";
 import { PayoffColumn } from "./PayoffColumn";
-import { setTrimsTx } from "./TrimsControl";
+import { setTrimsTx, trimsApply, trimsToggle } from "./TrimsControl";
+import { TrimsRow } from "../trade/TradeForm";
 import { positionMetrics } from "@skate/sdk";
 
 const WAD = 10n ** 18n;
@@ -19,7 +20,7 @@ const pinned = nvda.preLiquidation!;
 const trims = { address: pinned, preLltv: (70n * WAD) / 100n, preLCF1: 0n, preLCF2: 0n, preLIF1: 0n, preLIF2: 0n };
 const snap = snapAt(10, { trims });
 const owner = getAddress("0x48b8dEC6329b6514a56BF98aC2188602D4709cF7");
-const account: AccountHolder = { kind: "account", address: predictAccount(d.accounts!, owner), deployed: true, version: 10 };
+const account: AccountHolder = { kind: "account", address: predictAccount(d.accounts!, owner), deployed: true, version: 11 };
 
 describe("trims on only where they act (B:L-4)", () => {
   it("needs the account's trimmer to be the pinned contract, and trims not switched off", () => {
@@ -127,5 +128,33 @@ describe("an older account's trims act through its own factory (B:L-4)", () => {
     // The pinned contract's line (or unknown trims) stays as the fresh read says.
     expect(keepOwnTrims(fresh, { snap, market: nvda })).toBe(fresh);
     expect(keepOwnTrims(snapAt(10, { trimsUnknown: true }), { snap, market: nvda }).trimsUnknown).toBe(true);
+  });
+});
+
+describe("trims the snapshot couldn't read may still act (2026-10-29 final F-03)", () => {
+  const unknown = snapAt(10, { trims: null, trimsUnknown: true });
+  const view = { holder: account, ref: { version: 10 }, role: "current", market: nvda, snap: unknown } as never;
+
+  it("shows the trims control, so the owner can switch them off", () => {
+    expect(trimsApply(view)).toBe(true);
+  });
+
+  it("shows them on unless the owner switched them off, and says the line is unknown", () => {
+    expect(trimsToggle({ trimmer: null, off: false }, unknown, true)).toEqual({ on: true, hint: "Couldn't read the trim line. They may act." });
+    expect(trimsToggle({ trimmer: pinned, off: true }, unknown, true)).toEqual({ on: false, hint: "Off: no trims, liquidation instead." });
+    // Known trims read as before.
+    expect(trimsToggle({ trimmer: pinned, off: false }, snap, true)).toEqual({ on: true, hint: "Small sales before liquidation." });
+  });
+
+  it("never says off while the account's own switch is still loading or couldn't be read", () => {
+    expect(trimsToggle(undefined, unknown, true)).toEqual({ on: true, hint: "Couldn't read the trim line. They may act." });
+    // Known trims read as before: off until the account says they act.
+    expect(trimsToggle(undefined, snap, true)).toEqual({ on: false, hint: "Off: no trims, liquidation instead." });
+  });
+
+  it("shows the open preview's trims row as unknown", () => {
+    const html = renderToStaticMarkup(<TrimsRow snap={unknown} liq={100} lltv={0.77} />);
+    expect(html).toContain("Trims from");
+    expect(html).toContain("Unknown");
   });
 });

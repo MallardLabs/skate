@@ -2,6 +2,7 @@
 // Telegram chat (KEEPER_ALERT_CHAT, through the alert bot) at most once per alert per OPS_ALERT_EVERY_MS.
 import { sendMessage } from '../alerts/telegram';
 import type { Env } from '../env';
+import { logError } from '../http';
 import type { KeeperStore } from '../state';
 
 /** Below this the keeper's ETH is reported low: about half a day of feeds, trims and fills at testnet's usual burn. */
@@ -51,7 +52,7 @@ export async function alertOperator(env: Env, store: KeeperStore, alerts: readon
       await store.put(SENT_KEY, sent, 7 * 86_400);
     }
   } catch (err) {
-    console.error('[ops] alerts failed:', (err as Error)?.message ?? err);
+    console.error('[ops] alerts failed:', logError(err));
   }
 }
 

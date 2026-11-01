@@ -1,5 +1,6 @@
+import { deployments, usdToOraclePrice } from "@skate/sdk";
 import { describe, expect, it } from "vitest";
-import { alertBody, readTrimmable, thresholdFor, trimLine, TRIM_ALERT_MARGIN, YIELD_THRESHOLDS } from "./alerts";
+import { alertBody, readCrossed, readTrimmable, thresholdFor, trimLine, TRIM_ALERT_MARGIN, watchStep, YIELD_THRESHOLDS } from "./alerts";
 
 const WAD = 10n ** 18n;
 const snap = (symbol: string, lltv: number, preLltv: number | null) =>
@@ -64,5 +65,49 @@ describe("readTrimmable: which positions trims can reach", () => {
   it("counts a position whose reads fail: an alert early beats one late", async () => {
     const got = await readTrimmable(client({ "isAuthorized:0xaccountTSLA": new Error("rpc") }) as never, MORPHO as never, [view("TSLA", "account")]);
     expect([...got]).toEqual(["0xTSLA"]);
+  });
+});
+
+describe("trims the snapshot couldn't read may still act (2026-10-29 final F-03)", () => {
+  const MORPHO = "0xmorpho";
+  const unknown = (symbol: string, lltv: number) =>
+    ({ market: { id: `0x${symbol}`, symbol, params: { lltv: BigInt(Math.round(lltv * 1000)) * (WAD / 1000n) } }, trims: null, trimsUnknown: true }) as never;
+  const view = (symbol: string) =>
+    ({ market: { id: `0x${symbol}`, symbol }, snap: unknown(symbol, 0.915), holder: { kind: "account", address: `0xaccount${symbol}` }, position: { collateral: 1n, borrowShares: 1n, debt: 1n } }) as never;
+  const client = (off: boolean) => ({
+    readContract: async ({ functionName }: { functionName: string }) => {
+      if (functionName === "trimsOff") return off;
+      throw new Error(`no ${functionName} read expected`);
+    },
+  });
+
+  it("puts the trim line at the earliest any trim contract may start (MAX_TRIM_EARLY under the LLTV)", () => {
+    expect(trimLine(unknown("spUSDG", 0.915))).toBeCloseTo(0.915 / 0.885, 4);
+    // So an Earn loop's alert keeps its margin above it, as with trims known.
+    expect(thresholdFor(1.15, "spUSDG", trimLine(unknown("spUSDG", 0.915))!)).toBeCloseTo(0.915 / 0.885 + TRIM_ALERT_MARGIN, 4);
+  });
+
+  it("counts the position trimmable unless its owner switched trims off", async () => {
+    expect([...(await readTrimmable(client(false) as never, MORPHO as never, [view("spUSDG")]))]).toEqual(["0xspUSDG"]);
+    expect([...(await readTrimmable(client(true) as never, MORPHO as never, [view("spUSDG")]))]).toEqual([]);
+  });
+});
+
+describe("a bad stored alert state is dropped, never thrown (2026-10-29 final F-08)", () => {
+  const nvda = deployments[46630]!.markets.find((m) => m.symbol === "NVDA")!;
+  const snap = { market: nvda, oraclePrice: usdToOraclePrice(nvda, 180), trims: null } as never;
+  // 10 NVDA at $180 owing $1,500: health ≈ 0.77 × 1800 / 1500 ≈ 0.92, under any level.
+  const view = { market: nvda, snap, position: { collateral: 10n * WAD, borrowShares: 1n, debt: 1_500_000_000n }, holder: { kind: "account" } } as never;
+
+  it("reads only market ids marked true, and nothing from an entry that isn't a map", () => {
+    expect(readCrossed(JSON.stringify({ [nvda.id]: true, "0xabc": true, [`0x${"12".repeat(32)}`]: 1 }))).toEqual({ [nvda.id]: true });
+    for (const bad of ["null", "[]", '"x"', "7", "{not json", null]) expect(readCrossed(bad)).toEqual({});
+  });
+
+  it("still alerts on a market whose stored entry is malformed, and doesn't throw on a stored null", () => {
+    expect(watchStep([view], JSON.stringify({ [nvda.id]: 1 }), 1.15, new Set()).alerts).toHaveLength(1);
+    expect(watchStep([view], "null", 1.15, new Set()).alerts).toHaveLength(1);
+    // A real crossing stays quiet until it recovers.
+    expect(watchStep([view], JSON.stringify({ [nvda.id]: true }), 1.15, new Set()).alerts).toHaveLength(0);
   });
 });

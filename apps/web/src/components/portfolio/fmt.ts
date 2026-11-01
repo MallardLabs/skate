@@ -34,9 +34,9 @@ export const fmtUnits = (raw: bigint, decimals: number) => fmtToken(raw, decimal
 
 const usdg0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 const usdg2 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-/** A raw loan-token amount as "6,024 USDG" (whole units from 1,000) or "84.30 USDC". */
-export const fmtUsdg = (raw: bigint, symbol = "USDG") => {
-  const n = toHuman(raw, 6);
+/** A raw loan-token amount as "6,024 USDG" (whole units from 1,000) or "84.30 USDC", at the token's decimals (D-07). */
+export const fmtUsdg = (raw: bigint, symbol = "USDG", decimals = 6) => {
+  const n = toHuman(raw, decimals);
   return `${(Math.abs(n) >= 1000 ? usdg0 : usdg2).format(n)} ${symbol}`;
 };
 

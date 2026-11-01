@@ -39,8 +39,10 @@
     // its own lease, it copies Base mainnet's Morpho stock markets onto their Base Sepolia mirror (feed rounds, borrow
     // rates, supply and borrow, B20 multipliers, pools back to the oracle). It reads mainnet from every BASE_RPC_URL
     // entry at one block and copies a value only where two agree; it signs with KEEPER_PK in the worker, for chain 84532.
-    // Off until @skate/sdk lists a mirror deployment.
-    "BASE_RPC_URL": "https://mainnet.base.org,https://base-rpc.publicnode.com,https://base.drpc.org",
+    // Off until @skate/sdk lists a mirror deployment. From Cloudflare's egress, mainnet.base.org and base.drpc.org answer
+    // 429 (shared per-IP limits) on most calls, while publicnode and Blast answer (probed from the edge 2026-10-29), so
+    // those two come first and the other two stay as extra readers.
+    "BASE_RPC_URL": "https://base-rpc.publicnode.com,https://base-mainnet.public.blastapi.io,https://mainnet.base.org,https://base.drpc.org",
     // Base's own RPC first, then fallbacks: like Robinhood's, Base's public RPCs don't always answer Cloudflare's egress.
     // The keeper's signed transactions may go out through any entry; what is signed never comes from the RPC.
     "BASE_SEPOLIA_RPC_URL": "https://sepolia.base.org,https://base-sepolia-rpc.publicnode.com,https://base-sepolia.drpc.org,https://base-sepolia.gateway.tenderly.co",

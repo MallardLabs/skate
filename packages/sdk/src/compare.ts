@@ -2,8 +2,10 @@
  * Cost of a leveraged long: a Morpho loop versus a perpetual future.
  *
  * Loop: you own `L × equity` of the asset and owe `(L − 1) × equity` in USDG, so interest is paid only on the
- * borrowed part. Perp: funding is paid on the full `L × equity` notional. Rates are decimals per year
- * (0.05 = 5%); positive funding means longs pay.
+ * borrowed part, and it compounds as Morpho's debt does. Perp: funding is paid as it goes on the full `L × equity`
+ * notional, so it stays simple. Both trade the whole notional each way: a loop opened from a USDG deposit buys
+ * deposit and borrow together and a close sells it all. Rates are decimals per year (0.05 = 5%; the loop's is the
+ * continuously compounded rate rateToApr gives); positive funding means longs pay.
  */
 
 export type Venue = "hyperliquid" | "lighter" | "arcus" | "binance" | "bitget";
@@ -68,16 +70,20 @@ export interface LoopCostInput {
   equityUsd: number;
   leverage: number;
   holdDays: number;
+  /** Morpho's borrow rate per year, continuously compounded (rateToApr of its per-second rate). */
   borrowApr: number;
-  /** Swap fee + expected slippage per side, in bps of the swapped amount. */
+  /** Swap fee + expected slippage per side, in bps of the swapped amount (the whole notional). */
   swapCostBps: number;
 }
 
-/** Loop: interest on the borrowed (L−1)×equity; swaps of the borrowed amount on open and on close. */
+/** Interest on `borrowed` over `days` at `apr`, compounding as Morpho's debt does. */
+const loopInterest = (borrowed: number, apr: number, days: number) => borrowed * Math.expm1(apr * (days / 365));
+
+/** Loop: compounding interest on the borrowed (L−1)×equity; the whole L×equity swapped on open and on close. */
 export function loopCost(i: LoopCostInput): CostBreakdown {
   const borrowed = i.equityUsd * Math.max(i.leverage - 1, 0);
-  const carry = borrowed * i.borrowApr * (i.holdDays / 365);
-  const trading = 2 * borrowed * (i.swapCostBps / 10_000);
+  const carry = loopInterest(borrowed, i.borrowApr, i.holdDays);
+  const trading = 2 * i.equityUsd * i.leverage * (i.swapCostBps / 10_000);
   return breakdown(carry, trading, i.equityUsd, i.holdDays);
 }
 
@@ -98,22 +104,46 @@ export function perpCost(i: PerpCostInput): CostBreakdown {
 }
 
 /**
- * Funding APR above which the loop's carry is cheaper: borrowApr × (L − 1) / L.
+ * Funding APR above which the loop's carry is cheaper over a hold of `holdDays`: the loop's compounded interest per
+ * year held, × (L − 1) / L. With no hold (the default) that's borrowApr × (L − 1) / L.
  * Example: 6.5% borrow at 3x breaks even against 4.33% funding.
  */
-export const breakEvenFundingApr = (borrowApr: number, leverage: number) =>
-  leverage <= 1 ? 0 : (borrowApr * (leverage - 1)) / leverage;
+export function breakEvenFundingApr(borrowApr: number, leverage: number, holdDays = 0) {
+  if (leverage <= 1) return 0;
+  const years = holdDays / 365;
+  const growth = years > 0 ? Math.expm1(borrowApr * years) / years : borrowApr;
+  return (growth * (leverage - 1)) / leverage;
+}
 
-/** Holding period (days) after which the loop is cheaper overall, or null if it never is / always is. */
+/**
+ * Holding period (days) after which the loop is cheaper overall, or null if it never is / always is. The loop's
+ * interest compounds, so over very long holds it catches up with the perp's simple funding again: this is the first
+ * day the loop is cheaper.
+ */
 export function breakEvenDays(loop: Omit<LoopCostInput, "holdDays">, perp: Omit<PerpCostInput, "holdDays">) {
-  const loopDaily = loop.equityUsd * Math.max(loop.leverage - 1, 0) * loop.borrowApr / 365;
+  const borrowed = loop.equityUsd * Math.max(loop.leverage - 1, 0);
   const perpDaily = perp.equityUsd * perp.leverage * perp.fundingApr / 365;
   const loopFixed = loopCost({ ...loop, holdDays: 0 }).trading;
   const perpFixed = perpCost({ ...perp, holdDays: 0 }).trading;
-  const dailyEdge = perpDaily - loopDaily; // what the loop saves per day
   const fixedGap = loopFixed - perpFixed; // what the loop costs extra up front
-  if (dailyEdge <= 0) return fixedGap <= 0 ? 0 : null;
-  return Math.max(fixedGap / dailyEdge, 0);
+  const loopDaily = (borrowed * loop.borrowApr) / 365; // the loop's interest on its first day
+  if (perpDaily - loopDaily <= 0) return fixedGap <= 0 ? 0 : null;
+  if (fixedGap <= 0) return 0;
+  // What the loop has saved by day d. It grows while the perp's daily funding beats the loop's daily interest and
+  // peaks where they're equal; then compounding wins.
+  const saved = (d: number) => perpDaily * d - loopInterest(borrowed, loop.borrowApr, d) - fixedGap;
+  const dailyRate = loop.borrowApr / 365;
+  if (loopDaily <= 0) return fixedGap / perpDaily;
+  const peak = Math.log(perpDaily / loopDaily) / dailyRate;
+  if (saved(peak) < 0) return null;
+  let lo = 0;
+  let hi = peak;
+  for (let k = 0; k < 200 && hi - lo > 1e-9; k++) {
+    const mid = (lo + hi) / 2;
+    if (saved(mid) >= 0) hi = mid;
+    else lo = mid;
+  }
+  return hi;
 }
 
 /**

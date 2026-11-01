@@ -4,11 +4,11 @@ import { encodeFunctionData, type Address } from "viem";
 import { cn } from "../../lib/cn";
 import {
   permissionOffers,
-  useHoldings,
   useNetwork,
   usePermissions,
   useRefreshSkate,
   useSkateClient,
+  useUnpricedHoldings,
   type PermissionOffer,
 } from "../../lib/skate";
 import { useTxRunner } from "../../lib/tx";
@@ -30,20 +30,32 @@ export function offerTx(o: PermissionOffer, morpho: Address, generalAdapter1: Ad
  * Morpho permissions left on that nothing needs any more, each with one button to turn it off from the wallet: an
  * account's permission on the wallet from a move that didn't finish (B:L-16), Morpho's adapter once the wallet holds no
  * position of its own (B:L-20), and an old account's successor permission once its last market has moved (B:L-15).
+ * A read that failed says so, as one may still be on (2026-10-29 final F-10).
  */
 export function PermissionsStrip({ className }: { className?: string }) {
   const { deployment } = useNetwork();
   const permissions = usePermissions();
-  const holdings = useHoldings();
+  // Every holding, on markets with a price or without: both still move and close through these permissions.
+  const holdings = useUnpricedHoldings();
   // A refresh serves the same wallet's last positions meanwhile (never another wallet's): the offers stay up.
   if (!deployment || !permissions.data || !holdings.data) return null;
   const offers = permissionOffers(permissions.data, holdings.data, deployment);
-  if (!offers.length) return null;
+  const unknown = permissions.data.unknown;
+  if (!offers.length && !unknown) return null;
   return (
     <div className={cn("flex flex-col gap-2.5", className)}>
       {offers.map((o) => (
         <OfferRow key={o.kind === "account" ? o.account : o.kind === "successor" ? o.from : o.kind} offer={o} />
       ))}
+      {unknown && (
+        <div className="flex items-center gap-3 rounded-2xl bg-raised px-3.5 py-2.5">
+          <KeyRound width={16} height={16} aria-hidden className="shrink-0 text-ink-2" />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-[13px] font-semibold">Couldn't check your Morpho permissions</p>
+            <p className="mt-0.5 text-xs font-medium text-ink-3">One may still be on. Retrying.</p>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

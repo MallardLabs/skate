@@ -131,11 +131,13 @@ describe("vault legs", () => {
     expect(() => vaultLeg(deployment, spUSDG, NVDA, ACCOUNT, 1n, 1n)).toThrow(/is not in spUSDG/);
   });
 
-  it("marketLeg picks the vault for a vault market (which needs the amount) and UniversalRouter for a pool market", () => {
+  it("marketLeg picks the vault for a vault market and UniversalRouter for a pool market, each with the amount", () => {
     const b = { minAmountOut: 5n, minPriceX36: 1n, deadline: NOW + 600n };
     expect(marketLeg(deployment, spUSDG, USDG, ACCOUNT, b, 7n).target).toBe(VAULT_ROUTER);
     expect(() => marketLeg(deployment, spUSDG, USDG, ACCOUNT, b)).toThrow(/needs the amount/);
-    expect(marketLeg(deployment, nvda, USDG, ACCOUNT, b).target).toBe(UNIVERSAL_ROUTER);
+    expect(marketLeg(deployment, nvda, USDG, ACCOUNT, b, 7n).target).toBe(UNIVERSAL_ROUTER);
+    // A pool needs it too now: UniversalRouter settles exactly that (2026-10-29 S-01).
+    expect(() => marketLeg(deployment, nvda, USDG, ACCOUNT, b)).toThrow(/needs the amount/);
   });
 
   it("asks the account for at least 1 bp of oracle tolerance on a vault market", () => {

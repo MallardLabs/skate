@@ -1,3 +1,4 @@
+import type { Address } from 'viem';
 import type { Env } from '../env';
 import { errorMessage } from '../http';
 import { alertsChains, alertsClient, readHealth } from './chain';
@@ -84,7 +85,8 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
 
   const listed = await listSubscriptions(cfg.kv);
   s.subscriptions = listed.length;
-  // A signed unlink or level change may have missed a subscription linked just before it: list() lags new keys.
+  // A signed unlink or level change may have missed a subscription linked just before it: list() lags new keys. Its
+  // delete or write goes ahead only while the subscription is still as listed, so a /stop or a new link stands.
   const subs: ListedSubscription[] = [];
   for (const sub of listed) {
     if (sub.linkedAt === undefined || sub.linkedAt <= nowMs - CHANGE_TTL_S * 1000) {
@@ -93,12 +95,17 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
     }
     try {
       const settled = await applyChanges(cfg.kv, sub);
+      if (settled === sub) {
+        subs.push(sub);
+        continue;
+      }
+      if (!(await stillStored(cfg.kv, sub))) continue; // changed since the list: the next run reads it as it is now
       if (!settled) {
         await deleteSubscription(cfg.kv, sub.chatId);
         s.dropped++;
         continue;
       }
-      if (settled !== sub) await putSubscription(cfg.kv, settled, nowMs);
+      await putSubscription(cfg.kv, settled, nowMs);
       subs.push(settled);
     } catch (err) {
       s.errors.push(`chat ${chatTag(cfg.webhookSecret, sub.chatId)}: ${errorMessage(err)}`);
@@ -111,13 +118,14 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
   // Each chain reads the wallets on its own, in a fixed order from where its last run's reads stopped, a slice at a
   // time until the read budget is spent, so a chain whose RPCs hang only holds back its own readings. A wallet a chain
   // left over has no reading there this run, so its alert state on that chain's markets is kept, and it is read first
-  // there next run.
+  // there next run: the cursor is that wallet, not its place, as wallets before it leave between runs.
   const wallets = [...new Set(subs.map((x) => x.address))].sort();
   const readsFrom = Date.now();
   const reads = await Promise.all(
     chains.map(async ({ chain, d }) => {
       const client = alertsClient(env, chain);
-      const from = (state.walletStarts[chain.id] ?? 0) % wallets.length;
+      const saved = state.walletStarts[chain.id];
+      const from = saved === undefined ? 0 : Math.max(0, wallets.findIndex((w) => w >= saved));
       const order = [...wallets.slice(from), ...wallets.slice(0, from)];
       const byAddress = new Map<string, PositionHealth[]>();
       const errors: string[] = [];
@@ -132,12 +140,12 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
         for (const [address, list] of r.byAddress) byAddress.set(address, list);
         read += slice.length;
       } while (read < order.length && Date.now() - readsFrom < ALERTS_READ_BUDGET_MS);
-      return { chain, byAddress, errors, next: read < order.length ? (from + read) % wallets.length : null };
+      return { chain, byAddress, errors, next: read < order.length ? order[read]! : null };
     }),
   );
   // Each wallet's readings on every chain read it: symbols (and, off Robinhood Chain testnet, their keys) name the chain.
   const byAddress = new Map<string, PositionHealth[]>();
-  const walletStarts: Record<string, number> = {};
+  const walletStarts: Record<string, Address> = {};
   for (const r of reads) {
     s.errors.push(...r.errors);
     for (const [address, list] of r.byAddress) byAddress.set(address, [...(byAddress.get(address) ?? []), ...list]);
@@ -251,7 +259,7 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
     next[pass.key] = firstDeferred ?? 0;
   }
   if (pauseUntil !== undefined) next.pauseUntil = pauseUntil;
-  const starts = (w: Record<string, number>) => JSON.stringify(Object.entries(w).sort());
+  const starts = (w: Record<string, string>) => JSON.stringify(Object.entries(w).sort());
   const moved =
     (['privateStart', 'groupStart', 'pauseUntil'] as const).some((k) => next[k] !== state[k]) ||
     starts(next.walletStarts) !== starts(state.walletStarts);

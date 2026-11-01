@@ -46,6 +46,9 @@ contract V9ScriptsTest is Test, SkateSystem {
     V9DeployAccountsHarness internal deployAccounts;
 
     function setUp() public {
+        // A real date: from v11 the factory takes a closure calendar at most two years ahead of now, and the NYSE one
+        // the deploy sends runs through 2027.
+        vm.warp(1_790_000_000);
         deployAccounts = V9DeployAccountsHarness(makeAddr("deploy-accounts"));
         vm.etch(address(deployAccounts), type(V9DeployAccountsHarness).runtimeCode);
     }

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { accrue } from '@skate/sdk';
 import { signingClient } from '../src/keeper/chain';
 import { readRates } from '../src/rates/chain';
 import { RATE_LIMITS, rampUtilization, rateTargets, targetFor } from '../src/rates/config';
@@ -13,7 +14,7 @@ import {
   utilizationFor,
   type RateInput,
 } from '../src/rates/decide';
-import { formatRates, runRates } from '../src/rates/run';
+import { formatRates, runRates, usdgAfter } from '../src/rates/run';
 import { fakeFetch, fakeState, KEEPER, PRIMARY, testDeployment } from './keeper-fake-chain';
 
 const YEAR = 365 * 24 * 60 * 60;
@@ -311,5 +312,32 @@ describe('readRates with a market that fails (B:L-30)', () => {
     const snap = await readRates(signingClient({ TESTNET_RPC_URL: PRIMARY }), s.d, { cbBTC: 0.05, MSTR: 0.07 }, KEEPER);
     expect(snap.markets.map((m) => m.market.symbol)).toEqual(s.d.markets.map((m) => m.symbol).filter((x) => x !== 'MSTR'));
     expect(snap.failed).toEqual(['MSTR']);
+  });
+});
+
+describe('interest as Morpho books it (2026-10-29 D-10)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("accrues a market's totals with Morpho's Taylor series, not a float expm1", async () => {
+    const s = fakeState(testDeployment());
+    s.marketAge = 365n * 86_400n; // a year since the market was last touched
+    vi.stubGlobal('fetch', fakeFetch(s, { [PRIMARY]: {} }));
+    const snap = await readRates(signingClient({ TESTNET_RPC_URL: PRIMARY }), s.d, { cbBTC: 0.05 }, KEEPER);
+    const m = snap.markets.find((x) => x.market.symbol === 'cbBTC')!;
+    const stored = { totalSupplyAssets: 10n ** 13n, totalSupplyShares: 10n ** 19n, totalBorrowAssets: 10n ** 12n, totalBorrowShares: 10n ** 18n, lastUpdate: s.now - s.marketAge, fee: 0n };
+    const { avgRate } = irmRates(1_268_391_679 / 1e18, irmError(0.1), Number(s.marketAge));
+    const booked = accrue(stored, BigInt(Math.round(avgRate * 1e18)), s.now);
+    expect(m.borrow).toBe(booked.totalBorrowAssets);
+    expect(m.supply).toBe(booked.totalSupplyAssets);
+  });
+});
+
+describe("what a run's repays leave (2026-10-29 D-11)", () => {
+  it('counts a repay by shares at the most it could have taken', () => {
+    expect(usdgAfter(10_000n, 'borrow', 500n)).toBe(10_500n);
+    expect(usdgAfter(10_000n, 'repay', 500n)).toBe(9_500n);
+    // All of a 5,000 debt by shares: up to 5,005 by the time it lands.
+    expect(usdgAfter(10_000n, 'repay', 5_000n, 5_000n)).toBe(4_995n);
+    expect(usdgAfter(100n, 'repay', 5_000n, 5_000n)).toBe(0n);
   });
 });

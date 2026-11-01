@@ -30,9 +30,19 @@ export const yieldThreshold = (level: Threshold) => YIELD_THRESHOLDS[THRESHOLDS.
  */
 export const TRIM_ALERT_MARGIN = 0.02;
 
-/** Health where a market's trims start (Morpho's LLTV over the trim contract's preLltv), or null without trims. */
-export const trimLine = (snap: Pick<MarketSnapshot, "market" | "trims">): number | null =>
-  snap.trims ? Number(snap.market.params.lltv) / Number(snap.trims.preLltv) : null;
+/** How far under the LLTV the factory lets a trim contract start (SkateAccountFactory.MAX_TRIM_EARLY, WAD), v10 and v11. */
+export const MAX_TRIM_EARLY = 3n * 10n ** 16n;
+
+/**
+ * Health where a market's trims start (Morpho's LLTV over the trim contract's preLltv), or null without trims. Trims
+ * the snapshot couldn't read, or a contract the deployment doesn't pin yet (after a retune), may still act: then the
+ * earliest line the factory allows any trim contract, as the worker's alerts take it (2026-10-29 final F-03).
+ */
+export function trimLine(snap: Pick<MarketSnapshot, "market" | "trims" | "trimsUnknown">): number | null {
+  const lltv = snap.market.params.lltv;
+  if (snap.trims) return Number(lltv) / Number(snap.trims.preLltv);
+  return snap.trimsUnknown ? Number(lltv) / Number(lltv - MAX_TRIM_EARLY) : null;
+}
 
 /**
  * The user's level as it applies to one position: a yield loop gets the matching yield level, and a position trims can
@@ -43,22 +53,28 @@ export function thresholdFor(level: Threshold, symbol: string, trimsAt?: number)
   return trimsAt === undefined ? base : Math.max(base, trimsAt + TRIM_ALERT_MARGIN);
 }
 
-/** The notification's text: where trims start when they can act on the position, else where liquidation does. */
-export const alertBody = (threshold: number, trimsAt?: number) =>
-  `Below your ${threshold.toFixed(2)} alert. ${trimsAt === undefined ? "Liquidation starts below 1.00." : `Trims start at ${trimsAt.toFixed(2)}.`}`;
+/**
+ * The notification's text: where trims start when they can act on the position (`maybe`: where they may, when the
+ * trims couldn't be read), else where liquidation does.
+ */
+export const alertBody = (threshold: number, trimsAt?: number, maybe = false) =>
+  `Below your ${threshold.toFixed(2)} alert. ${trimsAt === undefined ? "Liquidation starts below 1.00." : `Trims ${maybe ? "may start" : "start"} at ${trimsAt.toFixed(2)}.`}`;
 
 /**
  * Markets (by id) where trims can act on the position: held by a skate9 account, on a market with trims, the trim
  * contract authorized on Morpho and not switched off, as the trimmer checks. A read that fails counts as yes, so an
- * alert comes early rather than late (the worker does the same).
+ * alert comes early rather than late (the worker does the same); so do trims the snapshot couldn't read, unless the
+ * account switched them off (F-03).
  */
 export async function readTrimmable(client: PublicClient, morpho: Address, views: PositionView[]): Promise<Set<string>> {
   const out = new Set<string>();
   await Promise.all(
     views.map(async ({ market, snap, holder }) => {
-      if (holder.kind !== "account" || !snap.trims) return;
+      if (holder.kind !== "account" || (!snap.trims && !snap.trimsUnknown)) return;
       const [authorized, off] = await Promise.allSettled([
-        client.readContract({ address: morpho, abi: morphoAbi, functionName: "isAuthorized", args: [holder.address, snap.trims.address] }),
+        snap.trims
+          ? client.readContract({ address: morpho, abi: morphoAbi, functionName: "isAuthorized", args: [holder.address, snap.trims.address] })
+          : Promise.resolve(true),
         // trimsOff has one selector on every account version from v7.1.
         client.readContract({ address: holder.address, abi: accountAbi, functionName: "trimsOff", args: [market.id] }),
       ]);
@@ -230,44 +246,78 @@ export function useLiquidationWatcher(address: string | undefined, level: Thresh
   const trimmable = useTrimmable(positions.data);
   useEffect(() => {
     if (!address || !positions.data || !trimmable.data || notificationPermission() !== "granted") return;
-    let crossed: Record<string, true> = {};
-    try {
-      crossed = JSON.parse(readRaw(crossedKey(address)) ?? "{}") as Record<string, true>;
-    } catch {
-      /* start fresh */
-    }
-    let changed = false;
-    for (const { market, snap, position } of positions.data) {
-      const id = market.id;
-      if (!hasPosition(position) || position.debt === 0n) {
-        if (crossed[id]) {
-          delete crossed[id];
-          changed = true;
-        }
-        continue;
-      }
-      const m = positionMetrics(market, position, snap.oraclePrice);
-      const health = m.healthFactor;
-      const trimsAt = trimmable.data.has(id) ? (trimLine(snap) ?? undefined) : undefined;
-      const threshold = thresholdFor(level, market.symbol, trimsAt);
-      if (health < threshold) {
-        if (crossed[id]) continue;
-        crossed[id] = true;
-        changed = true;
-        const lev = Number.isFinite(m.leverage) ? ` ${m.leverage.toFixed(1)}×` : "";
-        notify(
-          `${market.symbol}${lev} ${isYieldMarket(market.symbol) ? "loop" : "long"}: health ${health.toFixed(2)}`,
-          alertBody(threshold, trimsAt),
-          `skate9-liq-${id}`,
-          market.symbol,
-        );
-      } else if (health >= threshold + RECOVERY && crossed[id]) {
+    const step = watchStep(positions.data, readRaw(crossedKey(address)), level, trimmable.data);
+    for (const a of step.alerts) notify(a.title, a.body, a.tag, a.symbol);
+    if (step.changed) writeRaw(crossedKey(address), JSON.stringify(step.crossed));
+  }, [address, positions.data, trimmable.data, level]);
+}
+
+const MARKET_ID = /^0x[0-9a-fA-F]{64}$/;
+
+/**
+ * The stored crossed map, shape-checked: only market ids marked true. Anything else (an entry someone or something
+ * else wrote there) is dropped, so it can neither throw in the watcher nor silence a market (2026-10-29 final F-08).
+ */
+export function readCrossed(stored: string | null): Record<string, true> {
+  let v: unknown;
+  try {
+    v = JSON.parse(stored ?? "{}");
+  } catch {
+    return {};
+  }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+  const out: Record<string, true> = {};
+  for (const [id, on] of Object.entries(v)) if (MARKET_ID.test(id) && on === true) out[id] = true;
+  return out;
+}
+
+/** One browser alert to fire. */
+export interface WatchAlert {
+  title: string;
+  body: string;
+  tag: string;
+  symbol: string;
+}
+
+/**
+ * One pass of the watcher over the views it can price: the alerts to fire, and the crossed map to keep. A market
+ * stays crossed until its health is RECOVERY back above its level, or its debt is gone. One missing from `views` (no
+ * price, or not read this round) keeps its entry as it is (2026-10-29 final F-01).
+ */
+export function watchStep(views: readonly PositionView[], stored: string | null, level: Threshold, trimmable: ReadonlySet<string>) {
+  const crossed = readCrossed(stored);
+  const alerts: WatchAlert[] = [];
+  let changed = false;
+  for (const { market, snap, position } of views) {
+    const id = market.id;
+    if (!hasPosition(position) || position.debt === 0n) {
+      if (crossed[id]) {
         delete crossed[id];
         changed = true;
       }
+      continue;
     }
-    if (changed) writeRaw(crossedKey(address), JSON.stringify(crossed));
-  }, [address, positions.data, trimmable.data, level]);
+    const m = positionMetrics(market, position, snap.oraclePrice);
+    const health = m.healthFactor;
+    const trimsAt = trimmable.has(id) ? (trimLine(snap) ?? undefined) : undefined;
+    const threshold = thresholdFor(level, market.symbol, trimsAt);
+    if (health < threshold) {
+      if (crossed[id]) continue;
+      crossed[id] = true;
+      changed = true;
+      const lev = Number.isFinite(m.leverage) ? ` ${m.leverage.toFixed(1)}×` : "";
+      alerts.push({
+        title: `${market.symbol}${lev} ${isYieldMarket(market.symbol) ? "loop" : "long"}: health ${health.toFixed(2)}`,
+        body: alertBody(threshold, trimsAt, !snap.trims),
+        tag: `skate9-liq-${id}`,
+        symbol: market.symbol,
+      });
+    } else if (health >= threshold + RECOVERY && crossed[id]) {
+      delete crossed[id];
+      changed = true;
+    }
+  }
+  return { crossed, changed, alerts };
 }
 
 /** readTrimmable for the open positions with debt, refreshed every few minutes (authorizations rarely change). */
