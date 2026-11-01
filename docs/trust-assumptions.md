@@ -4,7 +4,7 @@ What skate9's off-chain code trusts, and what it doesn't. Auditors: findings tha
 
 ## Live versions
 
-Account v10 is live on both testnets since 2026-10-29: Robinhood Chain Testnet (46630) factory `0xb6Bf656C454761613Ce2B86a5C785f8196957583` and Base Sepolia (84532) factory `0x91bb0794076E665123a6171dF79307DFDF61afb7`. v9 and older are retired: positions there can be reduced, closed and moved into v10, but not opened or added to. `contracts/deployments/<chainId>.json` is the record. The contract sources in this repo are account v11, not deployed yet. The deployed v10 sources are at commit `73df636` (`git show 73df636:contracts/src/SkateAccount.sol`). Where this page says "from v11", it describes this repo's sources.
+Account v11 is live on both testnets since 2026-10-31: Robinhood Chain Testnet (46630) factory `0x18F3F0AeD3826FF9F544EC79AA3C334CB0458FF3` and Base Sepolia (84532) factory `0xAa13BA7197da8663e576369fDe2aD678c972d3F0`. v10 and older are retired: positions there can be reduced, closed and moved into v11, but not opened or added to. `contracts/deployments/<chainId>.json` is the record. The contract sources in this repo are the deployed account v11 (released from commit `4e3c900`). The v10 sources are at commit `73df636` (`git show 73df636:contracts/src/SkateAccount.sol`). Where this page says "from v11", older accounts work as before.
 
 ## RPC providers
 

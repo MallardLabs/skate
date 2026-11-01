@@ -221,9 +221,9 @@ describe("in-app docs", () => {
 describe("2026-10-29 final review", () => {
   const t = flat(trust);
 
-  it("says the sources are v11, not deployed, and where v10's are (F-21)", () => {
+  it("says the sources are the deployed v11, and where v10's are (F-21)", () => {
     expect(t).not.toContain("The contract sources in this repo are the deployed v10");
-    expect(t).toMatch(/sources in this repo are account v11, not deployed/);
+    expect(t).toMatch(/sources in this repo are the deployed account v11/);
     expect(t).toContain("73df636");
   });
 

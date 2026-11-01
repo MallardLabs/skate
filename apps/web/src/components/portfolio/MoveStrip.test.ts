@@ -11,7 +11,7 @@ import { moveHint, movePrepare, moveTerms } from "./MoveStrip";
 const WAD = 10n ** 18n;
 const E18 = 10n ** 18n;
 const owner = getAddress("0x48b8dEC6329b6514a56BF98aC2188602D4709cF7");
-const account: AccountHolder = { kind: "account", address: predictAccount(d.accounts!, owner), deployed: true, version: 10 };
+const account: AccountHolder = { kind: "account", address: predictAccount(d.accounts!, owner), deployed: true, version: 11 };
 const old = predictAccount(d.previousAccounts!, owner);
 // Trims from 70% LTV on this market.
 const trims = { address: nvda.preLiquidation!, preLltv: (70n * WAD) / 100n, preLCF1: 0n, preLCF2: 0n, preLIF1: 0n, preLIF2: 0n };

@@ -86,7 +86,7 @@ describe("one row per holder (A:F-04, B:L-17)", () => {
     const views = toViews([market(mstr, holding(ref("current"), 0n, 0n, 10), [holding(ref("previous"), 3n * E18, 200_000_000n, 0)])]);
     expect(views[0]!.current.key).toBe("MSTR");
     expect(openViews(views).map((v) => v.key)).toEqual(["MSTR:previous"]);
-    expect(openViews(views)[0]!.holder).toMatchObject({ kind: "account", previous: true, version: 9 });
+    expect(openViews(views)[0]!.holder).toMatchObject({ kind: "account", previous: true, version: 10 });
   });
 
   it("keys older accounts by version, and keeps each holder's own fee (B:I-3, A:H671)", () => {
@@ -143,8 +143,8 @@ describe("what each holder can do here (B:L-18, A:H672, A:H675)", () => {
     const { feeOptions } = await import("./skate");
     const [m] = toViews([market(nvda, holding(ref("current"), E18, 0n, 10), [holding(ref("previous"), E18, 0n, 25), holding(ref("older", 6), E18, 0n, null), holding(ref("wallet"), E18, 0n, 0)])]);
     expect([m!.current, ...m!.others].map((v) => feeOptions(v))).toEqual([
-      { tradeFeeBps: 10, accountVersion: 10 },
-      { tradeFeeBps: 25, accountVersion: 9 },
+      { tradeFeeBps: 10, accountVersion: 11 },
+      { tradeFeeBps: 25, accountVersion: 10 },
       { tradeFeeBps: 0, accountVersion: 6 },
       { tradeFeeBps: 0 },
     ]);

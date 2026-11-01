@@ -295,7 +295,8 @@ describe("each run's summary, in KEEPER KV and to the operator (B:L-2)", () => {
       skipped: [{ symbol: 'syrupUSDG', reason: 'snapshot failed' }],
     });
     expect(saved.factories).toEqual([
-      { version: 10, accounts: 1 },
+      { version: 11, accounts: 1 },
+      { version: 10, accounts: 0 },
       { version: 9, accounts: 0 },
       { version: 8, accounts: 0 },
       { version: 7.1, accounts: 0 },

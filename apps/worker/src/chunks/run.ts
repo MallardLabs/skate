@@ -105,7 +105,7 @@ const BACKOFF_KEY = 'chunks:backoff:v2';
 const FILLS_PER_ACCOUNT = 1;
 /** Older factories whose accounts' orders can be read (accountAbiFor): from v7 on. */
 const ORDERS_FROM_VERSION = 7;
-/** Factories with checkFill: from v11 on (v10, live on the testnets, has none). */
+/** Factories with checkFill: from v11 on (v10 and older have none). */
 const CHECK_FILL_FROM_VERSION = 11;
 /** How long a fill's route may wait to land (its leg's deadline), from the block the run read. */
 const FILL_DEADLINE_S = 300n;
