@@ -72,7 +72,7 @@ export function TxView({
         >
           <Check width={28} height={28} strokeWidth={2.4} aria-hidden />
         </m.span>
-        <h2 ref={heading} tabIndex={-1} className="display mt-4 text-[20px] text-balance outline-none">
+        <h2 ref={heading} tabIndex={-1} className="mt-4 text-[20px] font-semibold tracking-[-0.02em] text-balance outline-none">
           Chunk 1 of {info.chunks} in
         </h2>
         <p className="mt-2 text-sm font-medium text-ink-2">The rest fill in the background.</p>
@@ -102,7 +102,7 @@ export function TxView({
           <Check width={34} height={34} strokeWidth={2.4} aria-hidden />
         </m.span>
         {/* Balanced, with "at 5×" kept together, so a phone never leaves the leverage alone on a line. */}
-        <h2 ref={heading} tabIndex={-1} className="display mt-5 text-[22px] text-balance outline-none">
+        <h2 ref={heading} tabIndex={-1} className="mt-5 text-[24px] font-semibold tracking-[-0.02em] text-balance outline-none">
           {info.increase ? `${info.symbol}${info.loop ? " loop" : ""} now at\u00a0${lev}` : `${lev} ${info.symbol} ${info.loop ? "loop" : "long"} open`}
         </h2>
         <p className="num mt-2.5 text-sm font-medium text-ink-2">
@@ -162,13 +162,13 @@ export function TxView({
         >
           <ArrowLeft width={18} height={18} aria-hidden />
         </button>
-        <h2 ref={heading} tabIndex={-1} className="text-base font-semibold outline-none">
+        <h2 ref={heading} tabIndex={-1} className="text-[17px] font-semibold outline-none">
           {title}
         </h2>
       </div>
       <div className="flex flex-col items-center gap-2.5 pt-[18px] pb-[22px] text-center">
         <ProgressRing progress={failed ? 1 : progress} symbol={info.symbol} tone={failed ? "error" : undefined} />
-        <p className="display num mt-1 text-[28px]">{amount}</p>
+        <p className="num mt-2 text-[30px] font-semibold tracking-[-0.03em]">{amount}</p>
         <p className="num text-sm font-medium text-ink-2">
           {fmtUsd(info.valueUsd, { cents: false })} at {fmtLev(info.lev)}
         </p>

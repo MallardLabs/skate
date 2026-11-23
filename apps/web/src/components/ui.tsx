@@ -169,7 +169,7 @@ export function Notice({
   const danger = tone === "danger";
   const head = (
     <>
-      <Icon width={16} height={16} aria-hidden className={cn("mt-px shrink-0", danger ? "text-down" : "text-ink")} />
+      <Icon width={16} height={16} aria-hidden className={cn("mt-px shrink-0", danger ? "text-down" : "text-ink-2")} />
       <span className={cn("min-w-0 flex-1 text-left text-[13px] leading-snug font-semibold", danger ? "text-down" : "text-ink")}>{lead}</span>
     </>
   );
@@ -179,11 +179,8 @@ export function Notice({
       initial={{ opacity: 0, y: -4 }}
       animate={{ opacity: 1, y: 0 }}
       role={danger ? "alert" : "status"}
-      className={cn(
-        "rounded-[14px] border px-3.5 py-2.5",
-        danger ? "nudge border-down/25 bg-down/8" : "border-line-strong bg-ink/[0.03]",
-        className,
-      )}
+      // One quiet row for every notice: colour only on the icon and the lead, never a tinted box (App v2).
+      className={cn("rounded-[14px] bg-raised px-3.5 py-[11px]", danger && "nudge", className)}
     >
       <div className="flex items-start gap-2.5">
         {body ? (
@@ -206,7 +203,7 @@ export function Notice({
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
             className="overflow-hidden"
           >
-            <p className={cn("pt-1.5 pl-[26px] text-[13px] leading-relaxed", danger ? "text-down/80 light:text-down" : "text-ink-2")}>{body}</p>
+            <p className="pt-1.5 pl-[26px] text-[13px] leading-relaxed text-ink-2">{body}</p>
           </m.div>
         )}
       </AnimatePresence>

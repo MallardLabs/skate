@@ -51,3 +51,9 @@ export const isDanger = (health: number, distance: number | null) => health < 1.
 export const isLoopDanger = (health: number) => health < 1.05;
 /** Close enough that the liquidation distance turns red. */
 export const isWarn = (distance: number | null) => distance !== null && distance < 0.1;
+
+/** The table's columns: position, three figures for a long or four for a loop, then the expand button. */
+export const POSITION_COLS = {
+  long: "minmax(0,1.6fr) repeat(3,minmax(0,1fr)) 32px",
+  loop: "minmax(0,1.6fr) repeat(4,minmax(0,1fr)) 32px",
+} as const;

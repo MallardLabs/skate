@@ -4,7 +4,9 @@ import { breakEvenBorrow, netApy } from "../../lib/earn";
 import { fmtPct, fmtToken, fmtUsd } from "../../lib/format";
 import { signedPct } from "../portfolio/fmt";
 import { fmtLevShort, fmtPctTrim } from "../trade/lib";
-import { AnimatedNumber, FeesLabel, Stat } from "../ui";
+import { X } from "lucide-react";
+import { HairRow } from "../Figures";
+import { AnimatedNumber, FeesLabel } from "../ui";
 import { fmtApy, fmtRate } from "./fmt";
 import { NetApyChart } from "./NetApyChart";
 
@@ -20,6 +22,7 @@ export function EarnPanel({
   lltv,
   yieldApy,
   tradeFeeBps,
+  onClose,
   className,
 }: {
   snap: MarketSnapshot;
@@ -30,6 +33,8 @@ export function EarnPanel({
   yieldApy: number;
   /** skate9's fee on each trade for whoever takes this one, in bps (0: none). */
   tradeFeeBps: number;
+  /** Close the panel (the card's Details row opens it). */
+  onClose?: () => void;
   className?: string;
 }) {
   const met = plan.preview.metrics;
@@ -45,33 +50,36 @@ export function EarnPanel({
   const be = breakEvenBorrow(yieldApy, lev);
 
   return (
-    <aside aria-label="Loop preview" className={cn("rounded-card border border-line bg-panel px-[22px] py-[18px] shadow-card", className)}>
-      <div className="flex items-baseline justify-between gap-3">
+    <aside aria-label="Loop preview" className={cn("rounded-card border border-line bg-panel px-[22px] py-5 shadow-card", className)}>
+      <div className="flex items-center justify-between gap-3">
         <h2 className="text-[15px] font-semibold">Net APY</h2>
-        <span className="text-xs font-medium text-ink-3">by borrow rate</span>
+        {onClose && (
+          <button
+            type="button"
+            aria-label="Hide details"
+            onClick={onClose}
+            className="-m-1.5 flex size-8 items-center justify-center rounded-full text-ink-2 transition-colors hover:bg-raised hover:text-ink"
+          >
+            <X width={18} height={18} aria-hidden />
+          </button>
+        )}
       </div>
       <NetApyChart className="mt-3" yieldApy={yieldApy} borrowApy={snap.borrowApy} lev={lev} />
-      <div className="my-3 h-px bg-line" />
-      <dl aria-busy={!current} className={cn("grid grid-cols-2 gap-x-4 gap-y-3 transition-opacity duration-150", !current && "opacity-55")}>
-        <Stat label="Native yield" value={fmtPct(yieldApy)} />
-        <Stat label="Borrow APY" value={fmtPct(snap.borrowApy)} />
-        <Stat
-          label="Net APY"
-          value={<AnimatedNumber value={net} format={fmtApy} />}
-          sub={`at ${fmtLevShort(lev)}`}
-          tone={net >= 0 ? "up" : "down"}
-        />
-        <Stat label="Break-even borrow" value={<AnimatedNumber value={Number.isFinite(be) ? be : null} format={fmtRate} />} />
-        <Stat label="LTV" value={fmtPct(met.ltv, 1)} sub={`of ${fmtPctTrim(lltv)}`}>
-          <span aria-hidden className="relative mt-1 block h-1 rounded-full bg-chip">
-            <span className="absolute inset-y-0 left-0 rounded-full bg-ink transition-[width] duration-300" style={{ width: `${Math.min(met.ltv, 1) * 100}%` }} />
-            <span className="absolute -top-[3px] h-2.5 w-0.5 -translate-x-1/2 rounded-full bg-down" style={{ left: `${lltv * 100}%` }} />
-          </span>
-        </Stat>
-        <Stat label="Health" value={Number.isFinite(health) ? health.toFixed(2) : "—"} tone={health < 1.05 ? "down" : undefined} />
-        <Stat label="Debt" value={`${fmtToken(plan.preview.debt, loan.decimals, debtUsd < 10 ? 2 : 0)} ${loan.symbol}`} />
-        <Stat
-          label={
+      {/* Hairline rows (App v2): the card already shows net APY, liquidation and health. */}
+      <dl aria-busy={!current} className={cn("mt-4 border-t border-line transition-opacity duration-150", !current && "opacity-55")}>
+        <HairRow k="Native yield">{fmtPct(yieldApy)}</HairRow>
+        <HairRow k="Borrow APY" sub={`net ${fmtApy(net)} at ${fmtLevShort(lev)}`}>
+          {fmtPct(snap.borrowApy)}
+        </HairRow>
+        <HairRow k="Break-even borrow">
+          <AnimatedNumber value={Number.isFinite(be) ? be : null} format={fmtRate} />
+        </HairRow>
+        <HairRow k="LTV" sub={`of ${fmtPctTrim(lltv)}`} tone={health < 1.05 ? "down" : undefined}>
+          {fmtPct(met.ltv, 1)}
+        </HairRow>
+        <HairRow k="Debt">{`${fmtToken(plan.preview.debt, loan.decimals, debtUsd < 10 ? 2 : 0)} ${loan.symbol}`}</HairRow>
+        <HairRow
+          k={
             <FeesLabel
               parts={[
                 ["Swap", `${fmtUsd(swapFee, { cents: true })} (${fmtPct(snap.swapFeeBps / 10_000)})`],
@@ -79,12 +87,14 @@ export function EarnPanel({
               ]}
             />
           }
-          value={fmtUsd(swapFee + skateFee, { cents: true })}
           sub={fmtPct((snap.swapFeeBps + tradeFeeBps) / 10_000)}
-        />
+        >
+          {fmtUsd(swapFee + skateFee, { cents: true })}
+        </HairRow>
       </dl>
-      <div className="my-3 h-px bg-line" />
-      <VsHolding symbol={snap.market.symbol} loop={net} hold={yieldApy} />
+      <div className="mt-4">
+        <VsHolding symbol={snap.market.symbol} loop={net} hold={yieldApy} />
+      </div>
     </aside>
   );
 }

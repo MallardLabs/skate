@@ -2,7 +2,9 @@ import { marketKey, type MarketSnapshot, type SkateMarket } from "@skate/sdk";
 import { useEffect, useRef, type ReactNode } from "react";
 import type { NativeYield } from "../../lib/yields";
 import { MorphCard, type WidgetView } from "../trade/TradeWidget";
+import { TradeReview } from "../trade/TradeReview";
 import { TxView } from "../trade/TxView";
+import { netApy } from "../../lib/earn";
 import type { Trade } from "../trade/useTrade";
 import { EarnForm } from "./EarnForm";
 import { YieldPicker } from "./YieldPicker";
@@ -12,6 +14,8 @@ export function EarnWidget({
   t,
   view,
   onView,
+  details,
+  onDetails,
   markets,
   snaps,
   yields,
@@ -20,6 +24,8 @@ export function EarnWidget({
   t: Trade;
   view: WidgetView;
   onView: (v: WidgetView) => void;
+  details: boolean;
+  onDetails: () => void;
   markets: SkateMarket[];
   snaps: Record<string, MarketSnapshot> | undefined;
   yields: (symbol: string) => NativeYield;
@@ -43,7 +49,9 @@ export function EarnWidget({
   };
 
   const showTx = view === "tx" && !!runner.steps && !!t.tx;
-  const key: WidgetView = view === "tx" && !showTx ? "form" : view;
+  const showReview = view === "review" && !!t.plan && !!t.snap;
+  const key: WidgetView = (view === "tx" && !showTx) || (view === "review" && !showReview) ? "form" : view;
+  const apy = yields(t.market.symbol).apy;
 
   let content: ReactNode;
   if (view === "picker")
@@ -83,14 +91,26 @@ export function EarnWidget({
         }}
       />
     );
+  else if (showReview)
+    content = (
+      <TradeReview
+        t={t}
+        loop
+        apy={netApy(apy, t.snap!.borrowApy, t.lev)}
+        onBack={() => onView("form")}
+        onSubmit={() => t.submit() && onView("tx")}
+      />
+    );
   else
     content = (
       <EarnForm
         t={t}
-        yieldApy={yields(t.market.symbol).apy}
+        yieldApy={apy}
         pillRef={pill}
+        details={details}
+        onDetails={onDetails}
         onPick={() => onView("picker")}
-        onSubmit={() => t.submit() && onView("tx")}
+        onReview={() => onView("review")}
         onShowTx={() => onView("tx")}
       />
     );

@@ -1,10 +1,10 @@
 import { marketLabel, toHuman } from "@skate/sdk";
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, ArrowRightLeft, ChevronDown, ChevronRight, ChevronsUpDown, CircleAlert, Layers, Loader2, Settings as Gear, Timer, Zap } from "lucide-react";
+import { ArrowRight, ArrowRightLeft, ChevronDown, ChevronsUpDown, CircleAlert, Layers, Loader2, Settings as Gear, Timer, Zap } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useRef, useState, type ReactNode, type Ref, type SVGProps } from "react";
 import { cn } from "../../lib/cn";
-import { fmtLev, fmtPct, fmtPrice, fmtToken, fmtUsd } from "../../lib/format";
+import { fmtPct, fmtPrice, fmtUsd } from "../../lib/format";
 import { marketReadNotice, placeOf, useMarketReads, type PositionView } from "../../lib/skate";
 import { introAnimate } from "../intro/engine";
 import { useIntroEffect, useIntroStage } from "../intro/hooks";
@@ -12,8 +12,10 @@ import { rise, T } from "../intro/timeline";
 import { LeverageReadout, LeverageRuler } from "../LeverageRuler";
 import { FeeRiseNotice, FrozenPriceNotice, MarketHoursChip } from "../MarketNotices";
 import { ActionButton, AssetMark, IconButton, Notice, Popover, Segmented, Skeleton, Toggle } from "../ui";
+import { DetailsRow, Figure } from "../Figures";
 import { DepositTile } from "./DepositTile";
-import { fmtLevShort, fmtPct0, type CostCompare } from "./lib";
+import { fmtPctTrim } from "./lib";
+import { snapBorrowApr } from "../../lib/compare";
 import { frozenNoticeSays, SLIPPAGE, type Trade } from "./useTrade";
 
 const SpinIcon = ({ width, height, className }: SVGProps<SVGSVGElement>) => (
@@ -23,20 +25,21 @@ const SpinIcon = ({ width, height, className }: SVGProps<SVGSVGElement>) => (
 /** The widget's main view: market, deposit, leverage, what you'd get, and the button. */
 export function TradeForm({
   t,
-  cmp,
   pillRef,
+  details,
+  onDetails,
   onPick,
-  onSubmit,
+  onReview,
   onShowTx,
-  onCompare,
 }: {
   t: Trade;
-  cmp: CostCompare | null;
   pillRef: Ref<HTMLButtonElement>;
+  /** The payoff panel beside (or under) the card is open. */
+  details: boolean;
+  onDetails: () => void;
   onPick: () => void;
-  onSubmit: () => void;
+  onReview: () => void;
   onShowTx: () => void;
-  onCompare: () => void;
 }) {
   const sym = t.market.symbol;
   const existingLev = t.existingMetrics && Number.isFinite(t.existingMetrics.leverage) ? t.existingMetrics.leverage : undefined;
@@ -131,7 +134,7 @@ export function TradeForm({
       {t.problem && !frozenNoticeSays(t.problem, t.snap) ? (
         <Notice tone="danger" icon={CircleAlert} lead={t.problem.lead} body={t.problem.body} defaultOpen />
       ) : (
-        t.plan && t.snap && <Summary t={t} cmp={cmp} onCompare={onCompare} />
+        t.plan && t.snap && <Glance t={t} details={details} onDetails={onDetails} />
       )}
 
       {t.chunk && t.plan && !t.problem && <RouteRow t={t} />}
@@ -140,10 +143,10 @@ export function TradeForm({
       <div ref={rows[4]} className="flex flex-col gap-2.5 pt-2">
         <ActionButton
           chainId={t.chainId}
-          label={t.existingMetrics ? `Increase to ${fmtLev(t.lev)}` : `Open ${fmtLevShort(t.lev)} long`}
+          label="Review"
           disabledReason={t.disabledReason}
           running={t.runner.running}
-          onClick={onSubmit}
+          onClick={onReview}
         />
       </div>
     </div>
@@ -211,67 +214,60 @@ function Row({ k, children, sub, className }: { k: ReactNode; children: ReactNod
   );
 }
 
-function Summary({ t, cmp, onCompare }: { t: Trade; cmp: CostCompare | null; onCompare: () => void }) {
+/** Three numbers before acting (App v2): where it liquidates, what holding costs, and health. Fees open the details. */
+function Glance({ t, details, onDetails }: { t: Trade; details: boolean; onDetails: () => void }) {
+  const g = glance(t);
+  return (
+    <>
+      <dl
+        aria-busy={!t.planCurrent}
+        className={cn("mt-1 grid grid-cols-3 border-t border-line px-1 pt-4 transition-opacity duration-150", !t.planCurrent && "opacity-55")}
+      >
+        <Figure k="Liquidation" sub={g.liqSub}>
+          {g.liq}
+        </Figure>
+        <Figure k="Cost a year" sub={g.costSub}>
+          {g.cost}
+        </Figure>
+        <Figure k="Health" tone={g.healthLow ? "down" : undefined}>
+          {g.health}
+        </Figure>
+      </dl>
+      <DetailsRow open={details} fees={fmtUsd(g.fees, { cents: true })} onClick={onDetails} />
+    </>
+  );
+}
+
+/** The plan's headline numbers, shared by the form and the review. */
+export function glance(t: Trade, loop = false) {
   const p = t.plan!;
   const snap = t.snap!;
   const met = p.preview.metrics;
-  const dec = t.market.collateral.decimals;
-  const sym = t.market.symbol;
-  const before = t.existingMetrics && t.existing ? t.existing.collateral : null;
-  const usd = (raw: bigint) => toHuman(raw, t.market.loan.decimals);
-  return (
-    <dl
-      aria-busy={!t.planCurrent}
-      className={cn(
-        "flex flex-col gap-3 rounded-tile border border-line px-4 py-3.5 transition-opacity duration-150",
-        !t.planCurrent && "opacity-55",
-      )}
-    >
-      <Row k="Long" sub={fmtUsd(usd(met.collateralValue), { cents: false })}>
-        {before !== null && (
-          <>
-            {fmtToken(before, dec, 2)}
-            <span aria-hidden> → </span>
-            <span className="sr-only"> to </span>
-          </>
-        )}
-        {fmtToken(p.preview.collateral, dec, 2)} {sym}
-      </Row>
-      <Row
-        k="Liquidation"
-        sub={met.distanceToLiquidation !== null ? `−${Math.round(met.distanceToLiquidation * 100)}%` : undefined}
-      >
-        {met.liquidationPrice !== null ? fmtPrice(met.liquidationPrice) : "None"}
-      </Row>
-      {(snap.trims || snap.trimsUnknown) && !t.trimsOff && met.liquidationPrice !== null && <TrimsRow snap={snap} liq={met.liquidationPrice} lltv={t.lltv} />}
-      {/* What the market can still lend: on Base's mirror of mainnet, often less than a trade needs. A plain fact, not a
-          warning: the button says the rest. */}
-      <Row k="Borrowable" sub={t.liquidityShort ? `you need ${fmtUsd(usd(p.args.borrowAssets), { cents: false })}` : undefined}>
-        {fmtUsd(usd(snap.liquidity), { compact: true, cents: usd(snap.liquidity) < 100 })}
-      </Row>
-      <Row k="Borrow APY" className="lg:hidden">
-        {fmtPct(snap.borrowApy)}
-      </Row>
-      <Row k="Fees" className="lg:hidden" sub={fmtPct((snap.swapFeeBps + t.tradeFeeBps) / 10_000)}>
-        {fmtUsd(usd(p.args.borrowAssets + p.args.equityLoan) * (snap.swapFeeBps / 10_000) + usd(p.preview.skateFee ?? 0n), { cents: true })}
-      </Row>
-      {cmp && (
-        <div className="flex items-center justify-between gap-3 text-sm lg:hidden">
-          <dt className="font-medium text-ink-2">vs. perps</dt>
-          <dd>
-            <button
-              type="button"
-              onClick={onCompare}
-              className={cn("inline-flex items-center gap-0.5 font-semibold hover:underline", cmp.save > 0 ? "text-up" : "text-ink-2")}
-            >
-              {cmp.save > 0 ? `${fmtPct0(cmp.save)} cheaper` : `${fmtPct0(-cmp.save)} pricier`}
-              <ChevronRight width={15} height={15} aria-hidden />
-            </button>
-          </dd>
-        </div>
-      )}
-    </dl>
-  );
+  const dec = t.market.loan.decimals;
+  const usd = (raw: bigint) => toHuman(raw, dec);
+  const equity = usd(met.equity);
+  const yearly = usd(p.preview.debt) * snapBorrowApr(snap);
+  const swapFee = (usd(p.args.borrowAssets + p.args.equityLoan) * snap.swapFeeBps) / 10_000;
+  const skateFee = usd(p.preview.skateFee ?? 0n);
+  return {
+    // A loop's oracle is the issuer's exchange rate: four decimals, and its thin buffer to a tenth of a percent.
+    liq: met.liquidationPrice !== null ? fmtPrice(met.liquidationPrice, loop ? 4 : undefined) : "None",
+    liqSub:
+      met.distanceToLiquidation !== null
+        ? `−${loop ? (met.distanceToLiquidation * 100).toFixed(1) : Math.round(met.distanceToLiquidation * 100)}%`
+        : undefined,
+    cost: fmtUsd(yearly, { cents: yearly < 10 }),
+    costSub: equity > 0 ? fmtPctTrim(yearly / equity) : undefined,
+    health: Number.isFinite(met.healthFactor) ? met.healthFactor.toFixed(2) : "—",
+    healthLow: met.healthFactor < 1.05,
+    swapFee,
+    skateFee,
+    fees: swapFee + skateFee,
+    worst: usd(p.preview.worstCaseSwapCost > 0n ? p.preview.worstCaseSwapCost : 0n),
+    borrow: p.args.borrowAssets,
+    long: p.preview.collateral,
+    longUsd: usd(met.collateralValue),
+  };
 }
 
 /**

@@ -6,7 +6,7 @@ import { useSwitchChain } from "wagmi";
 import { cn } from "../lib/cn";
 import type { NetworkStatus } from "../lib/skate";
 import { chainName, chains } from "../lib/wagmi";
-import { buttonClass, Spinner } from "./ui";
+import { AssetMark, buttonClass, Spinner } from "./ui";
 
 /** A state card's button: `primary` for the way forward, `secondary` for a retry or a reset. */
 export const stateAction = (variant: "primary" | "secondary" = "primary") => buttonClass(variant, "md", "h-[42px] px-[22px]");
@@ -75,5 +75,55 @@ export function NetworkStateCard({
       }
       className={className}
     />
+  );
+}
+
+/**
+ * A gated or empty page over a faded outline of what it will hold (App v2): the shape of the table or list behind,
+ * blurred, with the message and its action on top. The outline is decoration (tokens and bars, no numbers).
+ */
+export function GhostState({
+  kind,
+  title,
+  body,
+  action,
+  className,
+}: {
+  kind: "positions" | "activity";
+  title: string;
+  body?: string;
+  action?: ReactNode;
+  className?: string;
+}) {
+  const marks = ["NVDA", "cbBTC", "MSTR"];
+  return (
+    <m.div
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+      className={cn("relative", className)}
+    >
+      <div aria-hidden className="pointer-events-none opacity-60 blur-[1.5px] select-none">
+        <div className="rounded-[24px] border border-line bg-panel px-5 py-1 shadow-card">
+          {(kind === "positions" ? marks : [...marks, "NVDA"]).map((sym, i) => (
+            <div key={i} className="flex items-center gap-3 border-b border-line py-4 last:border-b-0">
+              <AssetMark symbol={sym} size={36} />
+              <div className="flex-1">
+                <div className="h-3.5 w-24 rounded-full bg-chip" />
+                <div className="mt-2 h-3 w-16 rounded-full bg-raised" />
+              </div>
+              {kind === "positions" && <div className="hidden h-3.5 w-20 rounded-full bg-chip sm:block" />}
+              <div className="h-3.5 w-16 rounded-full bg-chip" />
+            </div>
+          ))}
+        </div>
+      </div>
+      <div aria-hidden className="absolute inset-0 [background:radial-gradient(60%_60%_at_50%_45%,var(--void)_30%,transparent_100%)] opacity-90" />
+      <div className="absolute inset-x-0 top-1/2 flex -translate-y-1/2 flex-col items-center px-4 text-center">
+        <h2 className="text-[22px] font-semibold tracking-[-0.02em] text-balance sm:text-2xl">{title}</h2>
+        {body && <p className="mt-2 max-w-[38ch] text-[15px] font-medium text-ink-2 text-pretty">{body}</p>}
+        {action && <div className="mt-6 flex flex-wrap justify-center gap-2.5">{action}</div>}
+      </div>
+    </m.div>
   );
 }
