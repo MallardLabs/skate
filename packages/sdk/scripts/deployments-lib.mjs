@@ -62,13 +62,18 @@ export function checkDeployBlock(dir, f) {
 
 /** One deployment file as the SDK's RawDeployment (src/deployments.ts). */
 export function toRawDeployment(file, d) {
-  const markets = Object.values(d.markets)
-    .map((m) => {
-      if (Number(m.poolFee) & DYNAMIC_FEE_FLAG) throw new Error(`${file}: ${m.symbol} is on a dynamic-fee pool`);
-      return m;
+  const markets = Object.entries(d.markets)
+    .map(([key, m]) => {
+      if (Number(m.poolFee) & DYNAMIC_FEE_FLAG) throw new Error(`${file}: ${key} is on a dynamic-fee pool`);
+      // v12: a market's key is its key in the file; an entry that names one must name that one.
+      if (m.key != null && m.key !== key) throw new Error(`${file}: market ${key} says its key is ${m.key}`);
+      return { key, m };
     })
-    .map((m) => ({
+    .map(({ key, m }) => ({
       symbol: m.symbol,
+      // Written only when it isn't the symbol (every market before v12), so older files generate as they did.
+      ...(key !== m.symbol ? { key } : {}),
+      ...(m.curator ? { curator: String(m.curator) } : {}),
       id: m.id,
       collateralToken: m.collateralToken,
       collateralDecimals: Number(m.collateralDecimals),
@@ -84,7 +89,18 @@ export function toRawDeployment(file, d) {
       // Base mirror markets (contracts/script/BaseMirror.sol) only.
       ...(m.mirrorMarketId ? { b20: m.b20 === true, mirrorMarketId: m.mirrorMarketId, mirrorFeed: m.mirrorFeed, mirrorToken: m.mirrorToken } : {}),
     }))
-    .sort((a, b) => rank(a.symbol) - rank(b.symbol) || a.symbol.localeCompare(b.symbol));
+    .sort(
+      (a, b) =>
+        rank(a.symbol) - rank(b.symbol) || a.symbol.localeCompare(b.symbol) || (a.key ?? a.symbol).localeCompare(b.key ?? b.symbol),
+    );
+  // Market ids are unique on Morpho, and keys within a file (object keys); two keys can't differ only in case either,
+  // since lookups ignore case.
+  const seen = new Set();
+  for (const m of markets) {
+    const k = (m.key ?? m.symbol).toLowerCase();
+    if (seen.has(k)) throw new Error(`${file}: two markets have the key ${m.key ?? m.symbol}`);
+    seen.add(k);
+  }
   return {
     chainId: Number(d.chainId),
     deployedAtBlock: Number(d.deployedAtBlock),
@@ -104,6 +120,8 @@ export function toRawDeployment(file, d) {
     previousAccountFactory: d.previousAccountFactory ?? null,
     previousAccountImplementation: d.previousAccountImplementation ?? null,
     accountVersion: d.accountVersion ?? null,
+    // v12 on: the accounts' moves module. Left out when the file has none, so older files generate as they did.
+    ...(d.accountMoves ? { accountMoves: d.accountMoves } : {}),
     previousAccountVersion: d.previousAccountVersion ?? null,
     olderAccountFactories: (d.olderAccountFactories ?? []).map((f) => {
       // Each older factory's accounts are found by address prediction, which needs the implementation they clone.

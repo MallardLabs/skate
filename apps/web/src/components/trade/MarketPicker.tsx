@@ -1,4 +1,4 @@
-import { leverageLimits, type MarketSnapshot, type SkateMarket, type VenueFunding } from "@skate/sdk";
+import { leverageLimits, marketKey, marketLabel, type MarketSnapshot, type SkateMarket, type VenueFunding } from "@skate/sdk";
 import { ArrowDownWideNarrow, ArrowLeft, Search } from "lucide-react";
 import { m } from "motion/react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -12,7 +12,13 @@ type Kind = "all" | "stock" | "crypto" | "index";
 type Sort = "savings" | "max";
 
 interface Row {
+  /** The market's key (marketKey): what's picked. */
+  key: string;
+  /** The collateral's symbol: its mark. */
   symbol: string;
+  /** What the row's title says: the symbol, or with its curator ("NVDA Galaxy"). */
+  label: string;
+  /** Under the title: the asset's name, or a curator's market's LLTV ("62.5% LLTV"), as several share the asset. */
   name: string;
   kind: MarketKind;
   index: boolean;
@@ -23,9 +29,13 @@ interface Row {
   save: number | null;
 }
 
+/** "62.5% LLTV" from a WAD LLTV. */
+export const lltvText = (lltv: bigint) => `${Number((Number(lltv) / 1e16).toFixed(1))}% LLTV`;
+
 /**
  * The widget's market list: search, stock/crypto filter, sorted by what skate9 saves at 3× (against the cheapest
- * perp). Works as a combobox: type to filter, arrows to move, Enter to pick, Escape to go back.
+ * perp). Works as a combobox: type to filter, arrows to move, Enter to pick, Escape to go back. Rows are markets, by
+ * key: a curator's market on an asset another market lends against too shows its curator and LLTV.
  */
 export function MarketPicker({
   markets,
@@ -38,8 +48,9 @@ export function MarketPicker({
   markets: SkateMarket[];
   snaps: Record<string, MarketSnapshot> | undefined;
   funding: Record<string, VenueFunding[]> | undefined;
+  /** The selected market's key. */
   current: string;
-  onSelect: (symbol: string) => void;
+  onSelect: (key: string) => void;
   onBack: () => void;
 }) {
   const id = useId();
@@ -52,12 +63,15 @@ export function MarketPicker({
   const rows = useMemo<Row[]>(
     () =>
       markets.map((mk) => {
-        const snap = snaps?.[mk.symbol];
+        const key = marketKey(mk);
+        const snap = snaps?.[key];
         const meta = marketMeta(mk.symbol);
         const s = snap ? marketSavings(mk, snap, funding?.[FUNDING_ASSET[mk.symbol] ?? ""]) : null;
         return {
+          key,
           symbol: mk.symbol,
-          name: meta.name,
+          label: marketLabel(mk),
+          name: mk.curator ? lltvText(mk.params.lltv) : meta.name,
           kind: meta.kind,
           index: !!meta.index,
           price: snap?.priceUsd ?? null,
@@ -73,18 +87,18 @@ export function MarketPicker({
     const needle = q.trim().toLowerCase();
     return rows
       .filter((r) => kind === "all" || (kind === "index" ? r.index : r.kind === kind && !r.index))
-      .filter((r) => !needle || r.symbol.toLowerCase().includes(needle) || r.name.toLowerCase().includes(needle))
+      .filter((r) => !needle || r.label.toLowerCase().includes(needle) || r.name.toLowerCase().includes(needle) || marketMeta(r.symbol).name.toLowerCase().includes(needle))
       .sort((a, b) => (sort === "max" ? b.max - a.max : (b.save ?? -Infinity) - (a.save ?? -Infinity)));
   }, [rows, q, kind, sort]);
 
-  const [activeSym, setActiveSym] = useState(current);
+  const [activeKey, setActiveKey] = useState(current);
   const activeIdx = Math.max(
     0,
-    shown.findIndex((r) => r.symbol === activeSym),
+    shown.findIndex((r) => r.key === activeKey),
   );
   const active = shown[activeIdx];
-  const optId = (s: string) => `${id}-opt-${s}`;
-  const activeOpt = active ? optId(active.symbol) : undefined;
+  const optId = (k: string) => `${id}-opt-${k}`;
+  const activeOpt = active ? optId(active.key) : undefined;
 
   useEffect(() => {
     input.current?.focus({ preventScroll: true });
@@ -119,7 +133,7 @@ export function MarketPicker({
   const move = (d: number) => {
     if (!shown.length) return;
     const next = shown[(activeIdx + d + shown.length) % shown.length];
-    if (next) setActiveSym(next.symbol);
+    if (next) setActiveKey(next.key);
   };
 
   return (
@@ -167,7 +181,7 @@ export function MarketPicker({
               move(e.key === "ArrowDown" ? 1 : -1);
             } else if (e.key === "Enter" && active) {
               e.preventDefault();
-              onSelect(active.symbol);
+              onSelect(active.key);
             }
           }}
           className="min-w-0 flex-1 bg-transparent text-[15px] font-medium text-ink outline-none placeholder:text-ink-3 [&::-webkit-search-cancel-button]:hidden"
@@ -220,27 +234,27 @@ export function MarketPicker({
           )}
         >
           {shown.map((r, i) => {
-            const selected = r.symbol === current;
+            const selected = r.key === current;
             return (
               <m.li
-                key={r.symbol}
-                id={optId(r.symbol)}
+                key={r.key}
+                id={optId(r.key)}
                 role="option"
-                aria-selected={r.symbol === active?.symbol}
+                aria-selected={r.key === active?.key}
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: Math.min(i, 10) * 0.03, duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-                onClick={() => onSelect(r.symbol)}
-                onPointerMove={() => r.symbol !== activeSym && setActiveSym(r.symbol)}
+                onClick={() => onSelect(r.key)}
+                onPointerMove={() => r.key !== activeKey && setActiveKey(r.key)}
                 className={cn(
                   "flex cursor-pointer items-center gap-3 rounded-[14px] border px-3 py-2.5 transition-colors",
                   selected ? "border-line-strong bg-raised" : "border-transparent",
-                  !selected && r.symbol === active?.symbol && "bg-ink/[0.04]",
+                  !selected && r.key === active?.key && "bg-ink/[0.04]",
                 )}
               >
                 <AssetMark symbol={r.symbol} size={36} />
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-semibold">{r.symbol}</span>
+                  <span className="block text-[15px] font-semibold">{r.label}</span>
                   <span className="num flex gap-2 text-xs font-medium text-ink-3">
                     <span className="truncate">{r.name}</span>
                     <span className="shrink-0">{r.price === null ? "—" : fmtPrice(r.price)}</span>

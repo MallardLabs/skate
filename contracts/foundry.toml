@@ -23,6 +23,8 @@ additional_compiler_profiles = [
 compilation_restrictions = [
   { paths = "lib/universal-router/contracts/UniversalRouter.sol", optimizer_runs = 1 },
   { paths = "src/SkateAccount.sol", optimizer_runs = 200 },
+  # The accounts' moves module (v12) shares the account's build and size limit.
+  { paths = "src/SkateAccountMoves.sol", optimizer_runs = 200 },
   # Deployed from the 200-run build: one artifact, so explorer verification can't pick the wrong one (B:L-41).
   { paths = "src/SkateVaultRouter.sol", optimizer_runs = 200 },
 ]

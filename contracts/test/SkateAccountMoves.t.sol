@@ -13,6 +13,8 @@ import {IOracle} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IOracle.so
 import {MorphoBalancesLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/periphery/MorphoBalancesLib.sol";
 import {Call} from "../lib/bundler3/src/interfaces/IBundler3.sol";
 import {SkateAccount, Swap, SignedAuthorization, PreLiquidationParams} from "../src/SkateAccount.sol";
+import {SkateAccountCore} from "../src/SkateAccountCore.sol";
+import {SkateAccountMoves} from "../src/SkateAccountMoves.sol";
 import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
 import {SkateBundles} from "./SkateBundles.sol";
 import {IPreLiquidationFactory} from "./SkateLeverage.t.sol";
@@ -70,7 +72,7 @@ contract SkateAccountMovesTest is SkateAccountBase {
         SignedAuthorization memory allow = _signed(pk, w, a, true, nonce);
         SignedAuthorization memory revoke = _signed(pk, w, a, false, nonce + 1);
         vm.prank(w);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke, 100)));
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, allow, revoke, 100)));
 
         assertEq(pos(NVDA, w).collateral, 0, "wallet emptied");
         assertEq(pos(NVDA, w).borrowShares, 0);
@@ -100,15 +102,15 @@ contract SkateAccountMovesTest is SkateAccountBase {
         // The user can't pull someone else's position, even one that exists.
         vm.prank(user);
         vm.expectRevert();
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, _empty(), _empty(), 100)));
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, _empty(), _empty(), 100)));
     }
 
     function test_migrate_needsTheWalletsPermission() public {
         (address w,) = _legacyWallet();
         vm.prank(w);
         // v9 stops before touching Morpho, with an error the app can act on (sign again).
-        vm.expectRevert(SkateAccount.NotAuthorized.selector);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, _empty(), _empty(), 100)));
+        vm.expectRevert(SkateAccountCore.NotAuthorized.selector);
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, _empty(), _empty(), 100)));
     }
 
     function _empty() internal pure returns (SignedAuthorization memory e) {}
@@ -119,14 +121,14 @@ contract SkateAccountMovesTest is SkateAccountBase {
         uint256 debt = owed();
 
         SkateAccountFactory next =
-            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager);
+            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager, movesModule(d.morpho));
         next.setGuard(mp(), testGuard(mp(), 1e6), market(NVDA).poolKey);
         next.setMarket(mp(), true, FEE_BPS);
         next.setPredecessor(address(factory), true);
         address b = next.accountOf(user);
 
         vm.prank(user);
-        vm.expectRevert(SkateAccount.NotSuccessor.selector);
+        vm.expectRevert(SkateAccountCore.NotSuccessor.selector);
         account().authorizeSuccessor(b);
 
         factory.setSuccessor(address(next));
@@ -135,7 +137,7 @@ contract SkateAccountMovesTest is SkateAccountBase {
         vm.prank(user);
         account().authorizeSuccessor(b);
         vm.prank(user);
-        next.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), acct, _empty(), _empty(), 100)));
+        next.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), acct, _empty(), _empty(), 100)));
 
         assertEq(pos(NVDA, acct).collateral, 0);
         assertEq(pos(NVDA, b).collateral, before.collateral);

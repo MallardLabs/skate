@@ -80,14 +80,16 @@ describe('checkSubscription', () => {
 
     expect(checkSubscription({ threshold: 1.15, below: r.below }, [pos('MSTR', 1.05), pos('NVDA', 1.1)], T0 + 2 * HOUR)).toEqual({
       alerts: [],
+      nudges: [],
       below: r.below,
+      moved: {},
       changed: false,
     });
   });
 
   it('keeps the state of markets that could not be read, and clears recovered ones', () => {
     const r = checkSubscription({ threshold: 1.25, below: { MSTR: T0, NVDA: T0 } }, [pos('NVDA', 1.5)], T0 + HOUR);
-    expect(r).toEqual({ alerts: [], below: { MSTR: T0 }, changed: true });
+    expect(r).toEqual({ alerts: [], nudges: [], below: { MSTR: T0 }, moved: {}, changed: true });
   });
 
   it("holds a yield loop to the level's yield threshold, not the long one", () => {

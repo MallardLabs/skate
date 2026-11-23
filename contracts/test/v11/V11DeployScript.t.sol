@@ -27,7 +27,7 @@ contract V11DeployScriptTest is Test, SkateSystem {
 
     /// @dev A factory owned by `owner`, on a Morpho that's never called here.
     function _factory(address owner) internal returns (SkateAccountFactory) {
-        return new SkateAccountFactory(IMorpho(MORPHO), owner, owner, address(0), 0, 0, IPoolManager(address(0)));
+        return new SkateAccountFactory(IMorpho(MORPHO), owner, owner, address(0), 0, 0, IPoolManager(address(0)), movesModule(IMorpho(MORPHO)));
     }
 
     /// @dev A deployment with no markets, as far as deployAccountFactory reads one.
@@ -36,13 +36,14 @@ contract V11DeployScriptTest is Test, SkateSystem {
         d.uniswap.universalRouter = address(0x20);
     }
 
-    // F-20: a factory this source deploys is recorded as version 11.
-    function test_F20_fileRecordsVersion11() public {
-        assertEq(ACCOUNT_VERSION, 11);
+    // F-20: a factory this source deploys is recorded as the current version (12), with its moves module.
+    function test_F20_fileRecordsCurrentVersion() public {
+        assertEq(ACCOUNT_VERSION, 12);
         Deployment memory d = _bare();
         d.accountFactory = _factory(address(this));
         string memory json = deploymentJson(d, 1, address(this), address(this));
-        assertEq(vm.parseJsonUint(json, ".accountVersion"), 11);
+        assertTrue(vm.parseJsonAddress(json, ".accountMoves") != address(0), "moves module recorded");
+        assertEq(vm.parseJsonUint(json, ".accountVersion"), ACCOUNT_VERSION);
     }
 
     // F-02: the file says whether its vault router pulls, and reads back the same; a file from before v11 (no flag)

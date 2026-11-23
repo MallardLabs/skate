@@ -4,6 +4,7 @@ pragma solidity 0.8.28;
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 
 import {SkateAccount, Swap, ChunkParams} from "../../src/SkateAccount.sol";
+import {SkateAccountCore} from "../../src/SkateAccountCore.sol";
 import {SkateAccountFactory} from "../../src/SkateAccountFactory.sol";
 import {SkateBundles} from "../SkateBundles.sol";
 import {V9PoolGuardBase} from "../v9/V9PoolGuard.t.sol";
@@ -126,7 +127,7 @@ contract V11BuyKeptInputTest is V9PoolGuardBase {
         vm.prank(keeper, keeper);
         (bool ok, bytes memory ret) = acct.call(abi.encodeCall(SkateAccount.fillChunk, (_id(), 1, s)));
         assertFalse(ok);
-        assertEq(bytes4(ret), SkateAccount.TooLittleReceived.selector);
+        assertEq(bytes4(ret), SkateAccountCore.TooLittleReceived.selector);
         (, uint256 minimum) = abi.decode(_args(ret), (uint256, uint256));
         assertEq(minimum, floor, "the floor on all it was sent");
     }

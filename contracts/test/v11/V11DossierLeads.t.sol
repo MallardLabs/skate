@@ -2,6 +2,7 @@
 pragma solidity 0.8.28;
 
 import {SkateAccount, ChunkParams} from "../../src/SkateAccount.sol";
+import {SkateAccountCore} from "../../src/SkateAccountCore.sol";
 import {SkateAccountFactory} from "../../src/SkateAccountFactory.sol";
 import {SkateAccountV5Base} from "../SkateAccountV5.t.sol";
 
@@ -31,7 +32,7 @@ contract V11DossierLeadsTest is SkateAccountV5Base {
         vm.warp(vm.getBlockTimestamp() + 61);
         uint256 bought = _fill();
         assertGt(bought, 0, "fill went through");
-        SkateAccount.ChunkOrder memory o = orderOf(_id());
+        SkateAccountCore.ChunkOrder memory o = orderOf(_id());
         assertEq(o.chunksLeft, 2, "order kept");
         assertEq(uint256(o.collateralAfter), pos(NVDA, acct).collateral, "tracks gift + fill");
     }
@@ -60,7 +61,7 @@ contract V11DossierLeadsTest is SkateAccountV5Base {
         try account().reduce(p) {
             fail();
         } catch (bytes memory err) {
-            assertEq(bytes4(err), SkateAccount.TooLittleReceived.selector);
+            assertEq(bytes4(err), SkateAccountCore.TooLittleReceived.selector);
             (uint256 received, uint256 minimum) = abi.decode(_args(err), (uint256, uint256));
             // The proceeds check (repay + fee), not the route's own minimum: Morpho's pull had already succeeded.
             assertGe(minimum, debt, "A:657 fired");

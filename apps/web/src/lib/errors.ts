@@ -73,6 +73,8 @@ const VAULT_SHORT = "Spark's vault is short of USDG right now. Close with your U
  * not the market; on the way out that means the pool trades below the rate.
  */
 function deviationMessage(ctx: ErrorContext): string {
+  // A move that sells some collateral to fit its new market: the wallet can pay down instead.
+  if (ctx.move) return "Pool price is too far from the oracle. Pay down from your wallet, or wait.";
   if (ctx.symbol && isYieldMarket(ctx.symbol))
     return ctx.exit
       ? `Pool is below ${ctx.symbol}'s rate. Close with your USDG instead, or wait.`
@@ -88,6 +90,23 @@ function deviationMessage(ctx: ErrorContext): string {
  */
 function accountMessage(name: string, ctx: ErrorContext): string {
   const sym = ctx.symbol ?? "The";
+  // A move: nothing moved, rather than nothing traded. v12's move between markets adds its own refusals.
+  if (ctx.move) {
+    switch (name) {
+      case "LtvTooHigh":
+        return "Would land too high there. Nothing moved.";
+      case "TooLittleReceived":
+        return "Sale filled below your limit. Nothing moved.";
+      case "MarketMismatch":
+        return "Those markets don't match. Nothing moved.";
+      case "NotDelegated":
+        return "Move refused. Nothing moved.";
+      case "MarketNotListed":
+        return "That market isn't open to moves.";
+      case "Expired":
+        return "Took too long. Nothing moved.";
+    }
+  }
   switch (name) {
     case "TooLittleReceived":
       return "Swap filled below your limit. Nothing was traded.";

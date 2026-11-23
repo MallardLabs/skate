@@ -1,7 +1,7 @@
 // Each testnet market's borrow rate and fees, for the app's Trade headline. Read with the SDK's own readMarketSnapshot,
 // so the numbers are exactly what the browser would compute; the worker just serves them from its edge cache, saving a
 // first-time visitor the chained testnet RPC calls.
-import { getDeployment, readMarketSnapshot } from '@skate/sdk';
+import { getDeployment, marketKey, readMarketSnapshot } from '@skate/sdk';
 import { createPublicClient, type PublicClient } from 'viem';
 import { robinhoodTestnet } from 'viem/chains';
 import { cached, type WaitUntil } from './cache';
@@ -50,17 +50,18 @@ async function readMarketRates(env: Env): Promise<MarketRatesResponse> {
   const results = await Promise.allSettled(d.markets.map((m) => readMarketSnapshot(client, d, m)));
   const markets: Record<string, MarketRates> = {};
   results.forEach((r, i) => {
-    const symbol = d.markets[i]!.symbol;
+    // By key: markets that share a collateral (NVDA, NVDA-galaxy, NVDA-thesis) each have their own rate.
+    const key = marketKey(d.markets[i]!);
     if (r.status === 'rejected') {
-      console.warn(`[markets] ${symbol}: read failed:`, shortError(r.reason));
+      console.warn(`[markets] ${key}: read failed:`, shortError(r.reason));
       return;
     }
     const s = r.value;
     if (s.borrowRatePerSecond > MAX_BORROW_RATE || s.tradeFeeBps > MAX_FEE_BPS) {
-      console.warn(`[markets] ${symbol}: left out:`, `implausible borrow rate ${s.borrowRatePerSecond} or fee ${s.tradeFeeBps} bps`);
+      console.warn(`[markets] ${key}: left out:`, `implausible borrow rate ${s.borrowRatePerSecond} or fee ${s.tradeFeeBps} bps`);
       return;
     }
-    markets[symbol] = {
+    markets[key] = {
       borrowRatePerSecond: s.borrowRatePerSecond.toString(),
       borrowApy: s.borrowApy,
       tradeFeeBps: s.tradeFeeBps,

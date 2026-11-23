@@ -1,4 +1,4 @@
-import { getDeployment, type MarketSnapshot, type SkateMarket } from '@skate/sdk';
+import { getDeployment, marketKey, type MarketSnapshot, type SkateMarket } from '@skate/sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearMemoryCache } from '../src/cache';
 import type { MarketRatesResponse } from '../src/types';
@@ -17,7 +17,8 @@ vi.mock('@skate/sdk', async (importOriginal) => ({
 const { getMarketRates, MARKETS_FAIL_S } = await import('../src/markets');
 const { default: worker } = await import('../src/index');
 
-const SYMBOLS = getDeployment(46630).markets.map((m) => m.symbol);
+// By key: markets on one collateral (NVDA, NVDA-galaxy, NVDA-thesis) are each their own entry.
+const KEYS = getDeployment(46630).markets.map(marketKey);
 // About 5.5%/yr, per second and scaled 1e18 (NVDA on testnet, 2026-10-20). A bigint on chain, so it travels as a string.
 const RATE = 1_697_458_634n;
 
@@ -42,15 +43,15 @@ describe('GET /v1/markets', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it("reports every testnet market's rate and fees, keyed by symbol, with the rate as a string", async () => {
+  it("reports every testnet market's rate and fees, keyed by market key, with the rate as a string", async () => {
     const r = await getMarketRates(ENV, ctx());
     expect(r.chainId).toBe(46630);
-    expect(Object.keys(r.markets).sort()).toEqual([...SYMBOLS].sort());
+    expect(Object.keys(r.markets).sort()).toEqual([...KEYS].sort());
     expect(r.markets.NVDA).toEqual({ borrowRatePerSecond: '1697458634', borrowApy: 0.055, tradeFeeBps: 10, swapFeeBps: 5 });
     expect(r.markets.spUSDG!.swapFeeBps).toBe(0);
     // Cached: a second request doesn't read again.
     await getMarketRates(ENV, ctx());
-    expect(reads.calls).toBe(SYMBOLS.length);
+    expect(reads.calls).toBe(KEYS.length);
   });
 
   it('leaves out a market whose read failed, and logs it', async () => {
@@ -58,7 +59,7 @@ describe('GET /v1/markets', () => {
     reads.fail.add('MSTR');
     const r = await getMarketRates(ENV, ctx());
     expect(r.markets.MSTR).toBeUndefined();
-    expect(Object.keys(r.markets)).toHaveLength(SYMBOLS.length - 1);
+    expect(Object.keys(r.markets)).toHaveLength(KEYS.length - 1);
     expect(warn).toHaveBeenCalledWith('[markets] MSTR: read failed:', 'MSTR: RPC Request failed');
   });
 
@@ -66,17 +67,17 @@ describe('GET /v1/markets', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
-    for (const s of SYMBOLS) reads.fail.add(s);
+    for (const m of getDeployment(46630).markets) reads.fail.add(m.symbol);
     await expect(getMarketRates(ENV, ctx())).rejects.toThrow('no testnet market could be read');
-    expect(reads.calls).toBe(SYMBOLS.length);
+    expect(reads.calls).toBe(KEYS.length);
 
     // A burst of requests during an RPC outage reads nothing more.
     reads.fail.clear();
     await expect(getMarketRates(ENV, ctx())).rejects.toThrow('no testnet market could be read');
-    expect(reads.calls).toBe(SYMBOLS.length);
+    expect(reads.calls).toBe(KEYS.length);
 
     clock.mockReturnValue(now + MARKETS_FAIL_S * 1000);
-    expect(Object.keys((await getMarketRates(ENV, ctx())).markets)).toHaveLength(SYMBOLS.length);
+    expect(Object.keys((await getMarketRates(ENV, ctx())).markets)).toHaveLength(KEYS.length);
     expect(MARKETS_FAIL_S).toBe(15);
   });
 
@@ -91,7 +92,7 @@ describe('GET /v1/markets', () => {
   it('answers 500 when every read fails', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    for (const s of SYMBOLS) reads.fail.add(s);
+    for (const m of getDeployment(46630).markets) reads.fail.add(m.symbol);
     const res = await worker.fetch!(new Request('https://w.example/v1/markets') as never, ENV, ctx());
     expect(res.status).toBe(500);
     expect(res.headers.get('cache-control')).toBe('no-store');

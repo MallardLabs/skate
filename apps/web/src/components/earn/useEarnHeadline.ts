@@ -1,4 +1,4 @@
-import { leverageLimits } from "@skate/sdk";
+import { leverageLimits, marketKey } from "@skate/sdk";
 import { useMemo } from "react";
 import { earnRefLeverage, netApy } from "../../lib/earn";
 import { isOpenForNew, isYieldMarket, sortMarkets, useNetwork, useSnapshots } from "../../lib/skate";
@@ -23,12 +23,12 @@ export function useEarnHeadline(symbol?: string): EarnHeadline | null {
   const market = sortMarkets(deployment?.markets ?? []).find(
     (mk) =>
       isYieldMarket(mk.symbol) &&
-      (symbol === undefined ? isOpenForNew(mk.symbol, snaps.data?.[mk.symbol]) : mk.symbol === symbol),
+      (symbol === undefined ? isOpenForNew(mk.symbol, snaps.data?.[marketKey(mk)]) : mk.symbol === symbol),
   );
   const native = useNativeYield(market?.symbol ?? "");
   const edgeRates = useMarketRates();
   // The worker's cached rates stand in until the snapshot loads; never the stand-in yield while its feed is loading.
-  const rates = market ? (snaps.data?.[market.symbol] ?? edgeRates?.[market.symbol]) : undefined;
+  const rates = market ? (snaps.data?.[marketKey(market)] ?? edgeRates?.[marketKey(market)]) : undefined;
   const lev = market ? earnRefLeverage(leverageLimits(market.params.lltv).recommendedMax) : 0;
   const apy = rates && !native.loading ? netApy(native.apy, rates.borrowApy, lev) : null;
   const sym = market?.symbol;

@@ -4,6 +4,7 @@ pragma solidity 0.8.28;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {SkateAccount, Swap} from "../../src/SkateAccount.sol";
+import {SkateAccountCore} from "../../src/SkateAccountCore.sol";
 import {SkateAccountFactory} from "../../src/SkateAccountFactory.sol";
 import {SkateAccountV5Base} from "../SkateAccountV5.t.sol";
 
@@ -66,7 +67,7 @@ contract V9GuardsTest is SkateAccountV5Base {
         uint256 kept = account().reserved(address(d.usdg));
         assertGt(kept, 0, "the order reserves its later chunks");
         deal(address(d.usdg), acct, kept - 1);
-        vm.expectRevert(SkateAccount.ReservedSpent.selector);
+        vm.expectRevert(SkateAccountCore.ReservedSpent.selector);
         poke();
         vm.prank(user);
         account().cancelOrder(_id());

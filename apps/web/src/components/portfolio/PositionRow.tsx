@@ -1,4 +1,4 @@
-import { toHuman, type PositionMetrics } from "@skate/sdk";
+import { marketKey, marketLabel, toHuman, type PositionMetrics } from "@skate/sdk";
 import { ChevronDown, TriangleAlert } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { memo, useCallback, useId, useState, type ReactNode } from "react";
@@ -15,6 +15,7 @@ import { AssetMark, Notice, Skeleton } from "../ui";
 import { RateNotice } from "../earn/RateNotice";
 import { fmtAmount, fmtUnits, isDanger, isLoopDanger, isWarn, PNL_TEXT, pnlPctText, pnlUsdText } from "./fmt";
 import { ManagePanel, type ManageTab } from "./ManagePanel";
+import { MoveNudge } from "./MoveNudge";
 import { MoveStrip, TrimNote } from "./MoveStrip";
 import { OrderStrip } from "./OrderStrip";
 
@@ -94,8 +95,11 @@ export const PositionRow = memo(function PositionRow({
   const key = view.key;
   const current = canAdd(view);
   const loop = isYieldMarket(sym);
+  const label = marketLabel(market);
   const panelId = useId();
   const [tab, setTab] = useState<ManageTab>("leverage");
+  // The market the Move tab starts on: a nudge's suggestion.
+  const [moveTo, setMoveTo] = useState<string | null>(null);
 
   const equityUsd = toHuman(metrics.equity, market.loan.decimals);
   const pnl = pnlFrom(equityUsd, { status: pnlStatus, basisUsd });
@@ -108,6 +112,16 @@ export const PositionRow = memo(function PositionRow({
     setTab("leverage");
     if (!open) onToggle(key, true);
   };
+  const openMove = useCallback(
+    (to?: string) => {
+      setMoveTo(to ?? null);
+      setTab("move");
+      if (!open) onToggle(key, true);
+    },
+    [open, onToggle, key],
+  );
+  // The move landed: the position is the account's on its new market now, whose row opens.
+  const moved = useCallback((to: string) => onToggle(to, true), [onToggle]);
   const reportBusy = useCallback((b: boolean) => onBusy(key, b), [onBusy, key]);
   const reportClosed = useCallback((h: Hash, c: number) => onClosed(key, h, c), [onClosed, key]);
   const pnlUsd = pnl?.usd ?? null;
@@ -172,7 +186,7 @@ export const PositionRow = memo(function PositionRow({
   return (
     <article
       role="article"
-      aria-label={current ? `${sym} position` : `${sym} position in ${placeOf(view.role)}`}
+      aria-label={current ? `${label} position` : `${label} position in ${placeOf(view.role)}`}
       className={cn("rounded-[24px] border bg-panel px-4 py-4 sm:px-5 sm:py-[18px]", danger ? "border-down/30" : "border-line")}
     >
       {/* The chevron is the accessible control; the whole head is a mouse shortcut for it. */}
@@ -180,7 +194,7 @@ export const PositionRow = memo(function PositionRow({
         <TokenMark symbol={sym} danger={danger} />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
-            <h3 className="truncate text-base leading-[21px] font-semibold">{sym}</h3>
+            <h3 className="truncate text-base leading-[21px] font-semibold">{label}</h3>
             <span className="num shrink-0 text-[13px] font-semibold text-ink-2">{fmtLev(metrics.leverage)}</span>
           </div>
           <p className="num mt-[3px] truncate text-[13px] leading-[17px] font-medium text-ink-3">
@@ -240,7 +254,7 @@ export const PositionRow = memo(function PositionRow({
           type="button"
           aria-expanded={open}
           aria-controls={panelId}
-          aria-label={`Manage ${sym}`}
+          aria-label={`Manage ${label}`}
           disabled={locked}
           onClick={(e) => {
             e.stopPropagation();
@@ -257,8 +271,9 @@ export const PositionRow = memo(function PositionRow({
       ) : (
         loop && <LoopRateNotice symbol={sym} borrowApy={snap.borrowApy} leverage={metrics.leverage} trail={reduceButton} />
       )}
-      {current && <OrderStrip symbol={sym} />}
-      <MoveStrip view={view} />
+      {current && <OrderStrip marketKey={marketKey(market)} />}
+      <MoveNudge view={view} onMove={openMove} />
+      <MoveStrip view={view} onOtherMarket={openMove} />
       <TrimNote view={view} />
 
       <AnimatePresence initial={false}>
@@ -284,6 +299,8 @@ export const PositionRow = memo(function PositionRow({
                   onBusy={reportBusy}
                   onClosed={reportClosed}
                   onShare={share}
+                  moveTo={moveTo}
+                  onMoved={moved}
                 />
               </div>
             </div>

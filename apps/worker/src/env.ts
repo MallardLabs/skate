@@ -33,10 +33,15 @@ export interface Env {
   /** spUSDG's yield (decimal APY) for /v1/yields when the mainnet vault can't be read. Defaults to 0.038. */
   SPUSDG_APY?: string;
   /**
-   * Rate keeper: target borrow APY per market symbol, as JSON, e.g. {"cbBTC":0.049,"NVDA":0.063}. Markets without an
-   * entry are left alone; empty/unset = rate keeper off.
+   * Rate keeper: target borrow APY per market key (the SDK's marketKey, the symbol for every market from before v12),
+   * as JSON, e.g. {"cbBTC":0.049,"NVDA":0.063}. Markets without an entry are left alone; empty/unset = rate keeper off.
    */
   RATE_TARGETS?: string;
+  /**
+   * Rate keeper: testnet markets that copy a Robinhood Chain mainnet market's supply and borrow, as JSON, market key →
+   * mainnet Morpho market id, e.g. {"NVDA-galaxy":"0xf5ff…6e4c"}. Off while RATE_TARGETS is unset. Empty/unset = none.
+   */
+  RATE_MIRRORS?: string;
   /**
    * Optional rate keeper ramp, e.g. "0.92": while a market's rate at target is more than 0.5% under its target, hold
    * utilization at least this high so the IRM catches up in days instead of weeks, at the price of a borrow APY above
@@ -68,6 +73,11 @@ export interface Env {
    * Unset = the best-effort cache (isolate memory + Cache API), which can forget between runs.
    */
   KEEPER?: KVNamespace;
+  /**
+   * "1": Telegram subscribers also hear, at most weekly per market, when another listed market on the same collateral
+   * borrows meaningfully cheaper and their position fits there. Unset = only delistings (always on with alerts).
+   */
+  ALERTS_MOVE_HINTS?: string;
   /** Telegram liquidation alerts: link tokens, subscriptions and rate limits. Unset = alerts off. */
   ALERTS?: KVNamespace;
   /** Workers Rate Limiting for the signed alert routes, per IP. Unbound = an isolate-local limiter (src/alerts/limits.ts). */

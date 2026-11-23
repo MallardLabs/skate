@@ -15,14 +15,14 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
 
+import {SkateAccount} from "./SkateAccount.sol";
 import {
-    SkateAccount,
     ISkateAccountFactory,
     ChunkParams,
     PreLiquidationParams,
     IPreLiquidationFactoryLike,
     IPreLiquidationLike
-} from "./SkateAccount.sol";
+} from "./SkateAccountCore.sol";
 
 /// @notice The four Chainlink feeds a MorphoChainlinkOracleV2 multiplies together (zero when unused).
 interface IChainlinkOracleLike {
@@ -254,7 +254,8 @@ contract SkateAccountFactory is ISkateAccountFactory {
         address preLiquidationFactory,
         uint256 successorDelay,
         uint256 feeDelay,
-        IPoolManager poolManager
+        IPoolManager poolManager,
+        address moves
     ) {
         if (address(morpho) == address(0) || owner_ == address(0) || feeRecipient_ == address(0)) revert ZeroAddress();
         if (
@@ -266,7 +267,7 @@ contract SkateAccountFactory is ISkateAccountFactory {
         SUCCESSOR_DELAY = successorDelay;
         FEE_DELAY = feeDelay;
         POOL_MANAGER = poolManager;
-        IMPLEMENTATION = address(new SkateAccount(morpho, this));
+        IMPLEMENTATION = address(new SkateAccount(morpho, this, moves));
         owner = owner_;
         feeRecipient = feeRecipient_;
         emit OwnershipTransferred(address(0), owner_);
@@ -410,20 +411,21 @@ contract SkateAccountFactory is ISkateAccountFactory {
         }
     }
 
-    /// @notice For a move into the calling account on `mp` from `source`: reverts unless the market is listed and
-    /// `source` is `owner_`'s wallet or `owner_`'s account on an older version this factory accepts. Returns the fee on
-    /// the move (the fee in force from the wallet, none from an older account: it already paid) and whether the older
-    /// account had trims switched off there, which the move keeps.
-    function moveTerms(MarketParams calldata mp, address source, address owner_)
+    /// @notice For a move into the calling account's position on market `to`, from `source`'s position on market
+    /// `from`: reverts unless `to` is listed and `source` is `owner_`'s wallet, the calling account itself (a move
+    /// between two of its markets) or `owner_`'s account on an older version this factory accepts. Returns the fee on
+    /// the move (the fee in force on `to` from the wallet; none from a skate9 account: it already paid) and whether the
+    /// source account had trims switched off on `from`, which the move keeps.
+    function moveTerms(MarketParams calldata to, Id from, address source, address owner_)
         external
         view
         returns (uint256 fee, bool trimsOff)
     {
-        Id id = mp.id();
+        Id id = to.id();
         if (!marketConfig[id].listed) revert MarketNotListed();
         if (source == owner_) return (feeBps(id), false);
-        if (!isPredecessorAccount(source, owner_)) revert NotOwner();
-        try SkateAccount(source).trimsOff(id) returns (bool off) {
+        if (source != msg.sender && !isPredecessorAccount(source, owner_)) revert NotOwner();
+        try SkateAccount(source).trimsOff(from) returns (bool off) {
             trimsOff = off;
         } catch {}
     }

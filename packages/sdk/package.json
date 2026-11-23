@@ -11,6 +11,7 @@
     "test": "vitest run",
     "sync-deployments": "node scripts/sync-deployments.mjs",
     "smoke:testnet": "tsx scripts/testnet-smoke.ts",
+    "smoke:move": "tsx scripts/move-market-smoke.ts",
     "demo:seed": "tsx scripts/demo-seed.ts",
     "rates": "tsx scripts/rates.ts",
     "fee-sim": "tsx scripts/fee-sim.ts",

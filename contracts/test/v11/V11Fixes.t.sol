@@ -12,6 +12,7 @@ import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
 
 import {SkateAccount, Swap, ChunkParams, PreLiquidationParams} from "../../src/SkateAccount.sol";
+import {SkateAccountCore} from "../../src/SkateAccountCore.sol";
 import {SkateAccountFactory} from "../../src/SkateAccountFactory.sol";
 import {V9PoolGuardBase} from "../v9/V9PoolGuard.t.sol";
 
@@ -84,7 +85,7 @@ contract V11FixesTest is V9PoolGuardBase {
         (uint256 loanIn, uint256 borrow) = _next();
         Swap memory s = urBuy(fillIn(loanIn + borrow, orderOf(_id()).feeBps));
         vm.expectEmit(acct);
-        emit SkateAccount.OrderEnded(_id(), 3, reserve);
+        emit SkateAccountCore.OrderEnded(_id(), 3, reserve);
         vm.prank(keeper, keeper);
         assertEq(account().fillChunk(_id(), 1, s), 0, "ended, nothing bought");
         assertEq(orderOf(_id()).chunksLeft, 0);
@@ -180,7 +181,7 @@ contract V11FixesTest is V9PoolGuardBase {
 
     function _factoryWith(uint256 successorDelay, uint256 feeDelay) internal returns (SkateAccountFactory) {
         return new SkateAccountFactory(
-            d.morpho, address(this), treasury, address(0), successorDelay, feeDelay, d.uniswap.poolManager
+            d.morpho, address(this), treasury, address(0), successorDelay, feeDelay, d.uniswap.poolManager, movesImpl
         );
     }
 

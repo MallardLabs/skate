@@ -13,6 +13,7 @@ import {IOracle} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IOracle.so
 import {MorphoBalancesLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/periphery/MorphoBalancesLib.sol";
 import {Call} from "../lib/bundler3/src/interfaces/IBundler3.sol";
 import {SkateAccount, Swap, SignedAuthorization, PreLiquidationParams} from "../src/SkateAccount.sol";
+import {SkateAccountCore} from "../src/SkateAccountCore.sol";
 import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
 import {SkateBundles} from "./SkateBundles.sol";
 import {IPreLiquidationFactory} from "./SkateLeverage.t.sol";
@@ -122,7 +123,7 @@ contract SkateAccountTest is SkateAccountBase {
             market(NVDA).poolKey, address(d.usdg), SkateBundles.Bounds(0, 0), attacker, block.timestamp
         );
         vm.prank(user);
-        vm.expectRevert(abi.encodeWithSelector(SkateAccount.TooLittleReceived.selector, 0, p.minCollateralOut));
+        vm.expectRevert(abi.encodeWithSelector(SkateAccountCore.TooLittleReceived.selector, 0, p.minCollateralOut));
         factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
     }
 
@@ -152,7 +153,7 @@ contract SkateAccountTest is SkateAccountBase {
             data: abi.encodeCall(MockThief.swap, (address(d.usdg), afterFee(p.borrowAssets), attacker))
         });
         vm.prank(user);
-        vm.expectRevert(abi.encodeWithSelector(SkateAccount.TooLittleReceived.selector, 0, p.minCollateralOut));
+        vm.expectRevert(abi.encodeWithSelector(SkateAccountCore.TooLittleReceived.selector, 0, p.minCollateralOut));
         factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
     }
 
@@ -190,7 +191,7 @@ contract SkateAccountTest is SkateAccountBase {
         SkateAccount.OpenParams memory p = openArgs(10e18, 30_000, urSwap(address(d.usdg)));
         vm.warp(p.deadline + 1);
         vm.prank(user);
-        vm.expectRevert(SkateAccount.Expired.selector);
+        vm.expectRevert(SkateAccountCore.Expired.selector);
         factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
     }
 
@@ -204,7 +205,7 @@ contract SkateAccountTest is SkateAccountBase {
         p.borrowAssets = 5e18 * IOracle(market(NVDA).oracle).price() / 1e36; // oracle value of 5 NVDA
         p.minCollateralOut = 1;
         vm.prank(user);
-        vm.expectPartialRevert(SkateAccount.TooLittleReceived.selector);
+        vm.expectPartialRevert(SkateAccountCore.TooLittleReceived.selector);
         factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
     }
 
@@ -215,7 +216,7 @@ contract SkateAccountTest is SkateAccountBase {
         p.collateralToSell = type(uint256).max;
         p.minLoanOut = 0;
         vm.prank(user);
-        vm.expectPartialRevert(SkateAccount.TooLittleReceived.selector);
+        vm.expectPartialRevert(SkateAccountCore.TooLittleReceived.selector);
         account().reduce(p);
     }
 
@@ -225,10 +226,10 @@ contract SkateAccountTest is SkateAccountBase {
         openFirst(10e18, 30_000);
         SkateAccount.ReduceParams memory p = closeArgs(true);
         vm.prank(attacker);
-        vm.expectRevert(SkateAccount.NotOwner.selector);
+        vm.expectRevert(SkateAccountCore.NotOwner.selector);
         account().reduce(p);
         vm.prank(attacker);
-        vm.expectRevert(SkateAccount.NotOwner.selector);
+        vm.expectRevert(SkateAccountCore.NotOwner.selector);
         account().sweep(IERC20(address(d.usdg)));
     }
 
@@ -244,21 +245,21 @@ contract SkateAccountTest is SkateAccountBase {
 
     function test_callbacks_onlyFromMorphoDuringAnAction() public {
         openFirst(10e18, 30_000);
-        vm.expectRevert(SkateAccount.NotMorpho.selector);
+        vm.expectRevert(SkateAccountCore.NotMorpho.selector);
         account().onMorphoRepay(0, "");
         vm.prank(address(d.morpho));
-        vm.expectRevert(SkateAccount.UnexpectedCallback.selector);
+        vm.expectRevert(SkateAccountCore.UnexpectedCallback.selector);
         account().onMorphoSupplyCollateral(0, "");
     }
 
     function test_initializeOnlyOnce() public {
         openFirst(10e18, 30_000);
         vm.prank(address(factory));
-        vm.expectRevert(SkateAccount.AlreadyInitialized.selector);
+        vm.expectRevert(SkateAccountCore.AlreadyInitialized.selector);
         account().initialize(attacker);
         SkateAccount impl = SkateAccount(factory.IMPLEMENTATION());
         vm.prank(address(factory));
-        vm.expectRevert(SkateAccount.AlreadyInitialized.selector);
+        vm.expectRevert(SkateAccountCore.AlreadyInitialized.selector);
         impl.initialize(attacker);
     }
 
@@ -267,7 +268,7 @@ contract SkateAccountTest is SkateAccountBase {
         factory.setMarket(mp(), false, FEE_BPS);
         SkateAccount.OpenParams memory o = openArgs(1e18, 20_000, urSwap(address(d.usdg)));
         vm.prank(user);
-        vm.expectRevert(SkateAccount.MarketNotListed.selector);
+        vm.expectRevert(SkateAccountCore.MarketNotListed.selector);
         account().open(o);
 
         SkateAccount.ReduceParams memory p = closeArgs(true);

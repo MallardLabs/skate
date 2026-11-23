@@ -1,4 +1,4 @@
-import { collateralValue, toHuman, type ActivityItem, type ActivityKind } from "@skate/sdk";
+import { collateralValue, marketLabel, toHuman, type ActivityItem, type ActivityKind } from "@skate/sdk";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -40,7 +40,7 @@ const GROUP: Record<ActivityKind, ActivityFilter | null> = {
 };
 export const matchesFilter = (i: ActivityItem, f: ActivityFilter) => f === "all" || GROUP[i.kind] === f;
 
-/** What happened, in the row title. `{s}` is the market symbol. */
+/** What happened, in the row title. `{s}` is the market's name (marketLabel: "NVDA", "NVDA Galaxy"). */
 const LABELS: Record<ActivityKind, string> = {
   open: "Opened {s}",
   increase: "Increased {s}",
@@ -117,6 +117,19 @@ export function amountParts(i: ActivityItem, priceAt?: (block: bigint) => bigint
     parts.push({ text: `by ${shortAddr(l.liquidator)}`, wide: true });
     return parts;
   }
+  if (i.kind === "move" && i.marketMove) {
+    // A move between markets (v12): what left the old market, and how it fit the new one.
+    const mm = i.marketMove;
+    parts.push({ text: `${fmtToken(mm.collateral, dec, 4)} ${sym}` });
+    if (mm.debt > 0n) parts.push({ text: `${fmtToken(mm.debt, loan.decimals, 2)} ${loan.symbol} debt` });
+    if (mm.sold > 0n) parts.push({ text: `sold ${fmtToken(mm.sold, dec, 4)} ${sym} for ${fmtToken(mm.received, loan.decimals, 2)} ${loan.symbol}` });
+    if (mm.pulledLoan > 0n) parts.push({ text: `${fmtToken(mm.pulledLoan, loan.decimals, 2)} ${loan.symbol} paid down` });
+    if (mm.pulledCollateral > 0n) parts.push({ text: `${fmtToken(mm.pulledCollateral, dec, 4)} ${sym} added` });
+    if (i.fee) parts.push({ text: `${fmtToken(i.fee, loan.decimals, 2)} ${loan.symbol} fee`, wide: true });
+    if (i.feeCollateral) parts.push({ text: `${fmtToken(i.feeCollateral, dec, 4)} ${sym} fee`, wide: true });
+    if (i.fromMarket) parts.push({ text: `from ${marketLabel(i.fromMarket)}`, wide: true });
+    return parts;
+  }
   if (i.kind === "move") {
     // Nothing traded: the same collateral and debt, now held by the account.
     parts.push({ text: `${fmtToken(abs(i.collateralDelta), dec, 4)} ${sym}` });
@@ -151,10 +164,18 @@ export function ActivityRow({
   priceAt?: (block: bigint) => bigint | undefined;
 }) {
   const sym = i.market?.symbol;
+  const name = i.market ? marketLabel(i.market) : "";
   const liquidated = i.kind === "liquidation";
   const Badge = BADGE[i.kind];
   const label = (sym && isYieldMarket(sym) && LOOP_LABELS[i.kind]) || LABELS[i.kind];
-  const base = i.kind === "authorize" ? (i.authorized === false ? "Turned off Morpho's adapter" : "Allowed Morpho's adapter") : label.replace("{s}", sym ?? "");
+  const base =
+    i.kind === "authorize"
+      ? i.authorized === false
+        ? "Turned off Morpho's adapter"
+        : "Allowed Morpho's adapter"
+      : i.kind === "move" && i.marketMove
+        ? `Moved to ${name}`
+        : label.replace("{s}", name);
   // A chunk order: "Opened NVDA in 4 chunks", or where it stopped if it didn't finish, and the deposit that came back.
   const c = i.chunks;
   const back = c?.refunded && i.market ? `, ${fmtUsd(toHuman(c.refunded, i.market.loan.decimals))} returned` : "";

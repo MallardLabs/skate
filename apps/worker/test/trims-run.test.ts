@@ -294,16 +294,11 @@ describe("each run's summary, in KEEPER KV and to the operator (B:L-2)", () => {
       pages: { read: 1, total: 1 },
       skipped: [{ symbol: 'syrupUSDG', reason: 'snapshot failed' }],
     });
-    expect(saved.factories).toEqual([
-      { version: 11, accounts: 1 },
-      { version: 10, accounts: 0 },
-      { version: 9, accounts: 0 },
-      { version: 8, accounts: 0 },
-      { version: 7.1, accounts: 0 },
-      { version: 7, accounts: 0 },
-      { version: 6, accounts: 0 },
-      { version: 5, accounts: 0 },
-    ]);
+    // Every factory trims read, newest first, as the file has them: current and previous, then older ones from v5.
+    const trimmed = [s.d.accounts!, s.d.previousAccounts!, ...s.d.olderAccounts.filter((a) => a.version >= 5)];
+    expect(saved.factories).toEqual(trimmed.map((a, i) => ({ version: a.version, accounts: i === 0 ? 1 : 0 })));
+    expect(saved.factories.map((f: { version: number }) => f.version)).toEqual(expect.arrayContaining([5, 6, 7, 7.1, 8, 9, 10]));
+    expect(saved.factories.map((f: { version: number }) => f.version)).not.toContain(4);
   });
 
   it('tells the operator about a short trim, a previous factory with no accounts and a failed snapshot, once an hour', async () => {

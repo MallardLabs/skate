@@ -1,4 +1,4 @@
-import type { MarketSnapshot, SkateMarket, VenueFunding } from "@skate/sdk";
+import { marketKey, type MarketSnapshot, type SkateMarket, type VenueFunding } from "@skate/sdk";
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "../../lib/cn";
@@ -32,7 +32,8 @@ export function TradeWidget({
   markets: SkateMarket[];
   snaps: Record<string, MarketSnapshot> | undefined;
   funding: Record<string, VenueFunding[]> | undefined;
-  onSelectMarket: (symbol: string) => void;
+  /** Called with the picked market's key. */
+  onSelectMarket: (key: string) => void;
   onCompare: () => void;
 }) {
   const pill = useRef<HTMLButtonElement>(null);
@@ -79,10 +80,10 @@ export function TradeWidget({
         markets={markets}
         snaps={snaps}
         funding={funding}
-        current={t.market.symbol}
+        current={marketKey(t.market)}
         onBack={toForm}
         onSelect={(s) => {
-          if (s !== t.market.symbol && !runner.running) runner.reset();
+          if (s !== marketKey(t.market) && !runner.running) runner.reset();
           onSelectMarket(s);
           toForm();
         }}

@@ -6,6 +6,8 @@ import {IMorpho, MarketParams, Id, Position} from "../../lib/bundler3/lib/morpho
 import {IOracle} from "../../lib/bundler3/lib/morpho-blue/src/interfaces/IOracle.sol";
 
 import {SkateAccount, SignedAuthorization, PreLiquidationParams} from "../../src/SkateAccount.sol";
+import {SkateAccountCore} from "../../src/SkateAccountCore.sol";
+import {SkateAccountMoves} from "../../src/SkateAccountMoves.sol";
 import {SkateAccountFactory} from "../../src/SkateAccountFactory.sol";
 import {IPreLiquidationFactory} from "../SkateLeverage.t.sol";
 import {IPreLiquidate} from "../SkateAccountBase.sol";
@@ -35,13 +37,13 @@ contract V9ReviewT4Moves is SkateAccountV5Base {
         SignedAuthorization memory stray = _signed(upk, user, b, true, d.morpho.nonce(user));
 
         vm.prank(user);
-        vm.expectRevert(SkateAccount.NotAuthorized.selector);
-        SkateAccount(b).migrate(mp(), acct, stray, _empty(), 100);
+        vm.expectRevert(SkateAccountCore.NotAuthorized.selector);
+        SkateAccountMoves(b).migrate(mp(), acct, stray, _empty(), 100);
         assertFalse(d.morpho.isAuthorized(user, b), "no grant over the wallet");
 
         // Honest control: the same move without it lands.
         vm.prank(user);
-        SkateAccount(b).migrate(mp(), acct, _empty(), _empty(), 100);
+        SkateAccountMoves(b).migrate(mp(), acct, _empty(), _empty(), 100);
         assertEq(pos(NVDA, acct).collateral, 0);
         assertFalse(d.morpho.isAuthorized(user, b));
     }
@@ -55,8 +57,8 @@ contract V9ReviewT4Moves is SkateAccountV5Base {
         SignedAuthorization memory allow = _signed(pk, w, a, true, n);
         SignedAuthorization memory fakeRevoke = _signed(pk, w, a, true, n + 1);
         vm.prank(w);
-        vm.expectRevert(SkateAccount.RevokeFailed.selector);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, fakeRevoke, 100)));
+        vm.expectRevert(SkateAccountCore.RevokeFailed.selector);
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, allow, fakeRevoke, 100)));
         assertFalse(d.morpho.isAuthorized(w, a));
         assertGt(pos(NVDA, w).borrowShares, 0, "nothing moved");
     }
@@ -106,7 +108,7 @@ contract V9ReviewT4Moves is SkateAccountV5Base {
         factory.setSuccessor(address(next));
         assertTrue(factory.namesSuccessor(b));
         vm.prank(attacker);
-        vm.expectRevert(SkateAccount.NotOwner.selector);
+        vm.expectRevert(SkateAccountCore.NotOwner.selector);
         account().revokeSuccessor();
         assertTrue(d.morpho.isAuthorized(acct, b));
     }
@@ -128,7 +130,7 @@ contract V9ReviewT4Moves is SkateAccountV5Base {
         next.setGuard(m2, testGuard(m2, 1e6), market(MSTR).poolKey);
         next.setMarket(m2, true, FEE_BPS);
         vm.prank(user);
-        SkateAccount(b).migrate(mp(), acct, _empty(), _empty(), 100);
+        SkateAccountMoves(b).migrate(mp(), acct, _empty(), _empty(), 100);
 
         (SkateAccountFactory hotfix,) = _nextVersion();
         factory.setSuccessor(address(hotfix));
@@ -136,20 +138,21 @@ contract V9ReviewT4Moves is SkateAccountV5Base {
         account().revokeSuccessor();
 
         vm.prank(user);
-        vm.expectRevert(SkateAccount.NotAuthorized.selector);
-        SkateAccount(b).migrate(m2, acct, _empty(), _empty(), 100);
+        vm.expectRevert(SkateAccountCore.NotAuthorized.selector);
+        SkateAccountMoves(b).migrate(m2, acct, _empty(), _empty(), 100);
         vm.prank(user);
-        vm.expectRevert(SkateAccount.NotSuccessor.selector);
+        vm.expectRevert(SkateAccountCore.NotSuccessor.selector);
         account().authorizeSuccessor(b);
         assertEq(pos(MSTR, acct).collateral, amt, "second market left behind");
     }
 
     /* A:H585 variant */
 
-    // A:H585 (note e): the new account already holds a position on the market with trims on; a move from an older
-    // account with trims off switches them off for the whole position, revoking the trimmer, without the owner acting
-    // on the new account.
-    function test_RV_AH585_trimsOffOverridesExistingPositionTrims() public {
+    // A:H585 (note e): the new account already holds a position on the market with trims on. Up to v11 a move from an
+    // older account with trims off switched them off for the whole position without the owner acting on the new
+    // account. Since v12 (review L-3) the choice carries over only onto an empty market, so the trims the owner has on
+    // the new account's own position stay on for the combined position.
+    function test_RV_AH585_trimsOffKeepsExistingPositionTrims() public {
         address pl = _listTrims();
         openFirst(10e18, 30_000);
         vm.prank(user);
@@ -168,10 +171,10 @@ contract V9ReviewT4Moves is SkateAccountV5Base {
         assertEq(SkateAccount(b).trimmer(_id()), pl, "the new account's own position has trims");
 
         vm.prank(user);
-        SkateAccount(b).migrate(mp(), acct, _empty(), _empty(), 100);
-        assertTrue(SkateAccount(b).trimsOff(_id()));
-        assertEq(SkateAccount(b).trimmer(_id()), address(0));
-        assertFalse(d.morpho.isAuthorized(b, pl), "trims switched off for the combined position");
+        SkateAccountMoves(b).migrate(mp(), acct, _empty(), _empty(), 100);
+        assertFalse(SkateAccount(b).trimsOff(_id()));
+        assertEq(SkateAccount(b).trimmer(_id()), pl);
+        assertTrue(d.morpho.isAuthorized(b, pl), "trims stay on for the combined position");
     }
 
     /* The real next move: a v8 account into a v9 one (A:H585, B:L-15 / A:H584 residual) */
@@ -223,7 +226,7 @@ contract V9ReviewT4Moves is SkateAccountV5Base {
         old.authorizeSuccessor(acct);
 
         vm.prank(user);
-        account().migrate(mp(), address(old), _empty(), _empty(), 100);
+        SkateAccountMoves(acct).migrate(mp(), address(old), _empty(), _empty(), 100);
         assertEq(pos(NVDA, address(old)).borrowShares, 0, "moved");
         assertEq(pos(NVDA, acct).collateral, 10e18, "moved free from an older account");
         assertTrue(account().trimsOff(_id()), "v8 trims-off kept");
@@ -234,7 +237,7 @@ contract V9ReviewT4Moves is SkateAccountV5Base {
         vm.prank(guardian);
         v8.setSuccessor(address(0));
         vm.prank(attacker);
-        vm.expectRevert(SkateAccount.NotOwner.selector);
+        vm.expectRevert(SkateAccountCore.NotOwner.selector);
         old.revokeSuccessor();
         assertTrue(d.morpho.isAuthorized(address(old), acct), "only the owner's revokeSuccessor ends it");
         vm.prank(user);

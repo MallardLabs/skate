@@ -9,6 +9,7 @@ import {
   deployments,
   feedAbi,
   irmAbi,
+  marketKey,
   morphoAbi,
   oracleAbi,
   poolManagerAbi,
@@ -40,7 +41,7 @@ import {
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { FEED_ABI, MARKET_MAKER_ABI } from '../src/keeper/config';
-import { MORPHO_RATES_ABI } from '../src/rates/config';
+import { MOCK_TOKEN_ABI, MORPHO_RATES_ABI } from '../src/rates/config';
 import { SPARK_VAULT_ABI } from '../src/vaults/run';
 
 export const KEEPER_PK = `0x${'11'.repeat(32)}` as Hex;
@@ -78,6 +79,7 @@ const READ_ABI = [
   ...accountAbi,
   ...v4QuoterAbi,
   ...MARKET_MAKER_ABI,
+  ...MOCK_TOKEN_ABI,
   ...EXTRA,
 ] as Abi;
 /** Each read's ABI item by selector, the first of a name winning: decoding against the whole merged ABI hashes it all. */
@@ -109,6 +111,43 @@ export function testDeployment(o: { current?: number; previous?: number } = {}):
   };
 }
 
+/** A market's id in the SDK's testnet deployment by key, or `fallback` while the file doesn't list it yet. */
+const testnetId = (key: string, fallback: Hex) => (deployments[46630]!.markets.find((m) => marketKey(m) === key)?.id ?? fallback) as Hex;
+/** Ids of the v12 curated markets in curatedDeployment: AddCuratorMarkets' real ones once the SDK lists them. */
+export const GALAXY_ID = testnetId('NVDA-galaxy', `0x${'9a'.repeat(32)}`);
+export const THESIS_ID = testnetId('NVDA-thesis', `0x${'7e'.repeat(32)}`);
+/** Their Robinhood Chain mainnet counterparts (SDK mainnet.ts). */
+export const MAINNET_GALAXY_ID = '0xf5ff7d546af5e72f3912d2aa723088fd0bf66fddc158714995637714d9db6e4c' as Hex;
+export const MAINNET_THESIS_ID = '0xaa5c15428a5532e10f6ef598ff1bfcaffe41f3c3b37247399adb35a1cb5702e2' as Hex;
+
+/**
+ * The testnet deployment after v12's AddCuratorMarkets: NVDA-galaxy (LLTV 62.5%) and NVDA-thesis (38.5%), on NVDA's
+ * token, oracle, feed and pool, beside NVDA (77%). Accounts on v12 unless `current` says otherwise. The SDK's file
+ * lists both since the v12 release; one it doesn't list yet is added here, with no trim contract.
+ */
+export function curatedDeployment(o: { current?: number; previous?: number } = {}): SkateDeployment {
+  const d = testDeployment({ current: 12, ...o });
+  const nvda = d.markets.find((m) => marketKey(m) === 'NVDA')!;
+  const listed = new Set(d.markets.map(marketKey));
+  const curated = (key: string, curator: string, id: Hex, lltv: bigint): SkateMarket => ({
+    ...nvda,
+    key,
+    curator,
+    id,
+    params: { ...nvda.params, lltv },
+    preLiquidation: null,
+  });
+  return {
+    ...d,
+    markets: [
+      ...d.markets,
+      ...[curated('NVDA-galaxy', 'Galaxy', GALAXY_ID, 625n * 10n ** 15n), curated('NVDA-thesis', 'Thesis', THESIS_ID, 385n * 10n ** 15n)].filter(
+        (m) => !listed.has(marketKey(m)),
+      ),
+    ],
+  };
+}
+
 export const acct = (n: number) => `0x${n.toString(16).padStart(40, '0')}` as Address;
 
 export interface FakeFactory {
@@ -121,15 +160,15 @@ export interface FakeFactory {
   sessionClosed?: boolean;
   /** v10: when the holiday calendar runs out (default the end of 2027's); null: the read fails. */
   calendarEnd?: bigint | null;
-  /** Market symbol → what trimmerFor answers (default: the market's pin). */
+  /** Market key → what trimmerFor answers (default: the market's pin). */
   trimmerFor?: Record<string, Address>;
-  /** Market symbol → listed (default true). */
+  /** Market key → listed (default true). */
   listed?: Record<string, boolean>;
   /** accountCount and accountsPage revert. */
   unreadable?: boolean;
   /** accountsPage reverts for a start at or past this index. */
   failPagesFrom?: number;
-  /** v11: market symbols whose guard now names another pool than their orders were placed under (checkFill false). */
+  /** v11: market keys whose guard now names another pool than their orders were placed under (checkFill false). */
   poolReplaced?: Set<string>;
 }
 
@@ -162,17 +201,30 @@ export interface FakeState {
   trimmer: Map<string, Address>;
   /** lc account → its live orders. */
   orders: Map<string, { id: Hex; order: Record<string, unknown> }[]>;
+  /** Oracle prices by collateral symbol: markets on one collateral share their oracle. */
   prices: Record<string, bigint>;
+  /** Collateral symbols whose oracle reverts. */
   revertPrice: Set<string>;
-  /** Market symbol → the factory's checkOpen revert (e.g. 'PricePaused'). */
+  /** Market key → the factory's checkOpen revert (e.g. 'PricePaused', 'MarketNotListed'). */
   checkOpenError: Record<string, string>;
-  /** Market symbols whose checkOpen and guardOf reads fail (an RPC's internal error, no revert). */
+  /** Market keys whose checkOpen and guardOf reads fail (an RPC's internal error, no revert). */
   failCheckOpen: Set<string>;
   failGuard: Set<string>;
-  /** Market symbols whose Morpho totals (market(id)) can't be read: their whole snapshot fails. */
+  /** Market keys whose Morpho totals (market(id)) can't be read: their whole snapshot fails. */
   failMarket: Set<string>;
-  /** Market symbol → a fee change the factory has scheduled (marketConfig's nextFeeBps from nextFeeFrom, unix s). */
+  /** Market key → a fee change the factory has scheduled (marketConfig's nextFeeBps from nextFeeFrom, unix s). */
   nextFee: Record<string, { bps: number; from: number }>;
+  /**
+   * Morpho totals by market id (lowercase), testnet's or mainnet's: [supply, supply shares, borrow, borrow shares,
+   * lastUpdate, fee]. Default: 10M supplied, 1M borrowed, shares at 1e6 per asset, booked `marketAge` ago.
+   */
+  totals: Map<string, readonly bigint[]>;
+  /** Mainnet markets' params (idToMarketParams) by id (lowercase). */
+  mainnetParams: Map<string, { loanToken: Address; collateralToken: Address; oracle: Address; irm: Address; lltv: bigint }>;
+  /** `${lc token}:${lc account}` the mock token lets mint. */
+  minters: Set<string>;
+  /** `${lc token}:${lc account}` → a balance of a token other than USDG. */
+  balances: Map<string, bigint>;
   /** How long ago every market's totals were last booked (seconds; default 0, at `now`). */
   marketAge: bigint;
   usdg: Map<string, bigint>;
@@ -251,6 +303,10 @@ export function fakeState(d: SkateDeployment): FakeState {
     failGuard: new Set(),
     failMarket: new Set(),
     nextFee: {},
+    totals: new Map(),
+    mainnetParams: new Map(),
+    minters: new Set(),
+    balances: new Map(),
     marketAge: 0n,
     usdg: new Map([[lc(KEEPER), 10n ** 12n]]),
     eth: new Map([[lc(KEEPER), 10n ** 16n]]),
@@ -281,7 +337,8 @@ export function addAccount(s: FakeState, account: Address, which: 'current' | 'p
   s.code.add(lc(account));
 }
 
-export const marketOf = (s: FakeState, symbol: string) => s.d.markets.find((m) => m.symbol === symbol)!;
+/** The market with key `key` (every market from before v12 has its symbol for its key). */
+export const marketOf = (s: FakeState, key: string) => s.d.markets.find((m) => marketKey(m) === key)!;
 
 /** The fields of a chunk order, as liveOrders returns them; the version's own ones are filled in by addOrder. */
 export interface FakeOrder {
@@ -330,7 +387,7 @@ export function addOrder(s: FakeState, account: Address, symbol: string, o: Part
 /** A position at `ltvBps` of its collateral's value (borrow shares at 1e6 per asset unit, as the fake market has). */
 export function setPosition(s: FakeState, symbol: string, account: Address, collateral: bigint, ltvBps: bigint): void {
   const m = marketOf(s, symbol);
-  const value = (collateral * s.prices[symbol]!) / 10n ** 36n;
+  const value = (collateral * s.prices[m.symbol]!) / 10n ** 36n;
   const debt = (value * ltvBps) / 10_000n;
   s.positions.set(`${lc(m.id)}:${lc(account)}`, [0n, debt * 10n ** 6n, collateral]);
 }
@@ -395,10 +452,13 @@ function answer(s: FakeState, to: string, data: Hex, liar: Liar | undefined, url
   const lied = liar?.(functionName, lc(to), args);
   if (lied) return r(lied.value);
   const a = args as readonly unknown[] | undefined;
-  const market = (x: unknown) =>
-    typeof x === 'string'
-      ? s.d.markets.find((m) => lc(m.id) === lc(x))
-      : s.d.markets.find((m) => lc(m.collateral.address) === lc((x as { collateralToken: string }).collateralToken));
+  // By id, or by params: their collateral and LLTV, as markets on one collateral differ by LLTV (v12's curated ones).
+  const market = (x: unknown) => {
+    if (typeof x === 'string') return s.d.markets.find((m) => lc(m.id) === lc(x));
+    const p = x as { collateralToken: string; lltv: bigint };
+    return s.d.markets.find((m) => lc(m.collateral.address) === lc(p.collateralToken) && m.params.lltv === p.lltv);
+  };
+  const keyOf = (x: unknown) => marketKey(market(x)!);
   const fac = s.factories.get(lc(to));
   switch (functionName) {
     case 'accountCount':
@@ -425,8 +485,8 @@ function answer(s: FakeState, to: string, data: Hex, liar: Liar | undefined, url
       return r(fac?.keeper ?? ZERO);
     case 'checkFill': {
       if (!fac || fac.version < 11) throw new Revert();
-      const symbol = market(a![0])!.symbol;
-      return r((fac.listed?.[symbol] ?? true) && !fac.poolReplaced?.has(symbol));
+      const key = keyOf(a![0]);
+      return r((fac.listed?.[key] ?? true) && !fac.poolReplaced?.has(key));
     }
     case 'sessionClosed':
       if (!fac || fac.version < 9) throw new Revert();
@@ -436,10 +496,19 @@ function answer(s: FakeState, to: string, data: Hex, liar: Liar | undefined, url
       if (fac.calendarEnd === null) throw new RpcError(-32603, 'internal error');
       return r(fac.calendarEnd ?? 1_829_700_000n);
     case 'isListed':
-      return r(fac?.listed?.[market(a![0])!.symbol] ?? true);
-    case 'market':
-      if (s.failMarket.has(market(a![0])?.symbol ?? '')) throw new RpcError(-32603, 'internal error');
-      return r([10n ** 13n, 10n ** 19n, 10n ** 12n, 10n ** 18n, s.now - s.marketAge, 0n]);
+      return r(fac?.listed?.[keyOf(a![0])] ?? true);
+    case 'market': {
+      const m = market(a![0]);
+      if (m && s.failMarket.has(marketKey(m))) throw new RpcError(-32603, 'internal error');
+      return r(s.totals.get(lc(a![0] as string)) ?? [10n ** 13n, 10n ** 19n, 10n ** 12n, 10n ** 18n, s.now - s.marketAge, 0n]);
+    }
+    case 'idToMarketParams': {
+      const p = s.mainnetParams.get(lc(a![0] as string)) ?? market(a![0])?.params;
+      if (!p) throw new Revert();
+      return r([p.loanToken, p.collateralToken, p.oracle, p.irm, p.lltv]);
+    }
+    case 'isMinter':
+      return r(s.minters.has(`${lc(to)}:${lc(a![0] as string)}`));
     case 'price': {
       const m = s.d.markets.find((x) => lc(x.params.oracle) === lc(to))!;
       if (s.revertPrice.has(m.symbol)) throw new Revert();
@@ -467,13 +536,13 @@ function answer(s: FakeState, to: string, data: Hex, liar: Liar | undefined, url
     case 'feeBps':
       return r(10);
     case 'marketConfig': {
-      const m = market(a![0])!;
-      const next = s.nextFee[m.symbol];
-      return r([fac?.listed?.[m.symbol] ?? true, 10, next?.bps ?? 0, next?.from ?? 0, true]);
+      const key = keyOf(a![0]);
+      const next = s.nextFee[key];
+      return r([fac?.listed?.[key] ?? true, 10, next?.bps ?? 0, next?.from ?? 0, true]);
     }
     case 'trimmerFor': {
       const m = market(a![0])!;
-      return r(fac?.trimmerFor?.[m.symbol] ?? m.preLiquidation ?? ZERO);
+      return r(fac?.trimmerFor?.[marketKey(m)] ?? m.preLiquidation ?? ZERO);
     }
     case 'preLiquidationOf': {
       const m = market(a![0])!;
@@ -485,16 +554,16 @@ function answer(s: FakeState, to: string, data: Hex, liar: Liar | undefined, url
       return r({ preLltv: lltv - 3n * 10n ** 16n, preLCF1: WAD / 20n, preLCF2: WAD / 5n, preLIF1: (101n * WAD) / 100n, preLIF2: (102n * WAD) / 100n, preLiquidationOracle: m.params.oracle });
     }
     case 'checkOpen': {
-      const m = market(a![0])!;
-      if (s.failCheckOpen.has(m.symbol)) throw new RpcError(-32603, 'internal error');
-      const err = s.checkOpenError[m.symbol];
+      const key = keyOf(a![0]);
+      if (s.failCheckOpen.has(key)) throw new RpcError(-32603, 'internal error');
+      const err = s.checkOpenError[key];
       if (err) throw new Revert(encodeErrorResult({ abi: accountFactoryAbi, errorName: err } as never));
       return r(0);
     }
     case 'guardOf': {
       const version = fac?.version ?? 8;
       const m = market(a![0])!;
-      if (s.failGuard.has(m.symbol)) throw new RpcError(-32603, 'internal error');
+      if (s.failGuard.has(marketKey(m))) throw new RpcError(-32603, 'internal error');
       const g = { maxAge: [86_400, 0, 0, 0], maxPremiumBps: 100, minChunk: 10n ** 6n, poolId: `0x${'00'.repeat(32)}` };
       const session = m.symbol === 'NVDA' || m.symbol === 'MSTR';
       return r(version >= 9 ? { ...g, session, pauseProbe: false } : g, factoryAbiOf(version));
@@ -522,6 +591,7 @@ function answer(s: FakeState, to: string, data: Hex, liar: Liar | undefined, url
     }
     case 'balanceOf':
       if (lc(to) === lc(s.d.usdg)) return r(s.usdg.get(lc(a![0] as string)) ?? 0n);
+      if (s.balances.has(`${lc(to)}:${lc(a![0] as string)}`)) return r(s.balances.get(`${lc(to)}:${lc(a![0] as string)}`)!);
       if (lc(a![0] as string) === lc(KEEPER)) return r(s.vaultShares);
       return r(10n ** 15n);
     case 'allowance':
@@ -642,6 +712,9 @@ function apply(s: FakeState, tx: SentTx): void {
   } else if (tx.fn === 'mint' && lc(tx.to) === lc(s.d.usdg)) {
     const to = lc(tx.args[0] as string);
     s.usdg.set(to, (s.usdg.get(to) ?? 0n) + (tx.args[1] as bigint));
+  } else if (tx.fn === 'mint') {
+    const k = `${lc(tx.to)}:${lc(tx.args[0] as string)}`;
+    s.balances.set(k, (s.balances.get(k) ?? 0n) + (tx.args[1] as bigint));
   }
 }
 

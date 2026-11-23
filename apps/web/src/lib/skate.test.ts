@@ -8,6 +8,7 @@ import {
   deployments,
   getMarket,
   holdersOf,
+  marketKey,
   morphoAbi,
   predictAccount,
   usdToOraclePrice,
@@ -86,7 +87,7 @@ describe("one row per holder (A:F-04, B:L-17)", () => {
     const views = toViews([market(mstr, holding(ref("current"), 0n, 0n, 10), [holding(ref("previous"), 3n * E18, 200_000_000n, 0)])]);
     expect(views[0]!.current.key).toBe("MSTR");
     expect(openViews(views).map((v) => v.key)).toEqual(["MSTR:previous"]);
-    expect(openViews(views)[0]!.holder).toMatchObject({ kind: "account", previous: true, version: 10 });
+    expect(openViews(views)[0]!.holder).toMatchObject({ kind: "account", previous: true, version: d.previousAccounts!.version });
   });
 
   it("keys older accounts by version, and keeps each holder's own fee (B:I-3, A:H671)", () => {
@@ -143,8 +144,8 @@ describe("what each holder can do here (B:L-18, A:H672, A:H675)", () => {
     const { feeOptions } = await import("./skate");
     const [m] = toViews([market(nvda, holding(ref("current"), E18, 0n, 10), [holding(ref("previous"), E18, 0n, 25), holding(ref("older", 6), E18, 0n, null), holding(ref("wallet"), E18, 0n, 0)])]);
     expect([m!.current, ...m!.others].map((v) => feeOptions(v))).toEqual([
-      { tradeFeeBps: 10, accountVersion: 11 },
-      { tradeFeeBps: 25, accountVersion: 10 },
+      { tradeFeeBps: 10, accountVersion: d.accounts!.version },
+      { tradeFeeBps: 25, accountVersion: d.previousAccounts!.version },
       { tradeFeeBps: 0, accountVersion: 6 },
       { tradeFeeBps: 0 },
     ]);
@@ -435,9 +436,12 @@ describe("one market that can't be read or priced doesn't hide the others (2026-
     const reads = await readMarkets(fakeChain({ oracleReverts: ["NVDA"], rpcFails: ["MSTR"] }).client, d);
     expect(reads.unpriced.NVDA).toMatchObject({ priceUnavailable: true, oraclePrice: null, priceError: "oracleReverted" });
     expect(reads.priced.NVDA).toBeUndefined();
+    // Every market on NVDA's oracle (the curators' NVDA markets share it) has no price; the rest are priced.
+    const onOracle = d.markets.filter((m) => m.params.oracle === nvda.params.oracle).map((m) => marketKey(m));
+    expect(Object.keys(reads.unpriced).sort()).toEqual([...onOracle].sort());
     expect(reads.failed).toEqual(["MSTR"]);
     expect(reads.priced.cbBTC!.oraclePrice).toBeGreaterThan(0n);
-    expect(Object.keys(reads.priced)).toHaveLength(d.markets.length - 2);
+    expect(Object.keys(reads.priced)).toHaveLength(d.markets.length - 1 - onOracle.length);
   });
 
   it("keeps a market's last snapshot while a read of it fails, and says it failed", async () => {
@@ -557,5 +561,19 @@ describe("fills and opens say when what holds them couldn't be checked (2026-10-
     expect(gateWords({ ...base, sessionClosed: true, resumesIn: "1h 0m" }).fills).toBe("Fills resume in 1h 0m.");
     expect(gateWords({ ...base, sequencer: { fill: false, down: true } }).opens).toBe("Chain is behind. Prices may lag.");
     expect(gateWords({ ...base, sessionClosed: false, sequencer: { fill: true, down: false } })).toEqual({ fills: null, opens: null });
+  });
+});
+
+describe("snapshots are kept by market key, so markets that share a collateral don't overwrite each other (v12)", () => {
+  it("reads NVDA, NVDA Galaxy and NVDA Thesis as three markets", async () => {
+    const { readMarkets, marketReadNotice } = await import("./skate");
+    const { dV12, galaxy } = await import("./curated.testkit");
+    const r = await readMarkets(fakeChain().client, dV12);
+    expect(Object.keys(r.priced)).toEqual(expect.arrayContaining(["NVDA", "NVDA-galaxy", "NVDA-thesis"]));
+    expect(r.priced["NVDA-galaxy"]!.market).toBe(galaxy);
+    expect(r.priced.NVDA!.market.key ?? r.priced.NVDA!.market.symbol).toBe("NVDA");
+    // A failed read names the market by its label.
+    expect(marketReadNotice(galaxy, { ...r, failed: ["NVDA-galaxy"] })).toEqual({ lead: "Couldn't read NVDA Galaxy. Retrying." });
+    expect(marketReadNotice(galaxy, r)).toBeNull();
   });
 });

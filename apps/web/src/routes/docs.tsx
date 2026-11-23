@@ -1,4 +1,4 @@
-import { representativeFunding } from "@skate/sdk";
+import { marketKey, representativeFunding } from "@skate/sdk";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { m } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
@@ -43,7 +43,7 @@ function useDocsNumbers(): DocsNumbers {
   const { deployment } = useNetwork();
   const snaps = useSnapshots();
   const funding = useFunding();
-  const market = deployment?.markets.find((mk) => mk.symbol === "NVDA");
+  const market = deployment?.markets.find((mk) => marketKey(mk) === "NVDA");
   const snap = snaps.data?.NVDA;
   return useMemo(() => {
     const lltv = market ? Number(market.params.lltv) / 1e18 : EXAMPLE.lltv;

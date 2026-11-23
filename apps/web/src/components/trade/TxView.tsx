@@ -114,7 +114,7 @@ export function TxView({
           )}
         </p>
         <div className="mt-7 grid w-full grid-cols-2 gap-2">
-          <Link to="/portfolio" search={{ m: info.symbol }} className={buttonClass("primary", "lg", "px-3")}>
+          <Link to="/portfolio" search={{ m: info.key }} className={buttonClass("primary", "lg", "px-3")}>
             View position
           </Link>
           {info.loop ? (

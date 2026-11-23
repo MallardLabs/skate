@@ -1,5 +1,7 @@
 import {
   leverageLimits,
+  marketKey,
+  marketLabel,
   oracleAmountOut,
   worstCaseEquityLossBps,
   type MarketSnapshot,
@@ -156,8 +158,8 @@ export function MarketCards({
   return (
     <ul className="flex flex-col gap-3">
       {sortMarkets(deployment.markets).map((mk, i) => (
-        <m.li key={mk.symbol} {...rise} transition={{ ...rise.transition, delay: i * 0.04 }}>
-          <MarketCard market={mk} snap={snaps?.[mk.symbol]} explorer={explorer} stockOpen={isUsEquityOpen(now)} />
+        <m.li key={marketKey(mk)} {...rise} transition={{ ...rise.transition, delay: i * 0.04 }}>
+          <MarketCard market={mk} snap={snaps?.[marketKey(mk)]} explorer={explorer} stockOpen={isUsEquityOpen(now)} />
         </m.li>
       ))}
     </ul>
@@ -187,7 +189,7 @@ function MarketCard({
       <header className="flex items-center gap-3">
         <AssetMark symbol={market.symbol} size={36} />
         <div className="min-w-0 flex-1">
-          <h3 className="text-[15px] font-semibold">{market.symbol}</h3>
+          <h3 className="text-[15px] font-semibold">{marketLabel(market)}</h3>
           <p className="truncate text-[13px] text-ink-3">
             {meta.fullName ?? meta.name}
             {meta.issuer ? `, from ${meta.issuer}` : ""}
@@ -271,7 +273,10 @@ function MarketCard({
 /* ---------- Rates ---------- */
 
 interface RateRow {
+  /** The market's key (marketKey): "NVDA", "NVDA-galaxy". */
   market: string;
+  /** A market mirroring mainnet's: that market's id. */
+  mirror?: string;
   borrowApy: number;
   targetApy: number | null;
   rateAtTargetApy: number;
@@ -319,9 +324,10 @@ export function RateTable({
       </div>
       <ul>
         {markets.map((mk) => {
-          const r = rates?.[mk.symbol];
-          const snap = snaps?.[mk.symbol];
-          const target = r?.targetApy ?? RATE_TARGETS[mk.symbol] ?? null;
+          // By market key: a curator's market on a shared asset has its own rate, and no target of the keeper's.
+          const r = rates?.[marketKey(mk)];
+          const snap = snaps?.[marketKey(mk)];
+          const target = r?.targetApy ?? RATE_TARGETS[marketKey(mk)] ?? null;
           const cells: [string, ReactNode][] = [
             ["Target", <span className="num font-semibold text-ink">{target === null ? "—" : pct1(target)}</span>],
             ["Borrow APY now", <AnimatedNumber value={snap?.borrowApy ?? r?.borrowApy ?? null} format={pct2} className="font-semibold text-ink" />],
@@ -329,10 +335,10 @@ export function RateTable({
             ["Rate at target", <AnimatedNumber value={r?.rateAtTargetApy ?? null} format={pct2} />],
           ];
           return (
-            <li key={mk.symbol} className={cn("border-b border-line py-3.5 last:border-b-0", cols)}>
+            <li key={marketKey(mk)} className={cn("border-b border-line py-3.5 last:border-b-0", cols)}>
               <span className="flex items-center gap-2.5 text-sm font-semibold">
                 <AssetMark symbol={mk.symbol} size={22} />
-                {mk.symbol}
+                {marketLabel(mk)}
               </span>
               <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2.5 sm:contents">
                 {cells.map(([label, value]) => (
@@ -365,7 +371,8 @@ export function KeeperBounds() {
 export function TargetCards({ markets }: { markets: SkateMarket[] }) {
   return (
     <ul className="grid gap-3 sm:grid-cols-2">
-      {markets.map((mk, i) => {
+      {/* The keeper's targets are its own markets', one per asset: a curator's market beside one has none. */}
+      {markets.filter((mk) => !mk.curator).map((mk, i) => {
         const why = WHY[mk.symbol];
         const target = RATE_TARGETS[mk.symbol];
         if (!why || target === undefined) return null;
@@ -490,14 +497,14 @@ function useBuyCost(markets: SkateMarket[], snaps: Record<string, MarketSnapshot
   const quoter = useQuoter();
   const { chainId } = useNetwork();
   return useQuery({
-    queryKey: [...skateKeys.all(chainId), "docs-buy-cost", markets.map((mk) => mk.symbol).join(",")],
+    queryKey: [...skateKeys.all(chainId), "docs-buy-cost", markets.map((mk) => marketKey(mk)).join(",")],
     enabled: !!quoter && !!snaps,
     staleTime: 60_000,
     refetchInterval: 60_000,
     queryFn: async () => {
       const out = await Promise.all(
         markets.map(async (mk) => {
-          const snap = snaps![mk.symbol];
+          const snap = snaps![marketKey(mk)];
           if (!snap || snap.oraclePrice <= 0n) return [mk.symbol, null] as const;
           try {
             const got = await quoter!.quote(mk.pool, mk.loan.address, impactIn(mk));
@@ -514,8 +521,9 @@ function useBuyCost(markets: SkateMarket[], snaps: Record<string, MarketSnapshot
 }
 
 export function PoolTable({ markets: all, snaps }: { markets: SkateMarket[]; snaps: Record<string, MarketSnapshot> | undefined }) {
-  // A vault market has no pool: it enters and exits through its vault, at the vault's rate.
-  const markets = all.filter((mk) => !mk.vault);
+  // A vault market has no pool: it enters and exits through its vault, at the vault's rate. Curators' markets on one
+  // asset trade through the same pool: it shows once.
+  const markets = all.filter((mk, i) => !mk.vault && all.findIndex((x) => x.symbol === mk.symbol) === i);
   const vaults = all.filter((mk) => mk.vault).map((mk) => mk.symbol);
   const cost = useBuyCost(markets, snaps);
   const cols = "sm:grid sm:grid-cols-[minmax(0,2fr)_repeat(5,minmax(0,1fr))] sm:items-center sm:gap-4";
@@ -531,7 +539,7 @@ export function PoolTable({ markets: all, snaps }: { markets: SkateMarket[]; sna
       </div>
       <ul>
         {markets.map((mk) => {
-          const snap = snaps?.[mk.symbol];
+          const snap = snaps?.[marketKey(mk)];
           const dev = snap && Number.isFinite(snap.poolDeviationBps) ? snap.poolDeviationBps / 10_000 : null;
           const depth = POOL_DEPTH_USD[mk.symbol];
           const cells: [string, ReactNode][] = [

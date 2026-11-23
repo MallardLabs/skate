@@ -34,6 +34,8 @@ export interface ApproveNeed {
   unlimited: boolean;
   /** Who pulls the tokens: the user's skate9 account, or GeneralAdapter1 for a wallet-held position. */
   spender: Address;
+  /** The step's hint, when the amount isn't simply exact or unlimited. */
+  hint?: string;
 }
 
 export interface TxJob {
@@ -140,7 +142,7 @@ export function planSteps(job: Pick<TxJob, "approve" | "authorizeNonce" | "move"
     steps.push({
       id: "approve",
       label: `Approve ${job.approve.symbol}`,
-      hint: job.approve.unlimited ? "Unlimited, asked once" : "Exact amount",
+      hint: job.approve.hint ?? (job.approve.unlimited ? "Unlimited, asked once" : "Exact amount"),
       status: "todo",
     });
   }

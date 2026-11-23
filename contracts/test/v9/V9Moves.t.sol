@@ -6,6 +6,8 @@ import {IIrm} from "../../lib/bundler3/lib/morpho-blue/src/interfaces/IIrm.sol";
 import {MorphoBalancesLib} from "../../lib/bundler3/lib/morpho-blue/src/libraries/periphery/MorphoBalancesLib.sol";
 
 import {SkateAccount, SignedAuthorization, PreLiquidationParams} from "../../src/SkateAccount.sol";
+import {SkateAccountCore} from "../../src/SkateAccountCore.sol";
+import {SkateAccountMoves} from "../../src/SkateAccountMoves.sol";
 import {SkateAccountFactory} from "../../src/SkateAccountFactory.sol";
 import {IPreLiquidationFactory} from "../SkateLeverage.t.sol";
 import {IPreLiquidate} from "../SkateAccountBase.sol";
@@ -34,7 +36,7 @@ contract V9MovesTest is SkateAccountV5Base {
         internal
     {
         vm.prank(w);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke, 100)));
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, allow, revoke, 100)));
     }
 
     /// @dev Anyone lands both signatures straight on Morpho, as a front-runner who saw the move's calldata would.
@@ -74,8 +76,8 @@ contract V9MovesTest is SkateAccountV5Base {
         assertFalse(d.morpho.isAuthorized(w, a));
 
         vm.prank(w);
-        vm.expectRevert(SkateAccount.NotAuthorized.selector);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke, 100)));
+        vm.expectRevert(SkateAccountCore.NotAuthorized.selector);
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, allow, revoke, 100)));
         assertEq(pos(NVDA, w).collateral, before.collateral, "position untouched");
         assertEq(pos(NVDA, w).borrowShares, before.borrowShares);
 
@@ -101,8 +103,8 @@ contract V9MovesTest is SkateAccountV5Base {
         _frontRunBoth(allow, revoke);
 
         vm.prank(w);
-        vm.expectRevert(SkateAccount.NotAuthorized.selector);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke, 100)));
+        vm.expectRevert(SkateAccountCore.NotAuthorized.selector);
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, allow, revoke, 100)));
         assertEq(pos(NVDA, w).collateral, amt, "collateral untouched");
     }
 
@@ -130,8 +132,8 @@ contract V9MovesTest is SkateAccountV5Base {
         (address w, uint256 pk) = _legacyWallet();
         (address a,, SignedAuthorization memory allow, SignedAuthorization memory revoke) = _pair(w, pk);
         vm.prank(w);
-        vm.expectRevert(abi.encodeWithSelector(SkateAccount.FeeAboveMax.selector, FEE_BPS, 0));
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke, 0)));
+        vm.expectRevert(abi.encodeWithSelector(SkateAccountCore.FeeAboveMax.selector, FEE_BPS, 0));
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, allow, revoke, 0)));
 
         vm.prank(attacker);
         d.morpho.setAuthorizationWithSig(allow.authorization, allow.signature);
@@ -140,8 +142,8 @@ contract V9MovesTest is SkateAccountV5Base {
         // Nobody but the owner can act on it.
         factory.createAccount(w);
         vm.prank(attacker);
-        vm.expectRevert(SkateAccount.NotOwner.selector);
-        SkateAccount(a).migrate(mp(), w, allow, revoke, 100);
+        vm.expectRevert(SkateAccountCore.NotOwner.selector);
+        SkateAccountMoves(a).migrate(mp(), w, allow, revoke, 100);
 
         // The owner's retry with the same pair, before the revoke's deadline, lands and ends revoked.
         _migrateFromWallet(w, allow, revoke);
@@ -163,8 +165,8 @@ contract V9MovesTest is SkateAccountV5Base {
         SignedAuthorization memory revoke = _signed(pk, w, a, false, d.morpho.nonce(w));
 
         vm.prank(w);
-        vm.expectRevert(SkateAccount.NotAuthorized.selector);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, stray, revoke, 100)));
+        vm.expectRevert(SkateAccountCore.NotAuthorized.selector);
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, stray, revoke, 100)));
         assertFalse(d.morpho.isAuthorized(x, a), "the stray grant was not applied");
         assertGt(pos(NVDA, w).borrowShares, 0, "nothing moved");
     }
@@ -180,8 +182,8 @@ contract V9MovesTest is SkateAccountV5Base {
         SignedAuthorization memory revoke = _signed(pk, w, a, false, n + 1);
 
         vm.prank(w);
-        vm.expectRevert(SkateAccount.NotAuthorized.selector);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, stray, revoke, 100)));
+        vm.expectRevert(SkateAccountCore.NotAuthorized.selector);
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, stray, revoke, 100)));
         assertFalse(d.morpho.isAuthorized(w, attacker), "the wallet never authorized the other address");
         assertEq(d.morpho.nonce(w), n);
     }
@@ -195,13 +197,13 @@ contract V9MovesTest is SkateAccountV5Base {
 
         SignedAuthorization memory notSource = _signed(pkx, x, a, false, d.morpho.nonce(x));
         vm.prank(w);
-        vm.expectRevert(SkateAccount.NotAuthorized.selector);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, notSource, 100)));
+        vm.expectRevert(SkateAccountCore.NotAuthorized.selector);
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, allow, notSource, 100)));
 
         SignedAuthorization memory notAccount = _signed(pk, w, attacker, false, n + 1);
         vm.prank(w);
-        vm.expectRevert(SkateAccount.NotAuthorized.selector);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, notAccount, 100)));
+        vm.expectRevert(SkateAccountCore.NotAuthorized.selector);
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, allow, notAccount, 100)));
 
         assertEq(d.morpho.nonce(w), n, "nothing applied");
         assertGt(pos(NVDA, w).borrowShares, 0, "nothing moved");
@@ -215,8 +217,8 @@ contract V9MovesTest is SkateAccountV5Base {
         SignedAuthorization memory revokeFirst = _signed(pk, w, a, false, n);
         SignedAuthorization memory allowSecond = _signed(pk, w, a, true, n + 1);
         vm.prank(w);
-        vm.expectRevert(SkateAccount.NotAuthorized.selector);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, revokeFirst, allowSecond, 100)));
+        vm.expectRevert(SkateAccountCore.NotAuthorized.selector);
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, revokeFirst, allowSecond, 100)));
         assertGt(pos(NVDA, w).borrowShares, 0, "nothing moved");
     }
 
@@ -230,18 +232,18 @@ contract V9MovesTest is SkateAccountV5Base {
         openFirst(10e18, 30_000);
         (, address b) = _successorGranted();
         vm.prank(user);
-        SkateAccount(b).migrate(mp(), acct, _empty(), _empty(), 100);
+        SkateAccountMoves(b).migrate(mp(), acct, _empty(), _empty(), 100);
         assertEq(pos(NVDA, acct).collateral, 0, "moved");
         assertTrue(d.morpho.isAuthorized(acct, b), "the move itself leaves the grant (A:H584: the web revokes after)");
 
         // While named, outsiders, the guardian and the factory owner can't.
         vm.prank(attacker);
-        vm.expectRevert(SkateAccount.NotOwner.selector);
+        vm.expectRevert(SkateAccountCore.NotOwner.selector);
         account().revokeSuccessor();
         vm.prank(guardian);
-        vm.expectRevert(SkateAccount.NotOwner.selector);
+        vm.expectRevert(SkateAccountCore.NotOwner.selector);
         account().revokeSuccessor();
-        vm.expectRevert(SkateAccount.NotOwner.selector);
+        vm.expectRevert(SkateAccountCore.NotOwner.selector);
         account().revokeSuccessor();
 
         vm.prank(guardian);
@@ -249,13 +251,13 @@ contract V9MovesTest is SkateAccountV5Base {
         assertFalse(factory.namesSuccessor(b));
 
         vm.expectEmit(true, false, false, false, acct);
-        emit SkateAccount.SuccessorRevoked(b);
+        emit SkateAccountCore.SuccessorRevoked(b);
         vm.prank(attacker);
         account().revokeSuccessor();
         assertFalse(d.morpho.isAuthorized(acct, b), "cancel now reaches the grant");
         assertEq(account().successor(), address(0));
         vm.prank(attacker);
-        vm.expectRevert(SkateAccount.NothingToDo.selector);
+        vm.expectRevert(SkateAccountCore.NothingToDo.selector);
         account().revokeSuccessor();
     }
 
@@ -266,7 +268,7 @@ contract V9MovesTest is SkateAccountV5Base {
         (, address b) = _successorGranted();
         assertTrue(factory.namesSuccessor(b));
         vm.prank(attacker);
-        vm.expectRevert(SkateAccount.NotOwner.selector);
+        vm.expectRevert(SkateAccountCore.NotOwner.selector);
         account().revokeSuccessor();
 
         vm.prank(user);
@@ -291,7 +293,7 @@ contract V9MovesTest is SkateAccountV5Base {
     // different one does.
     function test_BL15_reNamingSameSuccessorKeepsItClosed() public {
         SkateAccountFactory slow =
-            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 7 days, 0, d.uniswap.poolManager);
+            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 7 days, 0, d.uniswap.poolManager, movesModule(d.morpho));
         SkateAccount a = SkateAccount(slow.createAccount(user));
         (SkateAccountFactory next, address b) = _nextVersion();
         slow.setSuccessor(address(next));
@@ -303,7 +305,7 @@ contract V9MovesTest is SkateAccountV5Base {
         assertFalse(slow.isSuccessorAccount(b, user), "in its delay again");
         assertTrue(slow.namesSuccessor(b), "but still named");
         vm.prank(attacker);
-        vm.expectRevert(SkateAccount.NotOwner.selector);
+        vm.expectRevert(SkateAccountCore.NotOwner.selector);
         a.revokeSuccessor();
         assertTrue(d.morpho.isAuthorized(address(a), b));
 
@@ -330,7 +332,7 @@ contract V9MovesTest is SkateAccountV5Base {
         assertEq(next.trimmerFor(mp()), pl, "the new version lists the same trims");
 
         vm.prank(user);
-        SkateAccount(b).migrate(mp(), acct, _empty(), _empty(), 100);
+        SkateAccountMoves(b).migrate(mp(), acct, _empty(), _empty(), 100);
         assertGt(pos(NVDA, b).collateral, 0, "moved");
         assertTrue(SkateAccount(b).trimsOff(_id()), "trims still off");
         assertEq(SkateAccount(b).trimmer(_id()), address(0));
@@ -344,7 +346,7 @@ contract V9MovesTest is SkateAccountV5Base {
         (SkateAccountFactory next, address b) = _successorGranted();
         next.setPreLiquidation(mp(), pl);
         vm.prank(user);
-        SkateAccount(b).migrate(mp(), acct, _empty(), _empty(), 100);
+        SkateAccountMoves(b).migrate(mp(), acct, _empty(), _empty(), 100);
         assertFalse(SkateAccount(b).trimsOff(_id()));
         assertEq(SkateAccount(b).trimmer(_id()), pl);
         assertTrue(d.morpho.isAuthorized(b, pl));
@@ -432,7 +434,7 @@ contract V9MovesTest is SkateAccountV5Base {
         address otherPl =
             deployCode("PreLiquidationFactory.sol:PreLiquidationFactory", abi.encode(address(other)));
         pl = IPreLiquidationFactory(otherPl).createPreLiquidation(_id(), trimParams(mp()));
-        f2 = new SkateAccountFactory(d.morpho, address(this), treasury, otherPl, 0, 0, d.uniswap.poolManager);
+        f2 = new SkateAccountFactory(d.morpho, address(this), treasury, otherPl, 0, 0, d.uniswap.poolManager, movesModule(d.morpho));
         f2.setGuard(mp(), testGuard(mp(), 1e6), market(NVDA).poolKey);
         f2.setMarket(mp(), true, FEE_BPS);
     }
@@ -513,7 +515,7 @@ contract V9MovesTest is SkateAccountV5Base {
         (,, SignedAuthorization memory allow, SignedAuthorization memory revoke) = _pair(w, pk);
         vm.prank(w);
         vm.expectRevert(bytes("transfer reverted"));
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke, 100)));
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, allow, revoke, 100)));
         assertGt(pos(NVDA, w).borrowShares, 0, "position stayed in the wallet");
     }
 }

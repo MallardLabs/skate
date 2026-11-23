@@ -1,4 +1,4 @@
-import { leverageLimits } from "@skate/sdk";
+import { leverageLimits, marketKey } from "@skate/sdk";
 import { useMemo } from "react";
 import { useFunding } from "../../lib/funding";
 import { FALLBACK_LLTV_WAD, liquidationDrop, tourLeverage, tourMarket } from "../../lib/onboarding";
@@ -34,7 +34,7 @@ export function useTourNumbers(): TourNumbers {
   const funding = useFunding();
   const market = tourMarket(deployment?.markets);
   const symbol = market?.symbol ?? "NVDA";
-  const snap = snaps.data?.[symbol];
+  const snap = snaps.data?.[market ? marketKey(market) : symbol];
   const rows = funding.data?.assets[FUNDING_ASSET[symbol] ?? ""];
   const lltvWad = market?.params.lltv ?? FALLBACK_LLTV_WAD;
 

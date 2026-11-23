@@ -534,7 +534,7 @@ abstract contract BaseMirror is SkateSystem {
         VM.serializeAddress("root", "mirrorLoanFeed", VM.parseJsonAddress(json, ".mirrorLoanFeed"));
         VM.serializeUint("root", "b20PolicyId", VM.parseJsonUint(json, ".b20PolicyId"));
         for (uint256 i; i < markets.length; ++i) {
-            string memory symbol = markets[i].token.symbol();
+            string memory symbol = marketKey(markets[i]);
             string memory k = string.concat("market:", symbol);
             string memory at = string.concat(".markets.", symbol, ".");
             VM.serializeBool(k, "b20", VM.parseJsonBool(json, string.concat(at, "b20")));

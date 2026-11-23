@@ -16,13 +16,19 @@ export const rawDeployments: RawDeployment[] = [
     "usdg": "0x17BEC468DE58279d5e8Fc73b27913dcD9F88C184",
     "usdgFeed": "0xFae9CB07598c5693fb73940AD0A7aDC23F6e6c92",
     "keeper": "0xed2F6344889DcFeCd9E56cA536035C300c8F00eb",
-    "accountFactory": "0x18F3F0AeD3826FF9F544EC79AA3C334CB0458FF3",
-    "accountImplementation": "0xF1B6C5fe71273eAC4Dd3D7c1E169D9639550B1b6",
-    "previousAccountFactory": "0xb6Bf656C454761613Ce2B86a5C785f8196957583",
-    "previousAccountImplementation": "0x8C3D36AEa7CcD707fC0FEF5b2edd7BC76A2d4466",
-    "accountVersion": 11,
-    "previousAccountVersion": 10,
+    "accountFactory": "0x2c96372116e6Ce5a88139eCE2E249f44799a65c5",
+    "accountImplementation": "0x10f1c07DFEE4ea440AFAb5B5f7f7572fbc77A135",
+    "previousAccountFactory": "0x18F3F0AeD3826FF9F544EC79AA3C334CB0458FF3",
+    "previousAccountImplementation": "0xF1B6C5fe71273eAC4Dd3D7c1E169D9639550B1b6",
+    "accountVersion": 12,
+    "accountMoves": "0xc63C8BEd1405f3127D0C937a3eF4A108D5707EB4",
+    "previousAccountVersion": 11,
     "olderAccountFactories": [
+      {
+        "factory": "0xb6Bf656C454761613Ce2B86a5C785f8196957583",
+        "implementation": "0x8C3D36AEa7CcD707fC0FEF5b2edd7BC76A2d4466",
+        "version": 10
+      },
       {
         "factory": "0xE21D48b6a135DC56a45CF584925b783e7357205b",
         "implementation": "0x0AE76B33445263A4A45f1EE35fFE77859169060e",
@@ -137,6 +143,38 @@ export const rawDeployments: RawDeployment[] = [
         "poolHooks": "0x0000000000000000000000000000000000000000",
         "vault": false,
         "preLiquidation": "0x3cAB79026623bf1d225c1826177ED1F7C15c62b7"
+      },
+      {
+        "symbol": "NVDA",
+        "key": "NVDA-galaxy",
+        "curator": "Galaxy",
+        "id": "0x312430dcbb509e4fa7d3f4acab06c1c550e48fbfffddc58c48e96fe2fd0201b3",
+        "collateralToken": "0x8C4D50Df7F7c98F0c0222688A962D06F76539959",
+        "collateralDecimals": 18,
+        "feed": "0xf5EBF95beB1797Ab0Ff573B81bE16F3d777E71AC",
+        "oracle": "0xC3d43Cc03ac7638c1787042db84eD68b11099D2C",
+        "lltv": "625000000000000000",
+        "poolFee": 500,
+        "poolTickSpacing": 10,
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false,
+        "preLiquidation": "0xdbEfAdB6342b1b2C3DAc3E35c1E21C0D1623b473"
+      },
+      {
+        "symbol": "NVDA",
+        "key": "NVDA-thesis",
+        "curator": "Thesis",
+        "id": "0x5db6e1d8aa82ab913b86527db8b3a21226c033bb0246250c7a67de0f3686d633",
+        "collateralToken": "0x8C4D50Df7F7c98F0c0222688A962D06F76539959",
+        "collateralDecimals": 18,
+        "feed": "0xf5EBF95beB1797Ab0Ff573B81bE16F3d777E71AC",
+        "oracle": "0xC3d43Cc03ac7638c1787042db84eD68b11099D2C",
+        "lltv": "385000000000000000",
+        "poolFee": 500,
+        "poolTickSpacing": 10,
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false,
+        "preLiquidation": "0x04349161680F03A8cd7c74D3062F5368f863B16F"
       }
     ]
   },
@@ -154,13 +192,19 @@ export const rawDeployments: RawDeployment[] = [
     "usdg": "0xFae9CB07598c5693fb73940AD0A7aDC23F6e6c92",
     "usdgFeed": "0x06616060B6Ca48Cf23Ee8e8324e032d59A9A79E0",
     "keeper": "0xed2F6344889DcFeCd9E56cA536035C300c8F00eb",
-    "accountFactory": "0xAa13BA7197da8663e576369fDe2aD678c972d3F0",
-    "accountImplementation": "0xD7b24C4C62d7EaaC6BB21F76197C1FB0d8ADf754",
-    "previousAccountFactory": "0x91bb0794076E665123a6171dF79307DFDF61afb7",
-    "previousAccountImplementation": "0x4CD50c9F3fFaa922F37A748a49dEe9FCEbdAF049",
-    "accountVersion": 11,
-    "previousAccountVersion": 10,
+    "accountFactory": "0x086bA23888C612Ab5304AaA5CE0799bf99034Bc3",
+    "accountImplementation": "0x183837Df077f8A4800c84cDBb3952940C43de076",
+    "previousAccountFactory": "0xAa13BA7197da8663e576369fDe2aD678c972d3F0",
+    "previousAccountImplementation": "0xD7b24C4C62d7EaaC6BB21F76197C1FB0d8ADf754",
+    "accountVersion": 12,
+    "accountMoves": "0x5bf01963A3CD6fCE9BDd99A6cEaA8c11F3680BF1",
+    "previousAccountVersion": 11,
     "olderAccountFactories": [
+      {
+        "factory": "0x91bb0794076E665123a6171dF79307DFDF61afb7",
+        "implementation": "0x4CD50c9F3fFaa922F37A748a49dEe9FCEbdAF049",
+        "version": 10
+      },
       {
         "factory": "0xCC5DDf49e8d8Aa7D224867dAA76B0771Facac012",
         "implementation": "0x4F1183215465C4796DE8c7a894Da90E7e9ec9e66",

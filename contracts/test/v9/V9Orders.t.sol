@@ -11,6 +11,8 @@ import {MorphoBalancesLib} from "../../lib/bundler3/lib/morpho-blue/src/librarie
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 
 import {SkateAccount, Swap, SignedAuthorization, ChunkParams} from "../../src/SkateAccount.sol";
+import {SkateAccountCore} from "../../src/SkateAccountCore.sol";
+import {SkateAccountMoves} from "../../src/SkateAccountMoves.sol";
 import {SkateAccountFactory} from "../../src/SkateAccountFactory.sol";
 import {SkateMockToken} from "../../src/mocks/SkateMockToken.sol";
 import {SkateAccountV5Base} from "../SkateAccountV5.t.sol";
@@ -85,7 +87,7 @@ contract V9OrdersTest is SkateAccountV5Base {
         uint256 userBefore = usdg().balanceOf(user);
         uint256 feesBefore = usdg().balanceOf(treasury);
         vm.expectEmit(true, false, false, true, acct);
-        emit SkateAccount.OrderEnded(_id(), chunksLeft, refund);
+        emit SkateAccountCore.OrderEnded(_id(), chunksLeft, refund);
         assertEq(_fill(), 0, "nothing bought");
         _assertEnded(userBefore, refund);
         assertEq(usdg().balanceOf(treasury), feesBefore, "no trade, no fee");
@@ -133,7 +135,7 @@ contract V9OrdersTest is SkateAccountV5Base {
 
         _fillEnds(3, 30_000e6);
         vm.prank(user);
-        vm.expectRevert(SkateAccount.NoOrder.selector);
+        vm.expectRevert(SkateAccountCore.NoOrder.selector);
         account().cancelOrder(_id());
     }
 
@@ -565,7 +567,7 @@ contract V9OrdersTest is SkateAccountV5Base {
         uint256 bps = factory.feeBps(id);
         for (uint256 k = 1; orderOf(id).chunksLeft != 0; ++k) {
             vm.warp(vm.getBlockTimestamp() + 30);
-            SkateAccount.ChunkOrder memory o = orderOf(id);
+            SkateAccountCore.ChunkOrder memory o = orderOf(id);
             uint256 left = o.chunksLeft;
             uint256 gross = (left == 1 ? o.loanLeft : o.loanLeft / left) + (left == 1 ? o.borrowLeft : o.borrowLeft / left);
             uint256 borrowed = left == 1 ? o.borrowLeft : o.borrowLeft / left;
@@ -740,16 +742,16 @@ contract V9OrdersTest is SkateAccountV5Base {
         SignedAuthorization memory revoke = _signed(pk, user, acct, false, n + 1);
 
         vm.expectEmit(true, false, false, true, acct);
-        emit SkateAccount.OrderEnded(_id(), 3, 30_000e6);
+        emit SkateAccountCore.OrderEnded(_id(), 3, 30_000e6);
         vm.prank(user);
-        account().migrate(mp(), user, allow, revoke, 100);
+        SkateAccountMoves(acct).migrate(mp(), user, allow, revoke, 100);
         assertEq(pos(NVDA, user).collateral, 0, "wallet emptied");
         _assertEnded(userBefore, 30_000e6);
 
         d.marketMaker.alignAll();
         vm.warp(vm.getBlockTimestamp() + 61);
         vm.prank(keeper, keeper);
-        vm.expectRevert(SkateAccount.NoOrder.selector);
+        vm.expectRevert(SkateAccountCore.NoOrder.selector);
         account().fillChunk(_id(), 1, urSwap(address(d.usdg)));
     }
 

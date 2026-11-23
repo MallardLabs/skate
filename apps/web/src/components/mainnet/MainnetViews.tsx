@@ -1,5 +1,6 @@
 import {
   leverageLimits,
+  mainnetMarketKey,
   robinhoodMainnetView,
   toHuman,
   type MainnetMarket,
@@ -29,7 +30,7 @@ import { EarnLine, Hero, isHeroItems, type HeroItem } from "../trade/Hero";
 import { costCompare, fmtPct0, fmtPctTrim, useMedia } from "../trade/lib";
 import { CostPerYear } from "../trade/PositionPanel";
 import { MorphCard } from "../trade/TradeWidget";
-import { AssetMark, buttonClass, Skeleton, Stat } from "../ui";
+import { AssetMark, buttonClass, Segmented, Skeleton, Stat } from "../ui";
 import { ThesisLogo } from "./ThesisLogo";
 
 /*
@@ -241,27 +242,57 @@ function useOverview() {
 const HERO_KEY = `hero:${robinhoodMainnetView.chainId}`;
 const NO_ITEMS: HeroItem[] = [];
 
-/** Trade on mainnet: the Thesis NVDA market, previewed like a testnet long. */
+/** The market mainnet's Trade opens on: Thesis's NVDA, by key (Galaxy's NVDA market shares its symbol). */
+const TRADE_KEY = "NVDA-thesis";
+
+/** A mainnet market's name: "NVDA Thesis", "NVDA Galaxy", or its short name without a curator. */
+const mainnetLabel = (m: MainnetMarket) => (m.curator ? `${m.symbol} ${m.curator}` : m.symbol);
+
+/** Trade on mainnet: an NVDA market (Thesis's first, or Galaxy's), previewed like a testnet long. */
 export function MainnetTrade() {
   const q = useOverview();
+  const [key, setKey] = useState(TRADE_KEY);
   // Started here, not in TradeView, so funding loads alongside the overview instead of after it.
   useFunding();
   // Anything on this origin can write the remembered headline: only reels of the app's shape come back (F-08).
   const seen = useLastSeen<HeroItem[]>(HERO_KEY, undefined, true, isHeroItems);
   if (q.isError && !q.data) return <Failed retry={() => void q.refetch()} />;
-  const snap = q.data?.markets.find((x) => x.market.leverageable);
+  const choices = q.data?.markets.filter((x) => x.market.leverageable) ?? [];
+  const snap = choices.find((x) => mainnetMarketKey(x.market) === key) ?? choices[0];
   // The market read on its own and failed (its oracle reverts, say): say so rather than load forever (F-09).
-  const lost = snap ? undefined : q.data?.unavailable.find((x) => x.market.leverageable);
-  if (lost) return <Failed retry={() => void q.refetch()} title={`Couldn't read ${lost.market.symbol}`} body="Its price or rate isn't available right now." />;
+  const lost = snap ? undefined : q.data?.unavailable.find((x) => x.market.leverageable && mainnetMarketKey(x.market) === key) ?? q.data?.unavailable.find((x) => x.market.leverageable);
+  if (lost) return <Failed retry={() => void q.refetch()} title={`Couldn't read ${mainnetLabel(lost.market)}`} body="Its price or rate isn't available right now." />;
   if (!q.data || !snap) {
     const first = seen?.[0];
     const hero = seen && first ? <Hero items={seen} locked={undefined} symbol={first.symbol} reserve={false} earn={null} /> : undefined;
     return <Loading hero={hero} />;
   }
-  return <TradeView snap={snap} wallet={q.data.wallet} />;
+  return (
+    <TradeView
+      key={mainnetMarketKey(snap.market)}
+      snap={snap}
+      wallet={q.data.wallet}
+      choices={choices.map((x) => x.market)}
+      onPick={setKey}
+    />
+  );
 }
 
-function TradeView({ snap, wallet }: { snap: MainnetMarketSnapshot; wallet: MainnetWalletSnapshot | null }) {
+/** "Thesis 38.5%": a curator's market by its curator and LLTV, for the market switch. */
+const choiceLabel = (m: MainnetMarket) => `${m.curator ?? m.symbol} ${Number((Number(m.params.lltv) / 1e16).toFixed(1))}%`;
+
+function TradeView({
+  snap,
+  wallet,
+  choices = [],
+  onPick,
+}: {
+  snap: MainnetMarketSnapshot;
+  wallet: MainnetWalletSnapshot | null;
+  /** The markets a long can preview on (several curators' on one asset): a switch when there's more than one. */
+  choices?: MainnetMarket[];
+  onPick?: (key: string) => void;
+}) {
   const sym = snap.market.symbol;
   const funding = useFunding();
   const rows = funding.data?.assets[FUNDING_ASSET[sym] ?? ""];
@@ -303,10 +334,22 @@ function TradeView({ snap, wallet }: { snap: MainnetMarketSnapshot; wallet: Main
       <div className="flex items-center pb-2">
         <span className="flex h-10 min-w-0 items-center gap-2.5 rounded-full border border-line bg-raised py-[5px] pr-3.5 pl-[5px]">
           <AssetMark symbol={sym} size={30} />
-          <span className="text-base font-semibold">{sym}</span>
+          <span className="truncate text-base font-semibold">{mainnetLabel(snap.market)}</span>
           <span className="num text-sm font-medium text-ink-2">{fmtPrice(snap.price)}</span>
         </span>
       </div>
+      {choices.length > 1 && onPick && (
+        <Segmented
+          label="Market"
+          value={mainnetMarketKey(snap.market)}
+          onChange={onPick}
+          tone="soft"
+          size="sm"
+          stretch
+          className="mb-2"
+          options={choices.map((m) => ({ value: mainnetMarketKey(m), label: choiceLabel(m) }))}
+        />
+      )}
       <DepositInput value={amount} onChange={setAmount} balance={wallet?.usdgBalance} />
       <div className="flex flex-col items-center gap-5 px-2 pt-[22px] pb-3.5">
         <LeverageReadout value={lev} />
@@ -598,7 +641,7 @@ export function MainnetPortfolio() {
                   const dec = p.market.loan.decimals;
                   return (
                     <li key={p.market.id} className="py-3">
-                      <p className="text-sm font-semibold">{p.market.symbol}</p>
+                      <p className="text-sm font-semibold">{mainnetLabel(p.market)}</p>
                       <dl className="mt-2 grid grid-cols-3 gap-x-3">
                         <Stat label="Lent" value={fmtUsd(usd(p.supplied, dec))} />
                         <Stat label="Collateral" value={fmtUsd(usd(p.metrics.collateralValue, dec))} />
@@ -609,7 +652,7 @@ export function MainnetPortfolio() {
                 })}
                 {unread.map((p) => (
                   <li key={p.market.id} className="py-3">
-                    <p className="text-sm font-semibold">{p.market.symbol}</p>
+                    <p className="text-sm font-semibold">{mainnetLabel(p.market)}</p>
                     <p className="mt-1 text-xs font-medium text-ink-3">Couldn't read this market. Retrying.</p>
                   </li>
                 ))}

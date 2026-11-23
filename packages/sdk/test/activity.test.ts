@@ -215,7 +215,7 @@ describe("readActivity", () => {
   const nvda = getMarket(d, "NVDA");
   const USER = "0x00000000000000000000000000000000000000a1" as Address;
   const ACCOUNT = "0x00000000000000000000000000000000000000c2" as Address;
-  const PREV = predictAccount(d.previousAccounts!, USER); // the wallet's v8 account
+  const PREV = predictAccount(d.previousAccounts!, USER); // the wallet's previous-version account
   // A version before that, whose accounts may still hold positions.
   const olderVersion = {
     factory: "0x00000000000000000000000000000000000000f6" as Address,
@@ -229,6 +229,8 @@ describe("readActivity", () => {
   const STRANGER = "0x00000000000000000000000000000000000000e9" as Address;
   const FEE_RECIPIENT = "0x00000000000000000000000000000000000000fe" as Address;
   const B = BigInt(d.deployedAtBlock);
+  // MarketMigrated, asked of the current account once it's a version that moves between markets (v12 on).
+  const moveQueries = d.accounts!.version >= 12 ? 1 : 0;
   const hash = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex;
 
   interface Log {
@@ -411,8 +413,8 @@ describe("readActivity", () => {
     ]);
     expect(stats.lists).toBe(0);
     // One range: 5 Morpho position events per holder (the wallet and 3 accounts) and SetAuthorization, then FeeCharged
-    // and the 3 chunk events per account.
-    expect(stats.getLogs).toBe(4 * 5 + 1 + 3 * 4);
+    // and the 3 chunk events per account, and the current account's moves.
+    expect(stats.getLogs).toBe(4 * 5 + 1 + 3 * 4 + moveQueries);
   });
 
   it("asks for each block's timestamp once", async () => {
@@ -438,8 +440,8 @@ describe("readActivity", () => {
     const { client, chain, asked } = fakeClient(logs);
     chain.head = B + LOG_RANGE + 5_000n; // two LOG_RANGE windows
     await readActivity(client, d, USER, { account: ACCOUNT });
-    // The wallet's and the account's Morpho events, SetAuthorization, then FeeCharged and the 3 chunk events.
-    const queries = 2 * 5 + 1 + 4;
+    // The wallet's and the account's Morpho events, SetAuthorization, then FeeCharged, the 3 chunk events and moves.
+    const queries = 2 * 5 + 1 + 4 + moveQueries;
     expect(asked).toHaveLength(2 * queries);
     const first = chain.head;
     chain.head += 1_000n;

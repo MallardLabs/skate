@@ -9,6 +9,7 @@ import {IOracle} from "../../lib/bundler3/lib/morpho-blue/src/interfaces/IOracle
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 
 import {SkateAccount, Swap, ChunkParams} from "../../src/SkateAccount.sol";
+import {SkateAccountCore} from "../../src/SkateAccountCore.sol";
 import {SkateAccountFactory} from "../../src/SkateAccountFactory.sol";
 import {SkateBundles} from "../SkateBundles.sol";
 import {MockAggregator} from "../SkateAccountBase.sol";
@@ -221,10 +222,10 @@ contract V11Handler is Test {
 
     function fill(uint256 wait) external {
         vm.warp(block.timestamp + bound(wait, 0, 120));
-        (, SkateAccount.ChunkOrder[] memory orders) = _live();
+        (, SkateAccountCore.ChunkOrder[] memory orders) = _live();
         uint256 amountIn = 1;
         if (orders.length != 0) {
-            SkateAccount.ChunkOrder memory o = orders[0];
+            SkateAccountCore.ChunkOrder memory o = orders[0];
             uint256 total = o.chunksLeft == 1
                 ? uint256(o.loanLeft) + o.borrowLeft
                 : uint256(o.loanLeft) / o.chunksLeft + uint256(o.borrowLeft) / o.chunksLeft;
@@ -240,7 +241,7 @@ contract V11Handler is Test {
     }
 
     function expire(address anyone) external {
-        (, SkateAccount.ChunkOrder[] memory orders) = _live();
+        (, SkateAccountCore.ChunkOrder[] memory orders) = _live();
         if (orders.length == 0) return;
         vm.warp(uint256(orders[0].deadline) + 1);
         if (anyone == user) anyone = address(0xbeef);
@@ -265,7 +266,7 @@ contract V11Handler is Test {
         IAlign(marketMaker).alignAll();
     }
 
-    function _live() internal view returns (Id[] memory ids, SkateAccount.ChunkOrder[] memory orders) {
+    function _live() internal view returns (Id[] memory ids, SkateAccountCore.ChunkOrder[] memory orders) {
         if (acct.code.length == 0) return (ids, orders);
         return SkateAccount(acct).liveOrders();
     }
@@ -357,7 +358,7 @@ contract V11InvariantsTest is SkateAccountV5Base {
     function invariant_accountRules() public view {
         if (acct.code.length == 0) return;
         SkateAccount a = account();
-        (, SkateAccount.ChunkOrder[] memory orders) = a.liveOrders();
+        (, SkateAccountCore.ChunkOrder[] memory orders) = a.liveOrders();
         uint256 left;
         for (uint256 i; i < orders.length; ++i) {
             left += orders[i].loanLeft;

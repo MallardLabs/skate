@@ -21,7 +21,7 @@ export type ActivityKind =
   | "liquidation"
   | "fee" // skate9's share of interest (accounts before v7), borrowed by the account and sent to skate9
   | "trim" // a gentle trim: skate9's keeper repaid a slice of the debt for a slice of collateral
-  | "move" // a position moved from the wallet into its skate9 account
+  | "move" // a position moved into a skate9 account: from the wallet, an older account, or (v12) another market
   | "authorize"; // Morpho authorization of Skate's adapter granted or revoked
 
 /** One filled chunk: the USDG it swapped and the collateral it bought. */
@@ -67,8 +67,15 @@ export interface ActivityItem {
   feeCollateral?: bigint;
   /** Whose position changed: the wallet, or one of its skate9 accounts. */
   holder?: Address;
-  /** A move: whose position it came from (the wallet, or its account on an older skate9 version). */
+  /** A move: whose position it came from (the wallet, its account on an older skate9 version, or the account itself). */
   from?: Address;
+  /**
+   * A move between markets (v12 migrateMarket): the market the position left, when the deployment knows it. `market`
+   * is the one it moved to.
+   */
+  fromMarket?: SkateMarket;
+  /** A move between markets: what the account reported (MarketMigrated). */
+  marketMove?: MarketMove;
   /** A chunk order: every chunk's transaction folded into this one entry. */
   chunks?: {
     total: number;
@@ -87,6 +94,28 @@ export interface ActivityItem {
   after?: PositionState;
   liquidation?: { liquidator: Address; repaid: bigint; seized: bigint; badDebt: bigint };
   authorized?: boolean;
+}
+
+/** A move between markets, as the account reports it (SkateAccount v12's MarketMigrated). */
+export interface MarketMove {
+  /** Morpho ids of the market left and the market entered, and their keys when the deployment knows them. */
+  fromId: Hex;
+  toId: Hex;
+  fromKey?: string;
+  toKey?: string;
+  /** Who held the position: the owner's wallet, an older account of theirs, or the account itself. */
+  source: Address;
+  /** Collateral and debt taken off `from`. */
+  collateral: bigint;
+  debt: bigint;
+  /** Collateral sold on the way, and the loan token it brought. */
+  sold: bigint;
+  received: bigint;
+  /** What the owner put in: loan token to pay the debt down, collateral to add. */
+  pulledLoan: bigint;
+  pulledCollateral: bigint;
+  /** Loan token borrowed on `to`. */
+  borrowed: bigint;
 }
 
 /** The decoded fields of a Morpho event that buildActivity needs. */
@@ -243,33 +272,44 @@ function foldMoves(items: ActivityItem[]): ActivityItem[] {
 /**
  * Pure: the actions behind the position `holder` holds in `market` now, oldest first, from newest-first activity (as
  * readActivity returns it): everything since the position was last empty, following each move back to the position it
- * came from. Another holder's actions in the market are left out, so a third party's deposit on the wallet doesn't
- * end an account position's history, and a holder's position moved out of it ends there (a move takes it all).
- * Without `holder`, every holder's actions in the market count.
+ * came from, on its own market for a move between markets. Another holder's actions in the market are left out, so a
+ * third party's deposit on the wallet doesn't end an account position's history, and a holder's position moved out of
+ * it ends there (a move takes it all). Without `holder`, every holder's actions in the market count.
  */
 export function positionLeg(activity: readonly ActivityItem[], market: Pick<SkateMarket, "id">, holder?: Address): ActivityItem[] {
   const id = market.id.toLowerCase();
-  const live = new Set(holder ? [holder.toLowerCase()] : []);
+  /** A followed position: a holder on a market. */
+  const at = (h: string, m: string) => `${h}@${m}`;
+  const live = new Set(holder ? [at(holder.toLowerCase(), id)] : []);
   const leg: ActivityItem[] = [];
-  // That holder's position was empty before this: nothing older of theirs belongs to this one.
-  const ended = (h: string) => live.delete(h) && live.size === 0;
+  // That position was empty before this: nothing older of it belongs to this one.
+  const ended = (k: string) => live.delete(k) && live.size === 0;
+  /** The position a move came from: its source, on the market it left (its own for a move within one). */
+  const source = (i: ActivityItem) => at(i.from!.toLowerCase(), (i.fromMarket?.id ?? i.marketMove?.fromId ?? i.market!.id).toLowerCase());
   for (const i of activity) {
-    if (i.market?.id.toLowerCase() !== id) continue;
+    const mid = i.market?.id.toLowerCase();
+    if (!mid) continue;
     const h = holder && i.holder ? i.holder.toLowerCase() : undefined;
-    if (h !== undefined && !live.has(h)) {
-      // A move out of a holder followed here (its close folded into the move): its older actions went with it.
-      if (i.kind === "move" && i.from && ended(i.from.toLowerCase())) break;
+    if (h === undefined) {
+      if (mid !== id) continue;
+      if (i.after && empty(i.after)) break;
+      leg.push(i);
+      continue;
+    }
+    const k = at(h, mid);
+    if (!live.has(k)) {
+      // A move out of a position followed here (its close folded into the move): its older actions went with it.
+      if (i.kind === "move" && i.from && ended(source(i))) break;
       continue;
     }
     if (i.after && empty(i.after)) {
-      if (h === undefined || ended(h)) break;
+      if (ended(k)) break;
       continue;
     }
     leg.push(i);
-    if (h === undefined) continue;
-    if (i.kind === "move" && i.from) live.add(i.from.toLowerCase());
-    // A move's `before` is its source's; anything else from empty started this holder's position.
-    else if (i.before && empty(i.before) && ended(h)) break;
+    if (i.kind === "move" && i.from) live.add(source(i));
+    // A move's `before` is its source's; anything else from empty started this position.
+    else if (i.before && empty(i.before) && ended(k)) break;
   }
   return leg.reverse();
 }
@@ -517,12 +557,26 @@ export async function readActivity(
     }
   });
 
+  // The accounts that can have moved a position between markets (v12 on): the current one, and earlier ones of a
+  // version that could (named ones only once the current version is past 12).
+  const versionOf = new Map(earlierVersions(d).map((v) => [lower(v.factory), v.version]));
+  const movers = [
+    ...(opts.account && (d.accounts?.version ?? 0) >= MOVES_FROM_VERSION ? [opts.account] : []),
+    ...(found
+      ? found.filter((a) => (versionOf.get(lower(a.factory)) ?? 0) >= MOVES_FROM_VERSION).map((a) => a.address)
+      : (d.accounts?.version ?? 0) > MOVES_FROM_VERSION
+        ? named
+        : []),
+  ];
   let items = buildActivity(logs, d.markets);
   if (accounts.length) {
-    const [fees, chunks] = await Promise.all([
+    const [fees, chunks, moves] = await Promise.all([
       Promise.all(accounts.map((a) => readFeeEvents(client, a, fromBlock, toBlock))),
       Promise.all(accounts.map((a) => readChunkEvents(client, a, fromBlock, toBlock))),
+      // Only accounts from v12 report moves between markets: an older one has no such logs to ask for.
+      Promise.all(movers.map((a) => readMarketMoveEvents(client, a, fromBlock, toBlock))),
     ]);
+    items = applyMarketMoves(items, moves.flat(), d.markets);
     items = applyFees(items, fees.flat());
     items = foldChunks(items, chunks.flat().sort(byPosition));
   }
@@ -545,6 +599,99 @@ type Args = Record<string, bigint> & {
 
 const byPosition = (a: { blockNumber: bigint; logIndex: number }, b: { blockNumber: bigint; logIndex: number }) =>
   a.blockNumber === b.blockNumber ? a.logIndex - b.logIndex : a.blockNumber < b.blockNumber ? -1 : 1;
+
+/** A move between markets, as an account reports it (MarketMigrated), with the transaction it was in. */
+export interface MarketMoveEvent {
+  /** The account that moved it in (emitted the event). */
+  account: Address;
+  fromId: Hex;
+  toId: Hex;
+  source: Address;
+  collateral: bigint;
+  debt: bigint;
+  sold: bigint;
+  received: bigint;
+  pulledLoan: bigint;
+  pulledCollateral: bigint;
+  borrowed: bigint;
+  txHash: Hex;
+}
+
+/** The first account version that moves positions between markets (migrateMarket, MarketMigrated). */
+const MOVES_FROM_VERSION = 12;
+
+async function readMarketMoveEvents(client: PublicClient, account: Address, from: bigint, to: bigint): Promise<MarketMoveEvent[]> {
+  const ev = eventIn(accountAbi, "MarketMigrated");
+  const raw = (await scanLogs(client, { address: account, event: ev }, from, to)) as unknown as {
+    args: Record<string, bigint> & { from: Hex; to: Hex; source: Address };
+    transactionHash: Hex;
+  }[];
+  return raw.map((l) => ({
+    account,
+    fromId: l.args.from,
+    toId: l.args.to,
+    source: l.args.source,
+    collateral: l.args.collateral!,
+    debt: l.args.debt!,
+    sold: l.args.collateralSold!,
+    received: l.args.loanReceived!,
+    pulledLoan: l.args.loanPulled!,
+    pulledCollateral: l.args.collateralPulled!,
+    borrowed: l.args.borrowed!,
+    txHash: l.transactionHash,
+  }));
+}
+
+/**
+ * Pure: fold each move between markets (oldest-first items) into one "move" entry on the market it entered: the
+ * account's entry there in that transaction takes kind "move", `from` (the source), `fromMarket`, the source's
+ * `before` and the event's figures (`marketMove`), and the source's entry on the market it left (its close) is dropped.
+ * Fees reported in the same transaction land on the move (they're on the market entered). `markets` names the keys.
+ */
+export function applyMarketMoves(items: ActivityItem[], events: MarketMoveEvent[], markets: readonly SkateMarket[]): ActivityItem[] {
+  const byId = new Map(markets.map((m) => [m.id.toLowerCase(), m]));
+  const keyOf = (id: Hex) => {
+    const m = byId.get(id.toLowerCase());
+    return m ? (m.key ?? m.symbol) : undefined;
+  };
+  const same = (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase();
+  const drop = new Set<ActivityItem>();
+  for (const e of events) {
+    const into = items.find(
+      (i) => !drop.has(i) && i.txHash === e.txHash && same(i.market?.id, e.toId) && (!i.holder || same(i.holder, e.account)),
+    );
+    if (!into) continue;
+    const out = items.find(
+      (i) =>
+        i !== into && !drop.has(i) && i.txHash === e.txHash && same(i.market?.id, e.fromId) && (!i.holder || same(i.holder, e.source)),
+    );
+    const fromKey = keyOf(e.fromId);
+    const toKey = keyOf(e.toId);
+    into.kind = "move";
+    into.from = e.source;
+    const fromMarket = byId.get(e.fromId.toLowerCase());
+    if (fromMarket) into.fromMarket = fromMarket;
+    into.marketMove = {
+      fromId: e.fromId,
+      toId: e.toId,
+      ...(fromKey !== undefined && { fromKey }),
+      ...(toKey !== undefined && { toKey }),
+      source: e.source,
+      collateral: e.collateral,
+      debt: e.debt,
+      sold: e.sold,
+      received: e.received,
+      pulledLoan: e.pulledLoan,
+      pulledCollateral: e.pulledCollateral,
+      borrowed: e.borrowed,
+    };
+    if (out) {
+      into.before = out.before;
+      drop.add(out);
+    }
+  }
+  return items.filter((i) => !drop.has(i));
+}
 
 /** skate9's fee as a v7+ account reports it (SkateAccount.FeeCharged). */
 export interface FeeEvent {

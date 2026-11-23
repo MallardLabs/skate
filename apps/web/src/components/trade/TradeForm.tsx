@@ -1,4 +1,4 @@
-import { toHuman } from "@skate/sdk";
+import { marketLabel, toHuman } from "@skate/sdk";
 import { Link } from "@tanstack/react-router";
 import { ArrowRight, ArrowRightLeft, ChevronDown, ChevronRight, ChevronsUpDown, CircleAlert, Layers, Loader2, Settings as Gear, Timer, Zap } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
@@ -41,7 +41,7 @@ export function TradeForm({
   const sym = t.market.symbol;
   const existingLev = t.existingMetrics && Number.isFinite(t.existingMetrics.leverage) ? t.existingMetrics.leverage : undefined;
   // This market alone may have no price, or a read that failed (2026-10-29 final F-01).
-  const read = marketReadNotice(sym, useMarketReads().data);
+  const read = marketReadNotice(t.market, useMarketReads().data);
 
   // First load: market, deposit, readout, ruler and button rise in turn behind the card.
   const intro = useIntroStage();
@@ -61,7 +61,7 @@ export function TradeForm({
           className="flex h-10 min-w-0 items-center gap-2.5 rounded-full border border-line bg-raised py-[5px] pr-3.5 pl-[5px] transition-colors hover:bg-chip"
         >
           <AssetMark symbol={sym} size={30} />
-          <span className="text-base font-semibold">{sym}</span>
+          <span className="truncate text-base font-semibold">{marketLabel(t.market)}</span>
           {t.snap ? (
             <span className="num text-sm font-medium text-ink-2">{fmtPrice(t.snap.priceUsd)}</span>
           ) : (
@@ -187,7 +187,7 @@ export function ElsewhereNotice({ view }: { view: PositionView }) {
   return (
     <Notice
       icon={ArrowRightLeft}
-      lead={`You also hold ${view.market.symbol} in ${placeOf(view.role)}`}
+      lead={`You also hold ${marketLabel(view.market)} in ${placeOf(view.role)}`}
       body="This trade goes to your skate9 account."
       trail={
         <Link to="/portfolio" search={{ m: view.key }} className="flex items-center gap-1 text-[13px] leading-snug font-semibold text-ink hover:underline">

@@ -1,11 +1,11 @@
-import { isPriced, planRepayClose, planUnpricedClose, type UnpricedMarketSnapshot } from "@skate/sdk";
+import { isPriced, marketLabel, planRepayClose, planUnpricedClose, type UnpricedMarketSnapshot } from "@skate/sdk";
 import { useQuery } from "@tanstack/react-query";
 import { CircleAlert, CircleOff } from "lucide-react";
 import { useState } from "react";
 import { cn } from "../../lib/cn";
 import { friendlyError } from "../../lib/errors";
 import { authorizeNonceFor, repayTx, spenderFor, sweepFirst, unpricedCloseTx } from "../../lib/positionTx";
-import { exitFeeBps, exitsHere, feeOptions, placeOf, useHolderFeeSchedule, useMarketReads, useUnpricedHoldings, type UnpricedView } from "../../lib/skate";
+import { exitFeeBps, exitsHere, feeOptions, keyLabel, placeOf, useHolderFeeSchedule, useMarketReads, useNetwork, useUnpricedHoldings, type UnpricedView } from "../../lib/skate";
 import { useTxRunner } from "../../lib/tx";
 import { feeNoticeText } from "../MarketNotices";
 import { Button, Notice } from "../ui";
@@ -21,9 +21,11 @@ import { fmtAmount, fmtUsdg } from "./fmt";
 export function MarketReadStrip({ className }: { className?: string }) {
   const reads = useMarketReads();
   const holdings = useUnpricedHoldings();
-  const failed = reads.data?.failed ?? [];
+  const { deployment } = useNetwork();
+  // Market keys, named for display ("NVDA Galaxy").
+  const failed = (reads.data?.failed ?? []).map((k) => keyLabel(deployment, k));
   const views = holdings.data?.unpriced ?? [];
-  const unread = holdings.data?.unpricedUnread ?? [];
+  const unread = (holdings.data?.unpricedUnread ?? []).map((k) => keyLabel(deployment, k));
   // No market read at all yet: the network, not one market.
   const down = reads.isError && !reads.data;
   if (!down && !failed.length && !views.length && !unread.length) return null;
@@ -117,7 +119,9 @@ function UnpricedRow({ view }: { view: UnpricedView }) {
     });
   };
 
-  const held = `${fmtAmount(position.collateral, market.collateral.decimals)} ${sym}${owes ? `, ${fmtUsdg(position.debt, loan.symbol, loan.decimals)} owed` : ""}, in ${placeOf(view.role)}.`;
+  // A curator's market says which one: several can share a collateral.
+  const on = market.curator ? `, on ${marketLabel(market)}` : "";
+  const held = `${fmtAmount(position.collateral, market.collateral.decimals)} ${sym}${owes ? `, ${fmtUsdg(position.debt, loan.symbol, loan.decimals)} owed` : ""}${on}, in ${placeOf(view.role)}.`;
   const back = `${fmtAmount(repay.returned, market.collateral.decimals)} ${sym}`;
   const saleLine = sale.data
     ? `Sell all: ≈ ${fmtUsdg(sale.data.returned > 0n ? sale.data.returned : 0n, loan.symbol, loan.decimals)} back after the debt.`

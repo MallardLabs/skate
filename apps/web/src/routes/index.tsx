@@ -1,4 +1,4 @@
-import type { SkateMarket } from "@skate/sdk";
+import { marketKey, type SkateMarket } from "@skate/sdk";
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { AnimatePresence, m } from "motion/react";
 import { useCallback, useMemo, useState } from "react";
@@ -14,10 +14,13 @@ import { useFunding } from "../lib/funding";
 import { useLastSeen } from "../lib/lastSeen";
 import { useMarketRates } from "../lib/marketRates";
 import { useViewNetwork } from "../lib/network";
-import { FUNDING_ASSET, isYieldMarket, sortMarkets, useNetwork, useSnapshots } from "../lib/skate";
+import { FUNDING_ASSET, isYieldMarket, pickMarket, sortMarkets, useNetwork, useSnapshots } from "../lib/skate";
 import { useTitle } from "../lib/useTitle";
 
-/** Trade: the market widget. `m` is the selected market's symbol. Longs only: yield markets open on Earn. */
+/**
+ * Trade: the market widget. `m` is the selected market's key ("NVDA", "NVDA-galaxy"); an old link's symbol finds the
+ * market keyed by it. Longs only: yield markets open on Earn.
+ */
 export const Route = createFileRoute("/")({
   validateSearch: (s: Record<string, unknown>): { m?: string } => (typeof s.m === "string" && s.m ? { m: s.m } : {}),
   beforeLoad: ({ search }) => {
@@ -33,8 +36,8 @@ function Trade() {
   const { deployment, chainId, status } = useNetwork();
   const net = useViewNetwork();
   const markets = useMemo(() => (deployment ? sortMarkets(deployment.markets.filter((x) => !isYieldMarket(x.symbol))) : []), [deployment]);
-  const market = markets.find((x) => x.symbol.toLowerCase() === wanted?.toLowerCase()) ?? markets[0];
-  const select = useCallback((symbol: string) => void navigate({ search: { m: symbol } }), [navigate]);
+  const market = pickMarket(markets, wanted);
+  const select = useCallback((key: string) => void navigate({ search: { m: key } }), [navigate]);
 
   if (net === "mainnet") return <MainnetTrade />;
   if (!market) return <NoMarkets status={status} chainId={chainId} />;
@@ -64,14 +67,18 @@ function TradeMarket({ market, markets, onSelect }: { market: SkateMarket; marke
   const cmp = useMemo(() => costCompare(t.snap, rows, lev), [t.snap, rows, lev]);
 
   // Markets where skate9 beats the cheapest perp at 3×, for the headline reels. Until the snapshots land, the worker's
-  // cached rates (the same numbers) stand in, so a first visit's headline doesn't wait on the chain.
+  // cached rates (the same numbers) stand in, so a first visit's headline doesn't wait on the chain. The reels name an
+  // asset: where several curators' markets share one, the one that saves most.
   const rates = snaps.data ?? edgeRates;
   const heroItems = useMemo(() => {
     const out: HeroItem[] = [];
     for (const mk of markets) {
-      const r = rates?.[mk.symbol];
+      const r = rates?.[marketKey(mk)];
       const s = r && marketSavings(mk, r, funding.data?.assets[FUNDING_ASSET[mk.symbol] ?? ""]);
-      if (s && s.save > 0) out.push({ symbol: mk.symbol, ...s });
+      if (!s || s.save <= 0) continue;
+      const at = out.findIndex((i) => i.symbol === mk.symbol);
+      if (at < 0) out.push({ symbol: mk.symbol, ...s });
+      else if (s.save > out[at]!.save) out[at] = { symbol: mk.symbol, ...s };
     }
     return out;
   }, [markets, rates, funding.data]);

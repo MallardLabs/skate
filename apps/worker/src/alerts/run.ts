@@ -11,6 +11,7 @@ import {
   alertsConfig,
   CHANGE_TTL_S,
   MAX_SEND_FAILURES,
+  moveHintsOn,
   SEND_BACKOFF_MAX_MS,
   SEND_BACKOFF_MS,
   SUB_REFRESH_BEFORE_S,
@@ -143,7 +144,7 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
       return { chain, byAddress, errors, next: read < order.length ? order[read]! : null };
     }),
   );
-  // Each wallet's readings on every chain read it: symbols (and, off Robinhood Chain testnet, their keys) name the chain.
+  // Each wallet's readings on every chain read it: market keys, prefixed with the chain off Robinhood Chain testnet.
   const byAddress = new Map<string, PositionHealth[]>();
   const walletStarts: Record<string, Address> = {};
   for (const r of reads) {
@@ -152,6 +153,7 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
     if (r.next) walletStarts[r.chain.id] = r.next;
   }
 
+  const hints = moveHintsOn(env);
   let pauseUntil = state.pauseUntil !== undefined && state.pauseUntil > nowMs ? state.pauseUntil : undefined;
   let sends = 0;
   // The time budget counts from here: reads that ran slow (a hung RPC, then its fallback) still leave time to send.
@@ -163,7 +165,7 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
     const positions = byAddress.get(sub.address) ?? [];
     const renew = sub.expiresAt === undefined || (positions.some((p) => p.open) && sub.expiresAt - nowMs < SUB_REFRESH_BEFORE_S * 1000);
     // No market read: keep every market's state.
-    const check = positions.length ? checkSubscription(sub, positions, nowMs) : null;
+    const check = positions.length ? checkSubscription(sub, positions, nowMs, { hints }) : null;
     // What this run writes is `sub` as listed, changed: only while that is still what's stored, so a /stop, an unlink
     // or a level change that landed while the chain was read (or the message went out) stands.
     let listed: Subscription = sub;
@@ -174,11 +176,11 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
       if (renew) await write(sub);
     };
 
-    if (!check?.alerts.length) {
-      if (check?.changed || renew) await write({ ...sub, below: check?.below ?? sub.below });
+    if (!check?.alerts.length && !check?.nudges.length) {
+      if (check?.changed || renew) await write({ ...sub, below: check?.below ?? sub.below, ...(check && { moved: check.moved }) });
       return false;
     }
-    // An alert is due. Until it is sent, `below` stays as it was, so it is still due next run.
+    // An alert is due. Until it is sent, `below` and `moved` stay as they were, so it is still due next run.
     if (sub.retryAt !== undefined && sub.retryAt > nowMs) {
       await keep(); // backing off
       return false;
@@ -192,13 +194,14 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
 
     let chatId = sub.chatId;
     sends++;
-    let sent = await sendMessage(cfg.botToken, chatId, alertMessage(check.alerts));
+    const text = alertMessage(check.alerts, check.nudges);
+    let sent = await sendMessage(cfg.botToken, chatId, text);
     if (!sent.ok && sent.migrateTo !== undefined) {
       await moveSubscription(cfg.kv, chatId, sent.migrateTo);
       chatId = sent.migrateTo;
       listed = { ...sub, chatId };
       sends++;
-      sent = await sendMessage(cfg.botToken, chatId, alertMessage(check.alerts));
+      sent = await sendMessage(cfg.botToken, chatId, text);
     }
     if (sent.ok) {
       s.alerted++;
@@ -207,6 +210,7 @@ export async function runAlerts(env: Env, nowMs = Date.now(), limits: Partial<Ru
         threshold: sub.threshold,
         chatId,
         below: check.below,
+        moved: check.moved,
         ...(sub.linkedAt !== undefined && { linkedAt: sub.linkedAt }),
       };
       await write(next);

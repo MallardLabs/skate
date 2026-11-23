@@ -2,14 +2,16 @@ import {
   accrue,
   deployments,
   irmAbi,
+  marketKey,
   morphoAbi,
   oracleAbi,
+  toAssetsDown,
   toAssetsUp,
   type SkateDeployment,
   type SkateMarket,
 } from '@skate/sdk';
-import type { Address, PublicClient } from 'viem';
-import { ERC20_ABI, RATE_LIMITS, RATES_CHAIN_ID, targetFor, type RateTargets } from './config';
+import type { Address, Hex, PublicClient } from 'viem';
+import { ERC20_ABI, mirrorFor, RATE_LIMITS, RATES_CHAIN_ID, targetFor, type RateMirrors, type RateTargets } from './config';
 import { curve, decideRateMove, irmError, irmRates, rateToApy, type RateDecision } from './decide';
 
 /** Skate's testnet deployment in @skate/sdk; null until `pnpm sync-deployments` has picked up the Uniswap migration. */
@@ -19,8 +21,12 @@ export function ratesDeployment(): SkateDeployment | null {
 
 export interface RateMarketState {
   market: SkateMarket;
-  /** Null when RATE_TARGETS has no entry for the market. */
+  /** The market's key (marketKey): what RATE_TARGETS and RATE_MIRRORS name it by. */
+  key: string;
+  /** Null when RATE_TARGETS has no entry for the market, or it mirrors a mainnet market. */
   targetApy: number | null;
+  /** The Robinhood Chain mainnet market whose supply and borrow it copies (RATE_MIRRORS); null for none. */
+  mirror: Hex | null;
   /** The IRM's rate at target now, per second. */
   rateAtTarget: number;
   /** Totals accrued to the latest block, USDG raw. */
@@ -32,6 +38,10 @@ export interface RateMarketState {
   keeperDebt: bigint;
   keeperBorrowShares: bigint;
   keeperCapacity: bigint;
+  /** The keeper's supply (assets, rounded down) and collateral there, and the oracle price (1e36), for a mirror. */
+  keeperSupply: bigint;
+  keeperCollateral: bigint;
+  oraclePrice: bigint;
   /** decideRateMove's verdict with the keeper's USDG as it stood at the read (null without a target). */
   decision: RateDecision | null;
 }
@@ -43,7 +53,7 @@ export interface RatesSnapshot {
   keeperAllowance: bigint;
   /** The markets that could be read. */
   markets: RateMarketState[];
-  /** Symbols of the markets that couldn't (left out of `markets`). */
+  /** Keys of the markets that couldn't (left out of `markets`). */
   failed: string[];
 }
 
@@ -62,6 +72,7 @@ export async function readRates(
   targets: RateTargets,
   keeper: Address | null,
   rampUtilization: number | null = null,
+  mirrors: RateMirrors = {},
 ): Promise<RatesSnapshot> {
   const who = keeper ?? ZERO;
   const [block, results, balances] = await Promise.all([
@@ -89,14 +100,14 @@ export async function readRates(
   const markets = d.markets.flatMap((market, i): RateMarketState[] => {
     const reads = results.slice(4 * i, 4 * i + 4);
     if (reads.some((r) => r.status !== 'success')) {
-      failed.push(market.symbol);
+      failed.push(marketKey(market));
       return [];
     }
     const value = (k: number) => (reads[k] as { result: unknown }).result;
     const stored = value(0) as readonly bigint[];
     const [totalSupply, , totalBorrow, totalBorrowShares, lastUpdate] = stored;
     const storedRateAtTarget = value(1) as bigint;
-    const [, borrowShares, collateral] = value(2) as readonly [bigint, bigint, bigint];
+    const [supplyShares, borrowShares, collateral] = value(2) as readonly [bigint, bigint, bigint];
     const price = value(3) as bigint;
 
     // Interest since the last interaction, at the IRM's average rate over the gap, booked as Morpho books it: the
@@ -120,7 +131,10 @@ export async function readRates(
     const maxDebt = (collateralValue * market.params.lltv * BigInt(Math.round(RATE_LIMITS.maxLtvOfLltv * 1e6))) / WAD / 1_000_000n;
     const keeperCapacity = maxDebt > keeperDebt ? maxDebt - keeperDebt : 0n;
 
-    const targetApy = targetFor(targets, market.symbol);
+    const key = marketKey(market);
+    const mirror = mirrorFor(mirrors, key);
+    // A mirrored market's rate follows mainnet's utilization: a target there would fight the copy.
+    const targetApy = mirror ? null : targetFor(targets, key);
     const decision =
       targetApy === null
         ? null
@@ -128,7 +142,9 @@ export async function readRates(
     return [
       {
         market,
+        key,
         targetApy,
+        mirror,
         rateAtTarget,
         supply,
         borrow,
@@ -137,6 +153,9 @@ export async function readRates(
         keeperDebt,
         keeperBorrowShares: borrowShares,
         keeperCapacity,
+        keeperSupply: toAssetsDown(supplyShares, supply, booked.totalSupplyShares),
+        keeperCollateral: collateral,
+        oraclePrice: price,
         decision,
       },
     ];

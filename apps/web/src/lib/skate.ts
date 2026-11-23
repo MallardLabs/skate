@@ -6,6 +6,8 @@ import {
   FEED_STALE_AFTER_S,
   holdersOf,
   isPriced,
+  marketKey,
+  marketLabel,
   positionMetrics,
   readHolder,
   readHoldings,
@@ -148,6 +150,12 @@ export const loanName = (symbol: string) => (symbol === "USDC" ? "USD Coin" : sy
 
 export const marketMeta = (symbol: string) => MARKET_META[symbol] ?? { name: symbol, kind: "crypto" as const };
 
+/** A market key's name for display (marketLabel: "NVDA Galaxy"), or the key itself when `d` doesn't list it. */
+export const keyLabel = (d: Pick<SkateDeployment, "markets"> | undefined, key: string): string => {
+  const m = d?.markets.find((x) => marketKey(x) === key);
+  return m ? marketLabel(m) : key;
+};
+
 /** Whether a market takes new positions: not retired here, nor delisted on the account factory (a loaded snapshot). */
 export const isOpenForNew = (symbol: string, snap?: MarketSnapshot) => !marketMeta(symbol).retired && snap?.openCheck !== "unlisted";
 
@@ -192,6 +200,16 @@ const orderOf = (s: string) => {
 };
 export const sortMarkets = <T extends { symbol: string }>(ms: T[]) => [...ms].sort((a, b) => orderOf(a.symbol) - orderOf(b.symbol));
 
+/**
+ * The market a `?m=` value names (case-insensitive): by key (marketKey), else the first on that collateral symbol (an
+ * old link), else the first market.
+ */
+export function pickMarket<M extends Pick<SkateMarket, "key" | "symbol">>(markets: readonly M[], wanted: string | undefined): M | undefined {
+  const w = wanted?.toLowerCase();
+  const hit = w ? (markets.find((x) => marketKey(x).toLowerCase() === w) ?? markets.find((x) => x.symbol.toLowerCase() === w)) : undefined;
+  return hit ?? markets[0];
+}
+
 export type NetworkStatus =
   | { kind: "ok"; chainId: number; deployment: SkateDeployment }
   | { kind: "not-deployed"; chainId: number }
@@ -225,11 +243,14 @@ export const skateKeys = {
   snapshots: (chainId: number) => ["skate", chainId, "snapshots"] as const,
   positions: (chainId: number, user?: string) => ["skate", chainId, "positions", user] as const,
   holder: (chainId: number, user?: string) => ["skate", chainId, "holder", user] as const,
-  wallet: (chainId: number, symbol: string, user?: string) => ["skate", chainId, "wallet", symbol, user] as const,
+  wallet: (chainId: number, key: string, user?: string) => ["skate", chainId, "wallet", key, user] as const,
   balances: (chainId: number, user?: string) => ["skate", chainId, "balances", user] as const,
 };
 
-/** Every market's latest snapshot, by symbol, read one market at a time (2026-10-29 final F-01). */
+/**
+ * Every market's latest snapshot, by market key (marketKey: the symbol, or e.g. "NVDA-galaxy" where several curators'
+ * markets share a collateral), read one market at a time (2026-10-29 final F-01).
+ */
 export interface MarketReads {
   /** Markets with a price: what planning and the rest of the app take. */
   priced: Record<string, MarketSnapshot>;
@@ -249,16 +270,16 @@ export async function readMarkets(client: PublicClient, d: SkateDeployment, prev
   const settled = await Promise.allSettled(d.markets.map((m) => readMarketSnapshot(client, d, m)));
   const out: MarketReads = { priced: {}, unpriced: {}, failed: [] };
   settled.forEach((r, i) => {
-    const symbol = d.markets[i]!.symbol;
+    const key = marketKey(d.markets[i]!);
     if (r.status === "fulfilled") {
-      if (isPriced(r.value)) out.priced[symbol] = r.value;
-      else out.unpriced[symbol] = r.value;
+      if (isPriced(r.value)) out.priced[key] = r.value;
+      else out.unpriced[key] = r.value;
       return;
     }
-    out.failed.push(symbol);
-    const last = prev?.priced[symbol] ?? prev?.unpriced[symbol];
-    if (last && isPriced(last)) out.priced[symbol] = last;
-    else if (last) out.unpriced[symbol] = last;
+    out.failed.push(key);
+    const last = prev?.priced[key] ?? prev?.unpriced[key];
+    if (last && isPriced(last)) out.priced[key] = last;
+    else if (last) out.unpriced[key] = last;
   });
   const first = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
   if (first && out.failed.length === d.markets.length) throw first.reason;
@@ -267,7 +288,7 @@ export async function readMarkets(client: PublicClient, d: SkateDeployment, prev
 
 const selectPriced = (r: MarketReads) => r.priced;
 
-/** Every market's latest read on the read chain (readMarkets): priced, unpriced and failed, by symbol. */
+/** Every market's latest read on the read chain (readMarkets): priced, unpriced and failed, by market key. */
 export function useMarketReads<T = MarketReads>(select?: (r: MarketReads) => T) {
   const { chainId, deployment } = useNetwork();
   const client = useSkateClient(chainId);
@@ -281,7 +302,7 @@ export function useMarketReads<T = MarketReads>(select?: (r: MarketReads) => T) 
   });
 }
 
-/** Live snapshots of the markets on the read chain that have a price, keyed by symbol. */
+/** Live snapshots of the markets on the read chain that have a price, keyed by market key. */
 export function useSnapshots() {
   return useMarketReads(selectPriced);
 }
@@ -290,10 +311,11 @@ export function useSnapshots() {
  * What the app says about one market's read, or null when it read with a price: no price right now (its positions
  * close from Portfolio), or a read that failed (what's shown meanwhile is from the last one).
  */
-export function marketReadNotice(symbol: string, r: MarketReads | undefined): { lead: string; body?: string } | null {
+export function marketReadNotice(market: Pick<SkateMarket, "key" | "symbol" | "curator">, r: MarketReads | undefined): { lead: string; body?: string } | null {
   if (!r) return null;
-  if (r.unpriced[symbol]) return { lead: `No ${symbol} price right now`, body: "Opening waits for it. Positions here can close from Portfolio." };
-  if (r.failed.includes(symbol)) return { lead: `Couldn't read ${symbol}. Retrying.` };
+  const key = marketKey(market);
+  if (r.unpriced[key]) return { lead: `No ${market.symbol} price right now`, body: "Opening waits for it. Positions here can close from Portfolio." };
+  if (r.failed.includes(key)) return { lead: `Couldn't read ${marketLabel(market)}. Retrying.` };
   return null;
 }
 
@@ -380,7 +402,7 @@ export interface PositionView {
    * v7, which charged a share of interest instead of a fee per trade.
    */
   tradeFeeBps: number | null;
-  /** One per market and holder, and the Portfolio's `?m` link: the market's symbol for the current holder. */
+  /** One per market and holder, and the Portfolio's `?m` link: the market's key (marketKey) for the current holder. */
   key: string;
   /** A trim contract the account still authorizes besides the one it answers to (TrimState.held; withOwnTrims). */
   heldTrims?: TrimParams;
@@ -401,7 +423,10 @@ export interface MarketViews {
 /** A non-current holder's part of the key: its role, or its version for an older account. */
 const keyPart = (r: HolderRef) => (r.role === "older" ? `v${r.version}` : r.role);
 
-/** One holder's view of a market, keyed: the market's symbol for the current holder, `NVDA:wallet` and so on for others. */
+/**
+ * One holder's view of a market, keyed: the market's key for the current holder (its symbol, or e.g. `NVDA-galaxy`),
+ * `NVDA:wallet`, `NVDA-galaxy:wallet` and so on for others.
+ */
 const viewOf = <S>(market: SkateMarket, snap: S, h: Holding, isCurrent: boolean) => ({
   market,
   snap,
@@ -410,7 +435,7 @@ const viewOf = <S>(market: SkateMarket, snap: S, h: Holding, isCurrent: boolean)
   role: h.ref.role,
   ref: h.ref,
   tradeFeeBps: h.tradeFeeBps,
-  key: isCurrent ? market.symbol : `${market.symbol}:${keyPart(h.ref)}`,
+  key: isCurrent ? marketKey(market) : `${marketKey(market)}:${keyPart(h.ref)}`,
 });
 
 /** readHoldings' answer on priced markets as views, keyed per holder. */
@@ -460,7 +485,7 @@ export function splitHoldings(hs: readonly MarketHoldings[], unreadMarkets: stri
     }
     const views = [viewOf(h.market, snap, h.current, true), ...h.others.map((o) => viewOf(h.market, snap, o, false))];
     out.unpriced.push(...views.filter((v) => hasPosition(v.position)));
-    if (h.unreadable.length) out.unpricedUnread.push(h.market.symbol);
+    if (h.unreadable.length) out.unpricedUnread.push(marketKey(h.market));
   }
   out.views = toViews(priced);
   return out;
@@ -481,7 +506,7 @@ export const placeOf = (role: HolderRole) =>
         : "your skate9 account";
 
 /** Only the current holder takes new money: the others are moved first (or closed where they are). */
-export const canAdd = (v: Pick<PositionView, "key" | "market">) => v.key === v.market.symbol;
+export const canAdd = (v: Pick<PositionView, "key" | "market">) => v.key === marketKey(v.market);
 
 /**
  * Whether the app can reduce, close or repay a view's position: the wallet's (through the bundles), the current
@@ -600,8 +625,8 @@ function useHoldingsQuery<T>(select: (h: Holdings) => T) {
     select,
     queryFn: async (): Promise<Holdings> => {
       const r = reads.data!;
-      const snaps = deployment!.markets.map((m) => r.priced[m.symbol] ?? r.unpriced[m.symbol]).filter((s): s is AnyMarketSnapshot => !!s);
-      const unreadMarkets = deployment!.markets.filter((m) => !r.priced[m.symbol] && !r.unpriced[m.symbol]).map((m) => m.symbol);
+      const snaps = deployment!.markets.map((m) => r.priced[marketKey(m)] ?? r.unpriced[marketKey(m)]).filter((s): s is AnyMarketSnapshot => !!s);
+      const unreadMarkets = deployment!.markets.filter((m) => !r.priced[marketKey(m)] && !r.unpriced[marketKey(m)]).map(marketKey);
       // readHoldings reads only each snapshot's market, totals and fee, which a market with no price has too.
       return splitHoldings(await readHoldings(client!, deployment!, address as Address, snaps), unreadMarkets);
     },
@@ -969,9 +994,9 @@ export const usePositionRows = () => useHoldings(openViews);
 /** One view per market, the holder closest to liquidation: the liquidation watcher's. */
 export const usePositions = () => useHoldings(watchViews);
 
-/** One market's views: the current holder's (where a trade goes) and the other holders there. */
-export function useMarketViews(symbol: string) {
-  const select = useCallback((ms: MarketViews[]) => ms.find((m) => m.market.symbol === symbol) ?? null, [symbol]);
+/** One market's views (by market key): the current holder's (where a trade goes) and the other holders there. */
+export function useMarketViews(key: string) {
+  const select = useCallback((ms: MarketViews[]) => ms.find((m) => marketKey(m.market) === key) ?? null, [key]);
   return useHoldings(select);
 }
 
@@ -984,7 +1009,7 @@ export function useWalletState(market: SkateMarket | undefined, holder?: Holder)
   const h = holder ?? primary.data;
   const spender = h?.kind === "account" ? h.address : deployment?.generalAdapter1;
   return useQuery<WalletState>({
-    queryKey: [...skateKeys.wallet(chainId, market?.symbol ?? "", address), spender],
+    queryKey: [...skateKeys.wallet(chainId, market ? marketKey(market) : "", address), spender],
     enabled: !!deployment && !!client && !!address && !!market && !!spender,
     refetchInterval: 20_000,
     queryFn: () => readWallet(client!, deployment!, market!, address as Address, spender),

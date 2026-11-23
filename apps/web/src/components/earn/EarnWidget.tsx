@@ -1,4 +1,4 @@
-import type { MarketSnapshot, SkateMarket } from "@skate/sdk";
+import { marketKey, type MarketSnapshot, type SkateMarket } from "@skate/sdk";
 import { useEffect, useRef, type ReactNode } from "react";
 import type { NativeYield } from "../../lib/yields";
 import { MorphCard, type WidgetView } from "../trade/TradeWidget";
@@ -23,7 +23,8 @@ export function EarnWidget({
   markets: SkateMarket[];
   snaps: Record<string, MarketSnapshot> | undefined;
   yields: (symbol: string) => NativeYield;
-  onSelectMarket: (symbol: string) => void;
+  /** Called with the picked market's key. */
+  onSelectMarket: (key: string) => void;
 }) {
   const pill = useRef<HTMLButtonElement>(null);
   const refocusPill = useRef(false);
@@ -51,10 +52,10 @@ export function EarnWidget({
         markets={markets}
         snaps={snaps}
         yields={yields}
-        current={t.market.symbol}
+        current={marketKey(t.market)}
         onBack={toForm}
         onSelect={(s) => {
-          if (s !== t.market.symbol && !runner.running) runner.reset();
+          if (s !== marketKey(t.market) && !runner.running) runner.reset();
           onSelectMarket(s);
           toForm();
         }}

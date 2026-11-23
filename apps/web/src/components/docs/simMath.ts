@@ -34,10 +34,15 @@ export interface SimMarket {
   refLev: number;
 }
 
-/** The deployment's long markets (yield loops and the dev-only LAB market left out), or the testnet set when nothing is deployed. */
+/**
+ * The deployment's long markets, one per asset (yield loops, the dev-only LAB market and curators' markets on an asset
+ * skate9 lists already left out), or the testnet set when nothing is deployed.
+ */
 export function simMarkets(deployment: SkateDeployment | undefined): SimMarket[] {
   const raw = deployment
-    ? deployment.markets.filter((m) => m.symbol !== "LAB" && !isYieldMarket(m.symbol)).map((m) => ({ symbol: m.symbol, lltv: m.params.lltv }))
+    ? deployment.markets
+        .filter((m) => m.symbol !== "LAB" && !isYieldMarket(m.symbol) && !m.curator)
+        .map((m) => ({ symbol: m.symbol, lltv: m.params.lltv }))
     : FALLBACK_MARKETS;
   return raw.map(({ symbol, lltv }) => {
     const { recommendedMax } = leverageLimits(lltv);

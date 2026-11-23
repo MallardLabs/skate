@@ -3,6 +3,7 @@ import {
   ChunksHeldError,
   collateralValue,
   leverageLimits,
+  marketKey,
   planChunks,
   planIncrease,
   positionMetrics,
@@ -74,6 +75,8 @@ export type DepositAsset = "collateral" | "loan";
 /** What the transaction view shows: captured at submit, so it survives the form clearing on success. */
 export interface TxInfo {
   symbol: string;
+  /** The market's key (marketKey), for the Portfolio link. */
+  key: string;
   lev: number;
   increase: boolean;
   /** A yield loop (Earn) rather than a long. */
@@ -246,10 +249,11 @@ export function useTrade(market: SkateMarket) {
   const client = useSkateClient(chainId);
   const marketReads = useMarketReads();
   // A market whose oracle doesn't answer has a snapshot without a price: nothing is planned on it here.
-  const snap = marketReads.data?.priced[market.symbol];
-  const anySnap: AnyMarketSnapshot | undefined = snap ?? marketReads.data?.unpriced[market.symbol];
+  const mkey = marketKey(market);
+  const snap = marketReads.data?.priced[mkey];
+  const anySnap: AnyMarketSnapshot | undefined = snap ?? marketReads.data?.unpriced[mkey];
   const unpriced = !snap && !!anySnap;
-  const views = useMarketViews(market.symbol);
+  const views = useMarketViews(mkey);
   // New money always goes to the current holder (the skate9 account, or the wallet on a deployment without accounts),
   // whoever else holds this market: anyone can put dust in the wallet or an old account.
   const primary = useHolder();
@@ -290,9 +294,9 @@ export function useTrade(market: SkateMarket) {
   const runner = useTxRunner(onSuccess);
 
   // A new market starts from a clean form (adjusting state during render, so there's no stale frame).
-  const [forSymbol, setForSymbol] = useState(market.symbol);
-  if (forSymbol !== market.symbol) {
-    setForSymbol(market.symbol);
+  const [forKey, setForKey] = useState(mkey);
+  if (forKey !== mkey) {
+    setForKey(mkey);
     setAmount("");
     setLev(defaultLeverage(market));
   }
@@ -314,7 +318,7 @@ export function useTrade(market: SkateMarket) {
     queryKey: [
       "plan",
       chainId,
-      market.symbol,
+      mkey,
       settled,
       snap?.timestamp.toString(),
       position.collateral.toString(),
@@ -336,7 +340,7 @@ export function useTrade(market: SkateMarket) {
         tradeFeeBps: settled.tradeFeeBps,
         quoter: quoter!,
       });
-      return { ...p, symbol: market.symbol };
+      return { ...p, symbol: mkey };
     },
   });
   // The account takes one order per market: while one is filling, this trade can only go out at once.
@@ -352,7 +356,7 @@ export function useTrade(market: SkateMarket) {
     queryKey: [
       "chunks",
       chainId,
-      market.symbol,
+      mkey,
       settled,
       snap?.timestamp.toString(),
       position.collateral.toString(),
@@ -376,11 +380,11 @@ export function useTrade(market: SkateMarket) {
         quoter: quoter!,
         calendar: calendar.data,
       });
-      return { plan: c, symbol: market.symbol };
+      return { plan: c, symbol: mkey };
     },
   });
   const chunk =
-    chunkable && chunkQuery.data?.symbol === market.symbol && amountRaw > 0n && !chunkQuery.isError && chunkQuery.data.plan?.offer
+    chunkable && chunkQuery.data?.symbol === mkey && amountRaw > 0n && !chunkQuery.isError && chunkQuery.data.plan?.offer
       ? chunkQuery.data.plan
       : null;
   // One trade too far below the oracle (the pool can't take it at once): only chunks are offered.
@@ -389,7 +393,7 @@ export function useTrade(market: SkateMarket) {
   const chunkCurrent = !!chunk && !chunkQuery.isPlaceholderData && settled === inputs;
 
   // keepPreviousData can hand back another market's plan for a moment; never show it.
-  const singleData = plan.data?.symbol === market.symbol && amountRaw > 0n && !plan.isError ? plan.data : undefined;
+  const singleData = plan.data?.symbol === mkey && amountRaw > 0n && !plan.isError ? plan.data : undefined;
   const chunkData = useMemo(
     () =>
       chunk && snap
@@ -456,6 +460,7 @@ export function useTrade(market: SkateMarket) {
     setTx({
       ...(chunked && { chunks: chunk.chunks }),
       symbol: market.symbol,
+      key: mkey,
       lev,
       increase: !!existingMetrics,
       loop,
