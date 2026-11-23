@@ -972,7 +972,7 @@ contract V9GuardConfigTest is V9PoolGuardBase {
     // B:I-5: a market can't be listed before it has a guard (it would trade with none in between).
     function test_BI5_listingNeedsAGuard() public {
         SkateAccountFactory f =
-            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager);
+            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager, movesModule(d.morpho));
         assertEq(f.guardCount(_id()), 0);
         vm.expectRevert(SkateAccountFactory.BadGuard.selector);
         f.setMarket(mp(), true, FEE_BPS);

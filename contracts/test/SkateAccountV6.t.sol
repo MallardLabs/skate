@@ -12,6 +12,8 @@ import {PoolId, PoolIdLibrary} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 
 import {SkateAccount, Swap, SignedAuthorization, ChunkParams} from "../src/SkateAccount.sol";
+import {SkateAccountCore} from "../src/SkateAccountCore.sol";
+import {SkateAccountMoves} from "../src/SkateAccountMoves.sol";
 import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
 import {SkateMockToken} from "../src/mocks/SkateMockToken.sol";
 import {SkateMockFeed} from "../src/mocks/SkateMockFeed.sol";
@@ -65,7 +67,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
 
     /// @dev A second v6 factory that takes positions from this one.
     function _successor() internal returns (SkateAccountFactory next, address b) {
-        next = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager);
+        next = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager, movesModule(d.morpho));
         next.setGuard(mp(), testGuard(mp(), 1e6), market(NVDA).poolKey);
         next.setMarket(mp(), true, FEE_BPS);
         next.setPredecessor(address(factory), true);
@@ -277,7 +279,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         SignedAuthorization memory allow = _signed(pk, w, a, true, n);
         SignedAuthorization memory revoke = _signed(pk, w, a, false, n + 1);
         vm.prank(w);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke, 100)));
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, allow, revoke, 100)));
         assertEq(pos(NVDA, w).collateral, 0);
         assertEq(pos(NVDA, w).borrowShares, 0);
         assertEq(pos(NVDA, a).collateral, afterFee(before.collateral));
@@ -295,7 +297,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         d.morpho.setAuthorizationWithSig(allow.authorization, allow.signature);
 
         vm.prank(w);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke, 100)));
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, allow, revoke, 100)));
         assertEq(pos(NVDA, w).collateral, 0);
         assertFalse(d.morpho.isAuthorized(w, a));
         assertEq(d.morpho.nonce(w), n + 2);
@@ -340,7 +342,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         assertEq(uint256(p.collateral) * price / 1e36 * mp().lltv / 1e18, exact, "at max borrow");
         vm.prank(w);
         vm.expectRevert(bytes("insufficient collateral"));
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke, 100)));
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, allow, revoke, 100)));
 
         // One fee's worth below it, the move lands exactly at max borrow, so the debt borrowed back must be exactly
         // Morpho's: one atom more and it would revert too.
@@ -349,7 +351,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         vm.mockCall(mp().oracle, abi.encodeWithSelector(IOracle.price.selector), abi.encode(price));
         assertEq(left * price / 1e36 * mp().lltv / 1e18, exact, "at max borrow after the fee");
         vm.prank(w);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke, 100)));
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, allow, revoke, 100)));
         assertEq(pos(NVDA, w).borrowShares, 0);
         assertEq(pos(NVDA, a).collateral, left);
         assertEq(d.morpho.expectedBorrowAssets(mp(), a), exact);
@@ -370,7 +372,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
         vm.mockCallRevert(address(d.usdg), abi.encodeCall(IERC20.transfer, (user, 30_000e6)), bytes("frozen"));
         // v9 (B:L-27): the event reports what was refunded, none here; the deposit stays free in the account.
         vm.expectEmit(true, false, false, true, acct);
-        emit SkateAccount.OrderEnded(_id(), 3, 0);
+        emit SkateAccountCore.OrderEnded(_id(), 3, 0);
         vm.prank(user);
         account().cancelOrder(_id());
         assertEq(orderOf(_id()).chunksLeft, 0);
@@ -435,7 +437,7 @@ contract SkateAccountV6Test is SkateAccountV5Base {
             swap: urSwap(address(nvda()))
         });
         vm.prank(user);
-        vm.expectPartialRevert(SkateAccount.TooLittleReceived.selector);
+        vm.expectPartialRevert(SkateAccountCore.TooLittleReceived.selector);
         account().reduce(p);
         assertEq(usdg().balanceOf(acct), 30_000e6);
         assertEq(account().reserved(address(d.usdg)), 30_000e6);

@@ -10,6 +10,8 @@ import {MorphoBalancesLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/p
 
 import {SkateSystem} from "../script/SkateSystem.sol";
 import {SkateAccount, Swap, SignedAuthorization} from "../src/SkateAccount.sol";
+import {SkateAccountCore} from "../src/SkateAccountCore.sol";
+import {SkateAccountMoves} from "../src/SkateAccountMoves.sol";
 import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
 import {SkateVaultRouter} from "../src/SkateVaultRouter.sol";
 import {SkateBundles} from "./SkateBundles.sol";
@@ -194,7 +196,7 @@ contract SkateV8UpgradeForkTest is Test, SkateSystem {
         // Step 1: create the v8 account and, once v7.1's successor delay is over, let it take the positions over.
         next = v8.createAccount(DEMO);
         vm.prank(DEMO);
-        vm.expectRevert(SkateAccount.NotSuccessor.selector);
+        vm.expectRevert(SkateAccountCore.NotSuccessor.selector);
         SkateAccount(oldAcct).authorizeSuccessor(next);
         vm.warp(block.timestamp + v71.SUCCESSOR_DELAY());
         vm.prank(DEMO);
@@ -212,7 +214,7 @@ contract SkateV8UpgradeForkTest is Test, SkateSystem {
             uint256 debt = d.morpho.expectedBorrowAssets(m.params, oldAcct);
             uint256[] memory fees = _balances(recipient);
             vm.prank(DEMO);
-            v8.createAndCall(abi.encodeCall(SkateAccount.migrate, (m.params, oldAcct, none, none, 0)));
+            v8.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (m.params, oldAcct, none, none, 0)));
 
             uint256[] memory feesAfter = _balances(recipient);
             for (uint256 j; j < fees.length; ++j) {

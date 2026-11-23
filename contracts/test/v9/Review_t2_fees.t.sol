@@ -9,6 +9,7 @@ import {IOracle} from "../../lib/bundler3/lib/morpho-blue/src/interfaces/IOracle
 import {MorphoBalancesLib} from "../../lib/bundler3/lib/morpho-blue/src/libraries/periphery/MorphoBalancesLib.sol";
 
 import {SkateAccount, ISkateAccountFactory, Swap} from "../../src/SkateAccount.sol";
+import {SkateAccountCore} from "../../src/SkateAccountCore.sol";
 import {SkateAccountFactory} from "../../src/SkateAccountFactory.sol";
 import {SkateVaultRouter} from "../../src/SkateVaultRouter.sol";
 import {SkateMockSparkVault} from "../../src/mocks/SkateMockSparkVault.sol";
@@ -16,8 +17,13 @@ import {SkateAccountV5Base} from "../SkateAccountV5.t.sol";
 import {SkateTestBase} from "../SkateLeverage.t.sol";
 
 /// @dev v9's _tryTransfer, exposed.
-contract V9ReviewTryHarness is SkateAccount {
-    constructor() SkateAccount(IMorpho(address(0x1111)), ISkateAccountFactory(address(0x2222))) {}
+contract V9ReviewTryHarness is SkateAccountCore {
+    // v12: _tryTransfer lives in SkateAccountCore, which SkateAccount and its moves module share.
+    constructor() SkateAccountCore(IMorpho(address(0x1111))) {}
+
+    function _factory() internal pure override returns (ISkateAccountFactory) {
+        return ISkateAccountFactory(address(0x2222));
+    }
 
     function tryTransfer(IERC20 token, address to, uint256 amount) external returns (bool) {
         return _tryTransfer(token, to, amount);
@@ -71,7 +77,7 @@ contract V9ReviewFeesTest is SkateAccountV5Base {
         deal(address(d.usdg), acct, 123e6);
         vm.mockCallRevert(address(d.usdg), abi.encodeWithSelector(IERC20.transfer.selector, user), "frozen");
         vm.expectEmit(true, false, false, true, acct);
-        emit SkateAccount.RefundHeld(address(d.usdg), 123e6);
+        emit SkateAccountCore.RefundHeld(address(d.usdg), 123e6);
         vm.prank(user);
         account().sweep(usdg());
         assertEq(usdg().balanceOf(acct), 123e6, "still held");
@@ -82,7 +88,7 @@ contract V9ReviewFeesTest is SkateAccountV5Base {
     function test_review_BL27_trimsChoiceAndOrderListingEmit() public {
         factory.createAccount(user);
         vm.expectEmit(true, false, false, true, acct);
-        emit SkateAccount.TrimsChosen(_id(), false);
+        emit SkateAccountCore.TrimsChosen(_id(), false);
         vm.prank(user);
         account().setTrims(mp(), false);
         assertTrue(account().trimsOff(_id()));
@@ -100,7 +106,7 @@ contract V9ReviewFeesTest is SkateAccountV5Base {
     // raise restarts the clock (the replaced 100 never applies); a decrease applies at once and a re-raise waits again.
     function test_review_AF02_delistRelistAndReraiseNeverEarlier() public {
         SkateAccountFactory f =
-            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 1 days, d.uniswap.poolManager);
+            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 1 days, d.uniswap.poolManager, movesModule(d.morpho));
         address guardian = makeAddr("guardian");
         f.setGuardian(guardian);
         f.setGuard(mp(), testGuard(mp(), 1e6), market(NVDA).poolKey);

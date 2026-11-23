@@ -102,7 +102,7 @@ contract V9ScriptsTest is Test, SkateSystem {
     /// @dev A factory with no trims, so listing a market only sets its guard and fee.
     function _bareFactory(Deployment memory d) internal returns (Deployment memory) {
         d.accountFactory =
-            new SkateAccountFactory(d.morpho, address(this), address(this), address(0), 0, 0, d.uniswap.poolManager);
+            new SkateAccountFactory(d.morpho, address(this), address(this), address(0), 0, 0, d.uniswap.poolManager, movesModule(d.morpho));
         return d;
     }
 

@@ -6,6 +6,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {MarketParams, Id, Position} from "../../lib/bundler3/lib/morpho-blue/src/interfaces/IMorpho.sol";
 
 import {SkateAccount, Swap, ChunkParams} from "../../src/SkateAccount.sol";
+import {SkateAccountCore} from "../../src/SkateAccountCore.sol";
+import {SkateAccountMoves} from "../../src/SkateAccountMoves.sol";
 import {SkateAccountFactory} from "../../src/SkateAccountFactory.sol";
 import {SkateAccountV5Base} from "../SkateAccountV5.t.sol";
 import {IPreLiquidate} from "../SkateAccountBase.sol";
@@ -284,7 +286,7 @@ contract V9ReviewT3EndRuleTest is V9ReviewT3Base {
         _nextFill();
         uint256 userBefore = usdg().balanceOf(user);
         vm.expectEmit(true, false, false, true, acct);
-        emit SkateAccount.OrderEnded(_id(), 3, 30_000e6);
+        emit SkateAccountCore.OrderEnded(_id(), 3, 30_000e6);
         assertEq(_fill(), 0, "one wei short: the order ends");
         assertEq(usdg().balanceOf(user) - userBefore, 30_000e6);
         vm.revertToState(snap);
@@ -340,7 +342,7 @@ contract V9ReviewT3EndRuleTest is V9ReviewT3Base {
         _liquidate(0, pos(NVDA, acct).borrowShares / 4);
         uint256 userBefore = usdg().balanceOf(user);
         vm.expectEmit(true, false, false, true, acct);
-        emit SkateAccount.OrderEnded(_id(), 3, 30_000e6);
+        emit SkateAccountCore.OrderEnded(_id(), 3, 30_000e6);
         vm.prank(keeper, keeper);
         assertEq(account().fillChunk(_id(), 1, urSwap(address(d.usdg))), 0);
         assertEq(usdg().balanceOf(user) - userBefore, 30_000e6);
@@ -380,9 +382,9 @@ contract V9ReviewT3EndRuleTest is V9ReviewT3Base {
 
         uint256 userBefore = usdg().balanceOf(user);
         vm.expectEmit(true, false, false, true, b);
-        emit SkateAccount.OrderEnded(_id(), 3, 30_000e6);
+        emit SkateAccountCore.OrderEnded(_id(), 3, 30_000e6);
         vm.prank(user);
-        SkateAccount(b).migrate(mp(), acct, _empty(), _empty(), 100);
+        SkateAccountMoves(b).migrate(mp(), acct, _empty(), _empty(), 100);
         assertEq(pos(NVDA, acct).collateral, 0, "moved");
         assertEq(SkateAccount(b).reserved(address(d.usdg)), 0);
         assertEq(usdg().balanceOf(user) - userBefore, 30_000e6, "reserve refunded");

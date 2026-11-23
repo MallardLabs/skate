@@ -18,6 +18,7 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 
 import {SkateAccount, Swap, SignedAuthorization} from "../src/SkateAccount.sol";
+import {SkateAccountCore} from "../src/SkateAccountCore.sol";
 import {SkateAccountFactory, IChainlinkOracleLike} from "../src/SkateAccountFactory.sol";
 import {SkateMockToken} from "../src/mocks/SkateMockToken.sol";
 import {PreLiquidationParams} from "../src/SkateAccount.sol";
@@ -63,6 +64,9 @@ abstract contract SkateAccountBase is SkateTestBase {
     address internal treasury = makeAddr("treasury");
     address internal acct;
     MockAggregator internal aggregator;
+    /// @dev The accounts' moves module (v12), deployed once in setUp: a factory built after a vm.expectRevert must
+    /// not deploy it (or call it) first, or the expected revert would land on that call instead.
+    address internal movesImpl;
 
     uint16 internal constant FEE_BPS = 5;
     uint16 internal constant DEV_BPS = 150;
@@ -71,7 +75,8 @@ abstract contract SkateAccountBase is SkateTestBase {
         vm.warp(1_790_000_000);
         _deploy();
         plFactory = deployCode("PreLiquidationFactory.sol:PreLiquidationFactory", abi.encode(address(d.morpho)));
-        factory = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager);
+        movesImpl = movesModule(d.morpho);
+        factory = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager, movesImpl);
         for (uint256 i; i < d.markets.length; ++i) {
             // Chunk orders need a market minimum (v8): 1 USDG, so the tests' orders all clear it. A market lists only
             // once it has a guard (v9).
@@ -229,8 +234,8 @@ abstract contract SkateAccountBase is SkateTestBase {
     }
 
     /// @dev The account's live order on market `id` (empty when there is none).
-    function orderOf(Id id) internal view returns (SkateAccount.ChunkOrder memory o) {
-        (Id[] memory ids, SkateAccount.ChunkOrder[] memory orders) = account().liveOrders();
+    function orderOf(Id id) internal view returns (SkateAccountCore.ChunkOrder memory o) {
+        (Id[] memory ids, SkateAccountCore.ChunkOrder[] memory orders) = account().liveOrders();
         for (uint256 i; i < ids.length; ++i) {
             if (Id.unwrap(ids[i]) == Id.unwrap(id)) return orders[i];
         }

@@ -13,6 +13,7 @@ import {IOracle} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IOracle.so
 import {MorphoBalancesLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/periphery/MorphoBalancesLib.sol";
 import {Call} from "../lib/bundler3/src/interfaces/IBundler3.sol";
 import {SkateAccount, Swap, SignedAuthorization, PreLiquidationParams, ChunkParams} from "../src/SkateAccount.sol";
+import {SkateAccountCore} from "../src/SkateAccountCore.sol";
 import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
 import {SkateBundles} from "./SkateBundles.sol";
 import {IPreLiquidationFactory} from "./SkateLeverage.t.sol";
@@ -56,7 +57,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
     }
 
     function _fill() internal returns (uint256) {
-        SkateAccount.ChunkOrder memory o = orderOf(market(NVDA).id);
+        SkateAccountCore.ChunkOrder memory o = orderOf(market(NVDA).id);
         uint256 loanIn = o.chunksLeft == 1 ? o.loanLeft : o.loanLeft / o.chunksLeft;
         uint256 borrow = o.chunksLeft == 1 ? o.borrowLeft : o.borrowLeft / o.chunksLeft;
         uint256 minOut = quote(NVDA, address(d.usdg), loanIn + borrow) * 995 / 1000;
@@ -97,11 +98,11 @@ contract SkateAccountChunksTest is SkateAccountBase {
         factory.createAndCall(abi.encodeCall(SkateAccount.openChunked, (first, rest)));
 
         vm.prank(attacker);
-        vm.expectRevert(SkateAccount.NotKeeper.selector);
+        vm.expectRevert(SkateAccountCore.NotKeeper.selector);
         account().fillChunk(market(NVDA).id, 0, urSwap(address(d.usdg)));
 
         vm.prank(keeper, keeper);
-        vm.expectRevert(SkateAccount.TooSoon.selector);
+        vm.expectRevert(SkateAccountCore.TooSoon.selector);
         account().fillChunk(market(NVDA).id, 0, urSwap(address(d.usdg)));
     }
 
@@ -114,7 +115,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
         poolSwap(attacker, NVDA, address(d.usdg), 900_000e6);
         // A minimum low enough to pass on its own, but still high enough to back the chunk's borrow.
         vm.prank(keeper, keeper);
-        vm.expectPartialRevert(SkateAccount.TooLittleReceived.selector);
+        vm.expectPartialRevert(SkateAccountCore.TooLittleReceived.selector);
         account().fillChunk(market(NVDA).id, 150e18, urSwap(address(d.usdg)));
     }
 
@@ -136,11 +137,11 @@ contract SkateAccountChunksTest is SkateAccountBase {
         (SkateAccount.OpenParams memory first, ChunkParams memory rest) = _chunkSetup();
         vm.prank(user);
         factory.createAndCall(abi.encodeCall(SkateAccount.openChunked, (first, rest)));
-        vm.expectRevert(SkateAccount.NotExpired.selector);
+        vm.expectRevert(SkateAccountCore.NotExpired.selector);
         account().expireOrder(market(NVDA).id);
         vm.warp(block.timestamp + 2 hours);
         vm.prank(keeper, keeper);
-        vm.expectRevert(SkateAccount.Expired.selector);
+        vm.expectRevert(SkateAccountCore.Expired.selector);
         account().fillChunk(market(NVDA).id, 0, urSwap(address(d.usdg)));
         account().expireOrder(market(NVDA).id); // anyone
         assertEq(d.usdg.balanceOf(acct), 0);
@@ -154,7 +155,7 @@ contract SkateAccountChunksTest is SkateAccountBase {
         account().sweep(IERC20(address(d.usdg)));
         assertEq(d.usdg.balanceOf(acct), 30_000e6, "sweep leaves the reserve");
         vm.prank(user);
-        vm.expectRevert(SkateAccount.OrderExists.selector);
+        vm.expectRevert(SkateAccountCore.OrderExists.selector);
         account().openChunked(first, rest);
     }
 

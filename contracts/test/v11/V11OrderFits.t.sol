@@ -6,6 +6,7 @@ import {IIrm} from "../../lib/bundler3/lib/morpho-blue/src/interfaces/IIrm.sol";
 import {IOracle} from "../../lib/bundler3/lib/morpho-blue/src/interfaces/IOracle.sol";
 
 import {SkateAccount, Swap, ChunkParams} from "../../src/SkateAccount.sol";
+import {SkateAccountCore} from "../../src/SkateAccountCore.sol";
 import {SkateAccountV5Base} from "../SkateAccountV5.t.sol";
 
 /// @dev A route that takes the approved input and pays exactly `out` collateral: the least a fill's floor lets through.
@@ -108,7 +109,7 @@ contract V11OrderFitsTest is SkateAccountV5Base {
         rest.maxLtv = uint64(line);
         _place(first, rest);
 
-        SkateAccount.ChunkOrder memory o = orderOf(_id());
+        SkateAccountCore.ChunkOrder memory o = orderOf(_id());
         while (o.chunksLeft != 0) {
             vm.warp(vm.getBlockTimestamp() + 60);
             (uint256 loanIn, uint256 borrowIn) = _next();

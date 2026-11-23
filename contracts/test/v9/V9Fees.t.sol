@@ -14,6 +14,7 @@ import {ActionConstants} from "@uniswap/v4-periphery/src/libraries/ActionConstan
 import {Commands} from "../../lib/universal-router/contracts/libraries/Commands.sol";
 
 import {SkateAccount, ISkateAccountFactory, Swap} from "../../src/SkateAccount.sol";
+import {SkateAccountCore} from "../../src/SkateAccountCore.sol";
 import {SkateAccountFactory} from "../../src/SkateAccountFactory.sol";
 import {MockAggregator} from "../SkateAccountBase.sol";
 import {SkateAccountV5Base} from "../SkateAccountV5.t.sol";
@@ -21,8 +22,13 @@ import {SkateAccountV5Base} from "../SkateAccountV5.t.sol";
 /* B:L-26 HARNESS AND TOKENS */
 
 /// @dev Exposes v9's SkateAccount._tryTransfer as is.
-contract V9TryTransferHarness is SkateAccount {
-    constructor() SkateAccount(IMorpho(address(0x1111)), ISkateAccountFactory(address(0x2222))) {}
+contract V9TryTransferHarness is SkateAccountCore {
+    // v12: _tryTransfer lives in SkateAccountCore, which SkateAccount and its moves module share.
+    constructor() SkateAccountCore(IMorpho(address(0x1111))) {}
+
+    function _factory() internal pure override returns (ISkateAccountFactory) {
+        return ISkateAccountFactory(address(0x2222));
+    }
 
     function tryTransfer(IERC20 token, address to, uint256 amount) external returns (bool) {
         return _tryTransfer(token, to, amount);
@@ -115,7 +121,7 @@ contract V9FeesTest is SkateAccountV5Base {
 
     /// @dev Switch the tests to a fresh factory with `feeDelay` on which no market is configured yet.
     function _useFactory(uint256 feeDelay) internal returns (SkateAccountFactory f) {
-        f = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, feeDelay, d.uniswap.poolManager);
+        f = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, feeDelay, d.uniswap.poolManager, movesModule(d.morpho));
         f.setRouter(d.uniswap.universalRouter, true);
         f.setRouter(address(aggregator), true);
         f.setSpender(address(aggregator), true);
@@ -263,7 +269,7 @@ contract V9FeesTest is SkateAccountV5Base {
 
         // Control: with no position, a collateral-only open on the unconfigured market is refused.
         vm.prank(user);
-        vm.expectRevert(SkateAccount.MarketNotListed.selector);
+        vm.expectRevert(SkateAccountCore.MarketNotListed.selector);
         factory.createAndCall(abi.encodeCall(SkateAccount.open, (_collOnly(mp(), DEPOSIT))));
 
         // A third party's 1-wei seed lets the owner's collateral in (the PoCs' premise, unchanged in v9).
@@ -343,7 +349,7 @@ contract V9FeesTest is SkateAccountV5Base {
         p.minCollateralOut = p.minCollateralOut * 98 / 100; // room for the 1% fee
         uint256 t0 = usdg().balanceOf(treasury);
         vm.expectEmit(true, true, false, true, acct);
-        emit SkateAccount.FeeCharged(_id(), address(d.usdg), _fee(p.borrowAssets, 100));
+        emit SkateAccountCore.FeeCharged(_id(), address(d.usdg), _fee(p.borrowAssets, 100));
         vm.prank(user);
         factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
         assertEq(usdg().balanceOf(treasury) - t0, _fee(p.borrowAssets, 100), "opens at its fee");
@@ -362,7 +368,7 @@ contract V9FeesTest is SkateAccountV5Base {
         uint256 cut = _fee(coll, PROD_FEE);
         Snap memory a = _snap();
         vm.expectEmit(true, true, false, true, acct);
-        emit SkateAccount.FeeCharged(_id(), address(nvda()), cut);
+        emit SkateAccountCore.FeeCharged(_id(), address(nvda()), cut);
         vm.prank(user);
         account().reduce(_fullClose(debt, 0, _partialUr(address(nvda()), part, acct)));
         Snap memory b = _snap();
@@ -446,7 +452,7 @@ contract V9FeesTest is SkateAccountV5Base {
     function _reducedEvent() internal returns (uint256 sold, uint256 received) {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter == acct && logs[i].topics[0] == SkateAccount.Reduced.selector) {
+            if (logs[i].emitter == acct && logs[i].topics[0] == SkateAccountCore.Reduced.selector) {
                 (,, sold, received) = abi.decode(logs[i].data, (uint256, uint256, uint256, uint256));
             }
         }
@@ -508,7 +514,7 @@ contract V9FeesTest is SkateAccountV5Base {
         uint256 cut = _fee(coll, PROD_FEE);
         Snap memory a = _snap();
         vm.expectEmit(true, true, false, true, acct);
-        emit SkateAccount.FeeWaived(_id(), address(nvda()), cut);
+        emit SkateAccountCore.FeeWaived(_id(), address(nvda()), cut);
         vm.prank(user);
         account().reduce(_fullClose(debt, 0, _partialUr(address(nvda()), part, acct)));
         Snap memory b = _snap();
@@ -553,7 +559,7 @@ contract V9FeesTest is SkateAccountV5Base {
         uint256 t0 = btc.balanceOf(treasury);
         uint256 u0 = btc.balanceOf(user);
         vm.expectEmit(true, true, false, true, acct);
-        emit SkateAccount.FeeCharged(market(CBBTC).id, address(btc), 1);
+        emit SkateAccountCore.FeeCharged(market(CBBTC).id, address(btc), 1);
         _withdraw(m, 1);
         assertEq(btc.balanceOf(treasury) - t0, 1);
         assertEq(btc.balanceOf(user), u0, "the rest after the fee is zero");
@@ -572,7 +578,7 @@ contract V9FeesTest is SkateAccountV5Base {
 
     function _factoryWith(uint256 successorDelay, uint256 feeDelay) internal returns (SkateAccountFactory) {
         return new SkateAccountFactory(
-            d.morpho, address(this), treasury, plFactory, successorDelay, feeDelay, d.uniswap.poolManager
+            d.morpho, address(this), treasury, plFactory, successorDelay, feeDelay, d.uniswap.poolManager, movesImpl
         );
     }
 
@@ -673,7 +679,7 @@ contract V9FeesTest is SkateAccountV5Base {
         uint256 fee = _fee(p.borrowAssets, FEE_BPS);
         uint256 u0 = usdg().balanceOf(user);
         vm.expectEmit(true, true, false, true, acct);
-        emit SkateAccount.FeeWaived(_id(), address(d.usdg), fee);
+        emit SkateAccountCore.FeeWaived(_id(), address(d.usdg), fee);
         vm.prank(user);
         factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
         assertEq(usdg().balanceOf(treasury), 0);
@@ -687,7 +693,7 @@ contract V9FeesTest is SkateAccountV5Base {
         SkateAccount.OpenParams memory p = openArgs(10e18, 30_000, urSwap(address(d.usdg)));
         uint256 fee = _fee(p.borrowAssets, FEE_BPS);
         vm.expectEmit(true, true, false, true, acct);
-        emit SkateAccount.FeeWaived(_id(), address(d.usdg), fee);
+        emit SkateAccountCore.FeeWaived(_id(), address(d.usdg), fee);
         vm.prank(user);
         factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
         assertEq(usdg().balanceOf(treasury), 0);
@@ -704,7 +710,7 @@ contract V9FeesTest is SkateAccountV5Base {
         uint256 u0 = usdg().balanceOf(user);
         vm.mockCallRevert(address(d.usdg), abi.encodeWithSelector(IERC20.transfer.selector, user), "frozen");
         vm.expectEmit(true, false, false, true, acct);
-        emit SkateAccount.OrderEnded(_id(), 3, 0);
+        emit SkateAccountCore.OrderEnded(_id(), 3, 0);
         vm.prank(user);
         account().cancelOrder(_id());
         assertEq(usdg().balanceOf(user), u0, "the owner got nothing");
@@ -723,7 +729,7 @@ contract V9FeesTest is SkateAccountV5Base {
         _place();
         vm.mockCall(address(d.usdg), abi.encodeWithSelector(IERC20.transfer.selector, user), abi.encode(false));
         vm.expectEmit(true, false, false, true, acct);
-        emit SkateAccount.OrderEnded(_id(), 3, 0);
+        emit SkateAccountCore.OrderEnded(_id(), 3, 0);
         vm.prank(user);
         account().cancelOrder(_id());
         assertEq(usdg().balanceOf(acct), 30_000e6);
@@ -734,7 +740,7 @@ contract V9FeesTest is SkateAccountV5Base {
         _place();
         uint256 u0 = usdg().balanceOf(user);
         vm.expectEmit(true, false, false, true, acct);
-        emit SkateAccount.OrderEnded(_id(), 3, 30_000e6);
+        emit SkateAccountCore.OrderEnded(_id(), 3, 30_000e6);
         vm.prank(user);
         account().cancelOrder(_id());
         assertEq(usdg().balanceOf(user) - u0, 30_000e6);

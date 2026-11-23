@@ -5,6 +5,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IMorpho, MarketParams, Id, Position} from "../lib/bundler3/lib/morpho-blue/src/interfaces/IMorpho.sol";
 import {MorphoBalancesLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/periphery/MorphoBalancesLib.sol";
 import {SkateAccount, Swap, SignedAuthorization, ChunkParams} from "../src/SkateAccount.sol";
+import {SkateAccountCore} from "../src/SkateAccountCore.sol";
+import {SkateAccountMoves} from "../src/SkateAccountMoves.sol";
 import {SkateAccountFactory} from "../src/SkateAccountFactory.sol";
 import {SkateAccountV5Base} from "./SkateAccountV5.t.sol";
 
@@ -25,7 +27,7 @@ contract SkateAccountV8Test is SkateAccountV5Base {
     /// @dev A factory with a day's fee delay and NVDA listed at FEE_BPS: configured unlisted, then listed once the
     /// first fee is in force a day later (v9: a market's first fee waits FEE_DELAY too).
     function _delayed() internal returns (SkateAccountFactory f) {
-        f = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 1 days, d.uniswap.poolManager);
+        f = new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 1 days, d.uniswap.poolManager, movesModule(d.morpho));
         f.setGuard(mp(), testGuard(mp(), 1e6), market(NVDA).poolKey);
         f.setMarket(mp(), false, FEE_BPS);
         vm.warp(vm.getBlockTimestamp() + 1 days);
@@ -52,7 +54,7 @@ contract SkateAccountV8Test is SkateAccountV5Base {
 
     function test_fee_firstListingWaitsTooV9() public {
         SkateAccountFactory f =
-            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 1 days, d.uniswap.poolManager);
+            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 1 days, d.uniswap.poolManager, movesModule(d.morpho));
         f.setGuard(mp(), testGuard(mp(), 1e6), market(NVDA).poolKey);
         uint256 t = vm.getBlockTimestamp();
         f.setMarket(mp(), true, FEE_BPS);
@@ -148,7 +150,7 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         SkateAccount.OpenParams memory p = openArgs(10e18, 30_000, urSwap(address(d.usdg)));
         p.maxFeeBps = 9;
         vm.prank(user);
-        vm.expectRevert(abi.encodeWithSelector(SkateAccount.FeeAboveMax.selector, 10, 9));
+        vm.expectRevert(abi.encodeWithSelector(SkateAccountCore.FeeAboveMax.selector, 10, 9));
         factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
 
         p.maxFeeBps = 10;
@@ -168,11 +170,11 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         (address w, uint256 pk) = _legacyWallet();
         (SignedAuthorization memory allow, SignedAuthorization memory revoke) = _walletSigs(w, pk);
         vm.prank(w);
-        vm.expectRevert(abi.encodeWithSelector(SkateAccount.FeeAboveMax.selector, FEE_BPS, FEE_BPS - 1));
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke, FEE_BPS - 1)));
+        vm.expectRevert(abi.encodeWithSelector(SkateAccountCore.FeeAboveMax.selector, FEE_BPS, FEE_BPS - 1));
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, allow, revoke, FEE_BPS - 1)));
 
         vm.prank(w);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke, FEE_BPS)));
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, allow, revoke, FEE_BPS)));
         assertEq(pos(NVDA, w).collateral, 0, "moved");
     }
 
@@ -180,7 +182,7 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         openFirst(10e18, 30_000);
         Position memory before = pos(NVDA, acct);
         SkateAccountFactory next =
-            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager);
+            new SkateAccountFactory(d.morpho, address(this), treasury, plFactory, 0, 0, d.uniswap.poolManager, movesModule(d.morpho));
         next.setGuard(mp(), testGuard(mp(), 1e6), market(NVDA).poolKey);
         next.setMarket(mp(), true, FEE_BPS);
         next.setPredecessor(address(factory), true);
@@ -190,7 +192,7 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         account().authorizeSuccessor(b);
 
         vm.prank(user);
-        next.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), acct, _empty(), _empty(), 0)));
+        next.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), acct, _empty(), _empty(), 0)));
         assertEq(pos(NVDA, b).collateral, before.collateral);
     }
 
@@ -290,7 +292,7 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         uint256 before = usdg().balanceOf(user);
         // The audit's step 3: everything but a sliver withdrawn by amount.
         vm.expectEmit(true, false, false, true, acct);
-        emit SkateAccount.OrderEnded(_id(), 3, 30_000e6);
+        emit SkateAccountCore.OrderEnded(_id(), 3, 30_000e6);
         vm.prank(user);
         account()
             .repay(SkateAccount.RepayParams({market: mp(), pull: 0, repayShares: 0, withdrawCollateral: coll / 100}));
@@ -308,7 +310,7 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         p.collateralToSell = p.collateralToSell / 10;
         p.minLoanOut = p.minLoanOut / 10;
         vm.expectEmit(true, false, false, true, acct);
-        emit SkateAccount.OrderEnded(_id(), 3, 30_000e6);
+        emit SkateAccountCore.OrderEnded(_id(), 3, 30_000e6);
         vm.prank(user);
         account().reduce(p);
         assertEq(orderOf(_id()).chunksLeft, 0);
@@ -325,7 +327,7 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         uint256 before = usdg().balanceOf(user);
 
         vm.expectEmit(true, false, false, true, acct);
-        emit SkateAccount.OrderEnded(_id(), 3, 30_000e6);
+        emit SkateAccountCore.OrderEnded(_id(), 3, 30_000e6);
         vm.prank(user);
         account().open(p);
         assertEq(orderOf(_id()).chunksLeft, 0);
@@ -347,7 +349,7 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         p.depositCollateral = 1e18;
         p.deadline = type(uint256).max;
         vm.prank(user);
-        vm.expectRevert(SkateAccount.MarketNotListed.selector);
+        vm.expectRevert(SkateAccountCore.MarketNotListed.selector);
         factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
 
         // An existing position takes more collateral on a delisted market: it only lowers risk.
@@ -382,7 +384,7 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         uint256 fee = _fee(loanIn + borrow, FEE_BPS);
         uint256 before = usdg().balanceOf(user);
         vm.expectEmit(true, true, false, true, acct);
-        emit SkateAccount.FeeWaived(_id(), address(d.usdg), fee);
+        emit SkateAccountCore.FeeWaived(_id(), address(d.usdg), fee);
         _fill();
         assertEq(orderOf(_id()).chunksLeft, 2, "filled");
         assertEq(usdg().balanceOf(user) - before, fee, "the waived fee went back to the owner");
@@ -393,7 +395,7 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         _freeze(address(d.usdg));
         SkateAccount.OpenParams memory p = openArgs(10e18, 30_000, urSwap(address(d.usdg)));
         vm.expectEmit(true, true, false, true, acct);
-        emit SkateAccount.FeeWaived(_id(), address(d.usdg), _fee(p.borrowAssets, FEE_BPS));
+        emit SkateAccountCore.FeeWaived(_id(), address(d.usdg), _fee(p.borrowAssets, FEE_BPS));
         vm.prank(user);
         factory.createAndCall(abi.encodeCall(SkateAccount.open, (p)));
         assertEq(usdg().balanceOf(treasury), 0);
@@ -409,9 +411,9 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         uint256 held = nvda().balanceOf(w);
         address a = factory.accountOf(w);
         vm.expectEmit(true, true, false, true, a);
-        emit SkateAccount.FeeWaived(_id(), address(nvda()), fee);
+        emit SkateAccountCore.FeeWaived(_id(), address(nvda()), fee);
         vm.prank(w);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke, 100)));
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, allow, revoke, 100)));
         assertEq(pos(NVDA, a).collateral, before.collateral - fee, "the fee still left the position");
         assertEq(nvda().balanceOf(w) - held, fee, "and went back to the owner");
         assertEq(nvda().balanceOf(treasury), 0);
@@ -423,16 +425,16 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         (address w, uint256 pk) = _legacyWallet();
         (SignedAuthorization memory allow,) = _walletSigs(w, pk);
         vm.prank(w);
-        vm.expectRevert(SkateAccount.RevokeFailed.selector);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, _empty(), 100)));
+        vm.expectRevert(SkateAccountCore.RevokeFailed.selector);
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, allow, _empty(), 100)));
 
         // Nor with the wallet's own on-chain authorization and no revoke.
         address a = factory.accountOf(w);
         vm.prank(w);
         d.morpho.setAuthorization(a, true);
         vm.prank(w);
-        vm.expectRevert(SkateAccount.RevokeFailed.selector);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, _empty(), _empty(), 100)));
+        vm.expectRevert(SkateAccountCore.RevokeFailed.selector);
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, _empty(), _empty(), 100)));
     }
 
     function test_SIG1_contractWalletMovesAndRevokesInItsOwnBatch() public {
@@ -443,7 +445,7 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         address a = factory.accountOf(w);
         vm.startPrank(w);
         d.morpho.setAuthorization(a, true);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, _empty(), _empty(), 100)));
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, _empty(), _empty(), 100)));
         d.morpho.setAuthorization(a, false);
         vm.stopPrank();
         assertEq(pos(NVDA, w).collateral, 0, "moved");
@@ -457,8 +459,8 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         address a = factory.accountOf(w);
         vm.startPrank(w);
         d.morpho.setAuthorization(a, true);
-        vm.expectRevert(SkateAccount.RevokeFailed.selector);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, _empty(), _empty(), 100)));
+        vm.expectRevert(SkateAccountCore.RevokeFailed.selector);
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, _empty(), _empty(), 100)));
         vm.stopPrank();
     }
 
@@ -468,7 +470,7 @@ contract SkateAccountV8Test is SkateAccountV5Base {
         (address w, uint256 pk) = _legacyWallet();
         (SignedAuthorization memory allow, SignedAuthorization memory revoke) = _walletSigs(w, pk);
         vm.prank(w);
-        factory.createAndCall(abi.encodeCall(SkateAccount.migrate, (mp(), w, allow, revoke, 100)));
+        factory.createAndCall(abi.encodeCall(SkateAccountMoves.migrate, (mp(), w, allow, revoke, 100)));
         assertFalse(d.morpho.isAuthorized(w, factory.accountOf(w)));
     }
 

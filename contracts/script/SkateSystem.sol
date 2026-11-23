@@ -32,8 +32,9 @@ import {SkateMockSparkVault} from "../src/mocks/SkateMockSparkVault.sol";
 
 // skate9 accounts: one per wallet, holding the Morpho position and taking skate9's fee on each trade.
 import {SkateAccountFactory, IChainlinkOracleLike} from "../src/SkateAccountFactory.sol";
-import {PreLiquidationParams} from "../src/SkateAccount.sol";
+import {PreLiquidationParams} from "../src/SkateAccountCore.sol";
 import {SkateVaultRouter} from "../src/SkateVaultRouter.sol";
+import {SkateAccountMoves} from "../src/SkateAccountMoves.sol";
 import {NyseCalendar} from "./NyseCalendar.sol";
 
 /// @dev Minimal view of Morpho's audited PreLiquidationFactory (its own interface pins solc 0.8.27).
@@ -75,6 +76,18 @@ abstract contract SkateSystem is NyseCalendar {
     address internal constant RH_UNIVERSAL_ROUTER = 0x8876789976dEcBfCbBbe364623C63652db8C0904; // 2.1.1
     address internal constant PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
 
+    /// @dev The accounts' moves module (v12), one per Morpho: it holds no state, so every factory on that Morpho can
+    /// build its accounts with the same one.
+    SkateAccountMoves private _movesModule;
+
+    /// @notice The moves module for `morpho`, deployed on first use.
+    function movesModule(IMorpho morpho) internal returns (address) {
+        if (address(_movesModule) == address(0) || _movesModule.MORPHO() != morpho) {
+            _movesModule = new SkateAccountMoves(morpho);
+        }
+        return address(_movesModule);
+    }
+
     /// @dev The market maker re-aligns a pool once it is more than 10 bps off the oracle.
     uint16 internal constant ALIGN_THRESHOLD_BPS = 10;
 
@@ -94,7 +107,7 @@ abstract contract SkateSystem is NyseCalendar {
     address internal constant BASE_SEPOLIA_POOL_MANAGER = 0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408;
     address internal constant BASE_SEPOLIA_V4_QUOTER = 0x4A6513c898fe1B2d0E78d3b0e0A4a151589B1cBa;
     /// @dev The account version this source deploys, recorded in the deployment file for the SDK.
-    uint256 internal constant ACCOUNT_VERSION = 11;
+    uint256 internal constant ACCOUNT_VERSION = 12;
 
     function isTestnet() internal view returns (bool) {
         return block.chainid == TESTNET_CHAIN_ID || block.chainid == BASE_SEPOLIA_CHAIN_ID
@@ -152,6 +165,11 @@ abstract contract SkateSystem is NyseCalendar {
         PoolKey poolKey;
         uint256 poolIndex; // in the market maker
         bool vault; // `token` is an ERC-4626 vault on USDG, bought and sold through the vault router (no feed, no pool)
+        // The market's key in the deployment file and the app ("" means its collateral symbol). Markets that share a
+        // collateral (v12: NVDA-galaxy, NVDA-thesis next to NVDA) need their own.
+        string key;
+        // Who curates the market, as the app names it ("" for none): e.g. Galaxy, Thesis.
+        string curator;
     }
 
     struct Deployment {
@@ -291,8 +309,8 @@ abstract contract SkateSystem is NyseCalendar {
         // Off a testnet the guard's pool checks need Uniswap's PoolManager (B:L-52).
         require(isTestnet() || address(d.uniswap.poolManager) != address(0), "no Uniswap PoolManager");
         d.accountFactory = new SkateAccountFactory(
-            d.morpho, owner, feeRecipient, plFactory, successorDelay(), feeDelay(), d.uniswap.poolManager
-
+            d.morpho, owner, feeRecipient, plFactory, successorDelay(), feeDelay(), d.uniswap.poolManager,
+            movesModule(d.morpho)
         );
         d.accountFactory.setKeeper(keeper);
         // Keeper fills on stock markets stop on holidays and once the calendar runs out (v10), so it starts with one.
@@ -920,10 +938,13 @@ abstract contract SkateSystem is NyseCalendar {
 
     /// @notice Every market in the file, in its key order.
     function loadMarkets(string memory json, Deployment memory d) internal view returns (MarketDeployment[] memory ms) {
-        string[] memory symbols = VM.parseJsonKeys(json, ".markets");
-        ms = new MarketDeployment[](symbols.length);
-        for (uint256 i; i < symbols.length; ++i) {
-            ms[i] = loadMarket(json, symbols[i], d);
+        string[] memory keys = VM.parseJsonKeys(json, ".markets");
+        ms = new MarketDeployment[](keys.length);
+        for (uint256 i; i < keys.length; ++i) {
+            ms[i] = loadMarket(json, keys[i], d);
+            ms[i].key = keys[i];
+            string memory curatorKey = string.concat(".markets.", keys[i], ".curator");
+            if (VM.keyExistsJson(json, curatorKey)) ms[i].curator = VM.parseJsonString(json, curatorKey);
         }
     }
 
@@ -1042,6 +1063,10 @@ abstract contract SkateSystem is NyseCalendar {
             VM.serializeAddress(root, "accountFactory", address(d.accountFactory));
             VM.serializeAddress(root, "accountImplementation", d.accountFactory.IMPLEMENTATION());
             VM.serializeUint(root, "accountVersion", d.accountVersion == 0 ? ACCOUNT_VERSION : d.accountVersion);
+            // The accounts' moves module (v12 on): `migrate` and `migrateMarket` run there, by delegatecall.
+            (bool hasMoves, bytes memory moves) =
+                d.accountFactory.IMPLEMENTATION().staticcall(abi.encodeWithSignature("MOVES()"));
+            if (hasMoves && moves.length == 32) VM.serializeAddress(root, "accountMoves", abi.decode(moves, (address)));
         }
         if (address(d.vaultRouter) != address(0)) {
             VM.serializeAddress(root, "vaultRouter", address(d.vaultRouter));
@@ -1063,12 +1088,12 @@ abstract contract SkateSystem is NyseCalendar {
             // keeper never takes an RPC's word for it. Zero: no trims.
             if (address(d.accountFactory) != address(0)) {
                 VM.serializeAddress(
-                    string.concat("market:", d.markets[i].token.symbol()),
+                    string.concat("market:", marketKey(d.markets[i])),
                     "preLiquidation",
                     d.accountFactory.trimmerFor(d.markets[i].params)
                 );
             }
-            marketsJson = VM.serializeString("markets", d.markets[i].token.symbol(), marketJson(d.markets[i]));
+            marketsJson = VM.serializeString("markets", marketKey(d.markets[i]), marketJson(d.markets[i]));
         }
         return VM.serializeString(root, "markets", marketsJson);
     }
@@ -1092,11 +1117,18 @@ abstract contract SkateSystem is NyseCalendar {
         out = string.concat(out, "]");
     }
 
+    /// @notice `m`'s key in the deployment file: its own, or its collateral's symbol.
+    function marketKey(MarketDeployment memory m) internal view returns (string memory) {
+        return bytes(m.key).length > 0 ? m.key : m.token.symbol();
+    }
+
     /// @dev One market's entry: the Morpho market, its feed, and its Uniswap v4 pool. A vault market has neither: its
     /// feed and pool fields are zero, with no pool index, and `vault` is true.
     function marketJson(MarketDeployment memory m) internal returns (string memory) {
-        string memory k = string.concat("market:", m.token.symbol());
+        string memory k = string.concat("market:", marketKey(m));
         VM.serializeBool(k, "vault", m.vault);
+        VM.serializeString(k, "key", marketKey(m));
+        if (bytes(m.curator).length > 0) VM.serializeString(k, "curator", m.curator);
         VM.serializeString(k, "symbol", m.token.symbol());
         VM.serializeAddress(k, "collateralToken", address(m.token));
         VM.serializeUint(k, "collateralDecimals", m.token.decimals());

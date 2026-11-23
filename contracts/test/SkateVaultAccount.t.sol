@@ -9,6 +9,7 @@ import {IMorpho, MarketParams} from "../lib/bundler3/lib/morpho-blue/src/interfa
 import {MorphoBalancesLib} from "../lib/bundler3/lib/morpho-blue/src/libraries/periphery/MorphoBalancesLib.sol";
 
 import {SkateAccount, Swap} from "../src/SkateAccount.sol";
+import {SkateAccountCore} from "../src/SkateAccountCore.sol";
 import {SkateVaultRouter} from "../src/SkateVaultRouter.sol";
 import {SkateMockSparkVault} from "../src/mocks/SkateMockSparkVault.sol";
 import {SkateTestBase} from "./SkateLeverage.t.sol";
@@ -128,17 +129,17 @@ contract SkateVaultAccountTest is SkateTestBase {
 
     function test_hostileVault_reenteringTheAccount_reverts() public {
         _hostile(HostileVault.Mode.Reenter);
-        _openReverts(IERC4626(address(hostile)), SkateAccount.Reentrancy.selector);
+        _openReverts(IERC4626(address(hostile)), SkateAccountCore.Reentrancy.selector);
     }
 
     function test_hostileVault_movingThePosition_reverts() public {
         _hostile(HostileVault.Mode.MovePosition);
-        _openReverts(IERC4626(address(hostile)), SkateAccount.PositionMoved.selector);
+        _openReverts(IERC4626(address(hostile)), SkateAccountCore.PositionMoved.selector);
     }
 
     function test_hostileVault_payingTheWrongToken_reverts() public {
         _hostile(HostileVault.Mode.WrongToken);
-        _openReverts(IERC4626(address(hostile)), SkateAccount.TooLittleReceived.selector);
+        _openReverts(IERC4626(address(hostile)), SkateAccountCore.TooLittleReceived.selector);
     }
 
     /* SPARK SHORT OF USDG */

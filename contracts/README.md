@@ -7,7 +7,9 @@ Foundry project for skate9's own contracts, the testnet mocks, and the deploy sc
 | Path | What |
 |---|---|
 | `src/SkateAccountFactory.sol` | Deploys one account per wallet and holds the settings every account reads: listed markets, fees, price guards, routers, trim contracts, the keeper, the guardian |
-| `src/SkateAccount.sol` | The per-wallet account: holds the wallet's Morpho positions, takes skate9's fee, runs chunk orders, lets gentle trims in, moves positions in |
+| `src/SkateAccount.sol` | The per-wallet account: holds the wallet's Morpho positions, takes skate9's fee, runs chunk orders, lets gentle trims in |
+| `src/SkateAccountMoves.sol` | The account's moves (v12): `migrate` moves a position in, `migrateMarket` moves one to another market. Reached through the account's fallback by delegatecall |
+| `src/SkateAccountCore.sol` | What the account and its moves share: storage, events, errors, the lock |
 | `src/SkateVaultRouter.sol` | Buys and sells vault collateral (spUSDG) for accounts |
 | `src/mocks/` | Testnet only: mock tokens, feeds, the market maker and the Spark vault stand-in |
 | `script/` | Deploys. `SkateSystem.sol` holds the shared settings |
@@ -30,7 +32,7 @@ RH_TESTNET_RPC_URL=https://rpc.testnet.chain.robinhood.com forge test --match-co
 No skate9 contract is verified yet. Verify from the commit that deployed it, with its build profile:
 
 - via-IR, `evm_version = "cancun"`, `bytecode_hash = "none"`;
-- `SkateAccount.sol`, and everything that compiles it (the factory too), at 200 optimizer runs; the rest at 999,999;
+- `SkateAccount.sol` and `SkateAccountMoves.sol`, and everything that compiles them (the factory too), at 200 optimizer runs; the rest at 999,999;
 - `SkateVaultRouter`: the deployed build is the 200-run one.
 
 ```bash

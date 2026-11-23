@@ -648,7 +648,7 @@ contract SkateMevTest is SkateTestBase {
         uint256[] memory minOut = vm.parseJsonUintArray(json, ".floor.minOut");
         assertGt(price.length, 0);
 
-        SkateAccountFactory f = new SkateAccountFactory(d.morpho, address(this), address(this), address(0), 0, 0, d.uniswap.poolManager);
+        SkateAccountFactory f = new SkateAccountFactory(d.morpho, address(this), address(this), address(0), 0, 0, d.uniswap.poolManager, movesModule(d.morpho));
         MarketParams memory mp;
         mp.oracle = makeAddr("vector oracle");
         vm.etch(mp.oracle, hex"00");
@@ -818,7 +818,9 @@ contract SkateMevTest is SkateTestBase {
                     id: mp.id(),
                     poolKey: key,
                     poolIndex: idx,
-                    vault: false
+                    vault: false,
+                    key: "",
+                    curator: ""
                 })
             );
         i = d.markets.length - 1;

@@ -11,6 +11,7 @@ import {Actions} from "@uniswap/v4-periphery/src/libraries/Actions.sol";
 import {ActionConstants} from "@uniswap/v4-periphery/src/libraries/ActionConstants.sol";
 
 import {SkateAccount, Swap, ChunkParams} from "../../src/SkateAccount.sol";
+import {SkateAccountCore} from "../../src/SkateAccountCore.sol";
 import {SkateAccountFactory} from "../../src/SkateAccountFactory.sol";
 import {SkateBundles} from "../SkateBundles.sol";
 import {V9PoolGuardBase, V9SpotPushBatch, IV9FlashLender} from "./V9PoolGuard.t.sol";
@@ -69,7 +70,7 @@ contract V9ReviewGuardTest is V9PoolGuardBase {
 
     /// @dev The fill's pre-route check (checkBuy) exactly as the account will call it.
     function _preRoute() internal view returns (uint256 minimum) {
-        SkateAccount.ChunkOrder memory o = orderOf(_id());
+        SkateAccountCore.ChunkOrder memory o = orderOf(_id());
         (uint256 loanIn, uint256 borrow) = _next();
         (minimum,) = factory.checkBuy(mp(), loanIn + borrow, o.maxOracleDeviationBps, 1, o.feeBps, o.guard);
     }

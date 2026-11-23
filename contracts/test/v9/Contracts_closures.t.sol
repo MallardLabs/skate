@@ -4,6 +4,7 @@ pragma solidity 0.8.28;
 import {Test} from "forge-std/Test.sol";
 import {IMorpho} from "../../lib/bundler3/lib/morpho-blue/src/interfaces/IMorpho.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
+import {SkateAccountMoves} from "../../src/SkateAccountMoves.sol";
 import {SkateAccountFactory} from "../../src/SkateAccountFactory.sol";
 import {SetClosures} from "../../script/SetClosures.s.sol";
 
@@ -20,7 +21,7 @@ contract ContractsClosuresTest is Test {
 
     function setUp() public {
         factory = new SkateAccountFactory(
-            IMorpho(address(1)), address(this), address(this), address(0), 0, 0, IPoolManager(address(0))
+            IMorpho(address(1)), address(this), address(this), address(0), 0, 0, IPoolManager(address(0)), address(new SkateAccountMoves(IMorpho(address(1))))
         );
         script = new SetClosures();
         vm.warp(NOW);
