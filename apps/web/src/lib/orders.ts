@@ -3,6 +3,7 @@ import {
   cancelOrderTx,
   chainProfile,
   holdersOf,
+  marketKey,
   readOrders,
   readSessionCalendar,
   toHuman,
@@ -346,7 +347,7 @@ export function useOrders() {
       nowS: Math.floor(Date.now() / 1000),
     };
     const now = live.data.map((o) => {
-      const s: IslandSnap | undefined = reads.data?.priced[o.market.symbol] ?? reads.data?.unpriced[o.market.symbol];
+      const s: IslandSnap | undefined = reads.data?.priced[marketKey(o.market)] ?? reads.data?.unpriced[marketKey(o.market)];
       const { paused, why } = orderState(o, s, at);
       return toIsland(o, account, paused, why);
     });
@@ -451,8 +452,8 @@ export function useCancelOrder(o: Pick<IslandOrder, "account" | "market">, onDon
   return { state, error, cancel };
 }
 
-/** The current account's live order on `symbol`, for the Portfolio strip on its row. */
-export function useOrderFor(symbol: string) {
+/** The current account's live order on the market keyed `key` (marketKey), for the Portfolio strip on its row. */
+export function useOrderFor(key: string) {
   const { orders } = useOrders();
-  return orders.find((o) => o.market.symbol === symbol && !o.legacy && (o.status === "filling" || o.status === "paused")) ?? null;
+  return orders.find((o) => marketKey(o.market) === key && !o.legacy && (o.status === "filling" || o.status === "paused")) ?? null;
 }

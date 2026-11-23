@@ -105,3 +105,39 @@ describe("amounts in the market's own loan token (2026-10-29 final D-07)", () =>
     expect(html).toContain("at $100.00");
   });
 });
+
+describe("a move between markets (v12)", () => {
+  const thesis = { ...nvda, key: "NVDA-thesis", curator: "Thesis", id: `0x${"aa".repeat(32)}` as const };
+  const galaxy = { ...nvda, key: "NVDA-galaxy", curator: "Galaxy", id: `0x${"f5".repeat(32)}` as const };
+  const E6 = 10n ** 6n;
+  const moved = item({
+    kind: "move",
+    market: thesis,
+    fromMarket: galaxy,
+    collateralDelta: 10n * E18,
+    debtDelta: 0n,
+    marketMove: {
+      fromId: galaxy.id,
+      toId: thesis.id,
+      source: nvda.collateral.address,
+      collateral: 10n * E18,
+      debt: 900n * E6,
+      sold: E18,
+      received: 179n * E6,
+      pulledLoan: 100n * E6,
+      pulledCollateral: 0n,
+      borrowed: 621n * E6,
+    },
+  });
+
+  it("titles it by where it went, with what it sold and pulled", () => {
+    const html = renderToStaticMarkup(<ActivityRow item={moved} chainId={46630} index={0} />);
+    expect(html).toContain("Moved to NVDA Thesis");
+    expect(amountParts(moved).map((p) => p.text)).toEqual(["10 NVDA", "900 USDG debt", "sold 1 NVDA for 179 USDG", "100 USDG paid down", "from NVDA Galaxy"]);
+  });
+
+  it("names other rows on a curator's market by it", () => {
+    const html = renderToStaticMarkup(<ActivityRow item={item({ market: galaxy })} chainId={46630} index={0} />);
+    expect(html).toContain("Opened NVDA Galaxy");
+  });
+});

@@ -89,3 +89,24 @@ describe("v11 refusals (2026-10-29 S-12, S-14)", () => {
     expect(friendlyError(accountError("BadMarket"), {})).toBe("This market can't be listed.");
   });
 });
+
+describe("moves between markets (v12)", () => {
+  const move = (name: string, args?: readonly unknown[]) => friendlyError(accountError(name, args), { symbol: "NVDA", move: true });
+
+  it("decodes the move's refusals into short words, saying nothing moved", () => {
+    expect(move("LtvTooHigh")).toBe("Would land too high there. Nothing moved.");
+    expect(move("TooLittleReceived", [1n, 2n])).toBe("Sale filled below your limit. Nothing moved.");
+    expect(move("MarketMismatch")).toBe("Those markets don't match. Nothing moved.");
+    expect(move("NotDelegated")).toBe("Move refused. Nothing moved.");
+    expect(move("MarketNotListed")).toBe("That market isn't open to moves.");
+    expect(move("FeeAboveMax", [100n, 10n])).toBe("skate9's fee went up. Check the new preview.");
+    expect(move("NotAuthorized")).toBe("Signatures already used. Sign again.");
+    expect(move("RevokeFailed")).toBe("Permission wasn't handed back. Nothing moved.");
+  });
+
+  it("a sale too far under the oracle points to the wallet", async () => {
+    const { PriceDeviationError } = await import("@skate/sdk");
+    const e = Object.create(PriceDeviationError.prototype) as Error;
+    expect(friendlyError(e, { symbol: "NVDA", move: true })).toBe("Pool price is too far from the oracle. Pay down from your wallet, or wait.");
+  });
+});

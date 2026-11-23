@@ -3,8 +3,8 @@ import { AnimatePresence, m } from "motion/react";
 import { clock, useCancelOrder, useNowS, useOrderFor, type IslandOrder } from "../../lib/orders";
 
 /** A position with a chunk order still filling: what it's doing, when the next chunk lands, and Cancel. */
-export function OrderStrip({ symbol }: { symbol: string }) {
-  const o = useOrderFor(symbol);
+export function OrderStrip({ marketKey }: { marketKey: string }) {
+  const o = useOrderFor(marketKey);
   return (
     <AnimatePresence initial={false}>
       {o && (

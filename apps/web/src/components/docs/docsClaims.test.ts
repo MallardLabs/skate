@@ -1,3 +1,4 @@
+import { deployments } from "@skate/sdk";
 import { describe, expect, it } from "vitest";
 import contractsReadme from "../../../../../contracts/README.md?raw";
 import demoScript from "../../../../../docs/demo-script.md?raw";
@@ -221,10 +222,11 @@ describe("in-app docs", () => {
 describe("2026-10-29 final review", () => {
   const t = flat(trust);
 
-  it("says the sources are the deployed v11, and where v10's are (F-21)", () => {
-    expect(t).not.toContain("The contract sources in this repo are the deployed v10");
-    expect(t).toMatch(/sources in this repo are the deployed account v11/);
-    expect(t).toContain("73df636");
+  it("says the sources are the deployed version, and where the one before's are (F-21)", () => {
+    const { version: current } = deployments[46630]!.accounts!;
+    const { version: previous } = deployments[46630]!.previousAccounts!;
+    expect(t).toContain(`sources in this repo are the deployed account v${current}.`);
+    expect(t).toMatch(new RegExp(`The v${previous} sources are at commit \`[0-9a-f]{7,40}\``));
   });
 
   it("lists every owner setting that takes effect at once (F-21)", () => {

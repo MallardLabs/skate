@@ -112,13 +112,44 @@ describe("a mainnet market that couldn't be read says so (2026-10-29 final N-10,
     state.connected = true;
     const wallet = { user: CURATOR, usdgBalance: 0n, vaultShares: 0n, vaultAssets: 0n, positions: [], unavailable: [{ market: nvda, supplyShares: 0n, borrowShares: 10n ** 12n, collateral: 10n ** 18n }] };
     state.q = { data: overview({ wallet: wallet as never }), isError: false };
-    expect(text(renderToStaticMarkup(<MainnetPortfolio />))).toContain("NVDA Couldn't read this market. Retrying.");
+    // Thesis's NVDA market, named by its curator: Galaxy's NVDA market shares the symbol.
+    expect(text(renderToStaticMarkup(<MainnetPortfolio />))).toContain("NVDA Thesis Couldn't read this market. Retrying.");
   });
 
   it("the vault's panel keeps a market it couldn't read, with its share and no rate", () => {
     const v = { ...vault(null), unavailable: [{ market: btc, allocation: 10n ** 6n, supplied: 10n ** 6n, weight: 1 / 3, absoluteCap: 0n, relativeCap: 1 }] };
     const html = text(renderToStaticMarkup(<VaultPanel vault={v} minHeight={null} />));
     expect(html).toContain("Vintage BTC Couldn't read this market 33% Rate unknown");
+  });
+});
+
+describe("Galaxy's and Thesis's NVDA markets, told apart by key (v12)", () => {
+  const galaxy = robinhoodMainnetView.markets.find((m) => m.key === "NVDA-galaxy")!;
+  const galaxySnap: MainnetMarketSnapshot = { ...nvdaSnap, market: galaxy, lltv: 0.625, maxLeverage: 2.4 };
+
+  it("Trade opens on Thesis's market and offers Galaxy's beside it", () => {
+    state.q = { data: overview({ markets: [nvdaSnap, galaxySnap] }), isError: false };
+    const html = text(renderToStaticMarkup(<MainnetTrade />));
+    expect(html).toContain("NVDA Thesis");
+    expect(html).toContain("Thesis 38.5%");
+    expect(html).toContain("Galaxy 62.5%");
+  });
+
+  it("Trade previews Galaxy's market when it's the only one read", () => {
+    state.q = { data: overview({ markets: [galaxySnap] }), isError: false };
+    const html = text(renderToStaticMarkup(<MainnetTrade />));
+    expect(html).toContain("NVDA Galaxy");
+    expect(html).not.toContain("Thesis 38.5%");
+  });
+
+  it("Portfolio names each NVDA position by its curator", () => {
+    state.connected = true;
+    const pos = (market: typeof galaxy) => ({ market, supplyShares: 0n, supplied: 0n, borrowShares: 1n, debt: 10n ** 6n, collateral: 10n ** 18n, metrics: { collateralValue: 180n * 10n ** 6n } });
+    const wallet = { user: CURATOR, usdgBalance: 0n, vaultShares: 0n, vaultAssets: 0n, positions: [pos(nvda), pos(galaxy)], unavailable: [] };
+    state.q = { data: overview({ wallet: wallet as never }), isError: false };
+    const html = text(renderToStaticMarkup(<MainnetPortfolio />));
+    expect(html).toContain("NVDA Thesis");
+    expect(html).toContain("NVDA Galaxy");
   });
 });
 

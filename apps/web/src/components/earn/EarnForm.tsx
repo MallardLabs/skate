@@ -1,4 +1,4 @@
-import { toHuman } from "@skate/sdk";
+import { marketLabel, toHuman } from "@skate/sdk";
 import { Link } from "@tanstack/react-router";
 import { ArrowRight, ChevronDown, CircleAlert, Layers, Loader2, Timer, TriangleAlert } from "lucide-react";
 import type { ReactNode, Ref, SVGProps } from "react";
@@ -43,7 +43,7 @@ export function EarnForm({
   const usd = (raw: bigint) => toHuman(raw, t.market.loan.decimals);
   const liquidityUsd = t.snap ? usd(t.snap.liquidity) : 0;
   // This market alone may have no price, or a read that failed (2026-10-29 final F-01).
-  const read = marketReadNotice(sym, useMarketReads().data);
+  const read = marketReadNotice(t.market, useMarketReads().data);
 
   return (
     <div className="flex flex-col gap-2">
@@ -56,7 +56,7 @@ export function EarnForm({
           className="flex h-10 min-w-0 items-center gap-2.5 rounded-full border border-line bg-raised py-[5px] pr-3.5 pl-[5px] transition-colors hover:bg-chip"
         >
           <AssetMark symbol={sym} size={30} />
-          <span className="text-base font-semibold">{sym}</span>
+          <span className="truncate text-base font-semibold">{marketLabel(t.market)}</span>
           {t.snap ? (
             <span className="num text-sm font-medium text-ink-2">{fmtPrice(t.snap.priceUsd, 4)}</span>
           ) : (

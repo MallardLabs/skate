@@ -146,7 +146,7 @@ export function LeverageTab({ view, metrics, trims, onBusy, onShare }: TabProps)
     queryKey: [
       "plan-adjust",
       ctx.chainId,
-      market.symbol,
+      view.key,
       settled,
       wide,
       exitFees.tradeFeeBps,
@@ -385,7 +385,7 @@ export function AddTab({ view, metrics, trims, onBusy, onShare }: TabProps) {
   const [settledRaw, settledMode] = settled.split(":") as [string, "keep" | "lower"];
 
   const plan = useQuery({
-    queryKey: ["plan-add", ctx.chainId, sym, settled, snap.timestamp.toString(), position.borrowShares.toString(), position.collateral.toString()],
+    queryKey: ["plan-add", ctx.chainId, view.key, settled, snap.timestamp.toString(), position.borrowShares.toString(), position.collateral.toString()],
     enabled: BigInt(settledRaw) > 0n && (settledMode === "lower" || !!ctx.quoter),
     placeholderData: keepPreviousData,
     retry: false,
@@ -579,7 +579,7 @@ export function CloseTab({ view, metrics, trims, onBusy, onShare, onClosed }: Ta
 
   const choice = `${receive}:${wide}`;
   const plan = useQuery({
-    queryKey: ["plan-close", ctx.chainId, sym, choice, tradeFeeBps, snap.timestamp.toString(), position.borrowShares.toString(), position.collateral.toString()],
+    queryKey: ["plan-close", ctx.chainId, view.key, choice, tradeFeeBps, snap.timestamp.toString(), position.borrowShares.toString(), position.collateral.toString()],
     enabled: method === "swap" && !!ctx.quoter,
     placeholderData: keepPreviousData,
     retry: false,

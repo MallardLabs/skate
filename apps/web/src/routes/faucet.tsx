@@ -63,12 +63,15 @@ function Faucet() {
         ? [
             // The loan token's decimals as its markets list them (6 for USDG and USDC).
             { address: deployment.usdg, symbol: loanSymbol, name: loanName(loanSymbol), decimals: loanDecimalsOf(deployment) },
-            ...sortMarkets(deployment.markets).map((mk) => ({
-              address: mk.collateral.address,
-              symbol: mk.symbol,
-              name: marketMeta(mk.symbol).name,
-              decimals: mk.collateral.decimals,
-            })),
+            // One per token: curators' markets on one asset (NVDA, NVDA Galaxy, NVDA Thesis) share it.
+            ...sortMarkets(deployment.markets)
+              .filter((mk, i, all) => all.findIndex((x) => x.collateral.address.toLowerCase() === mk.collateral.address.toLowerCase()) === i)
+              .map((mk) => ({
+                address: mk.collateral.address,
+                symbol: mk.symbol,
+                name: marketMeta(mk.symbol).name,
+                decimals: mk.collateral.decimals,
+              })),
           ]
         : [],
     [deployment, loanSymbol],

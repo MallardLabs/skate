@@ -1,4 +1,4 @@
-import { positionMetrics, toHuman } from "@skate/sdk";
+import { marketLabel, positionMetrics, toHuman } from "@skate/sdk";
 import { createFileRoute } from "@tanstack/react-router";
 import { TriangleAlert } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
@@ -13,12 +13,13 @@ import { ShareSheet, type ShareData } from "../components/ShareSheet";
 import { Notice } from "../components/ui";
 import { useViewNetwork } from "../lib/network";
 import { pnlFrom, useCostBasis, type PnlStatus } from "../lib/pnl";
-import { isYieldMarket, sortMarkets, useHoldings, useNetwork, usePositionRows, useUnpricedHoldings, type MarketViews } from "../lib/skate";
+import { isYieldMarket, keyLabel, sortMarkets, useHoldings, useNetwork, usePositionRows, useUnpricedHoldings, type MarketViews } from "../lib/skate";
 import { useTitle } from "../lib/useTitle";
 
 /**
  * Portfolio: open positions, longs then Earn loops, one row per holder (the skate9 account, then the wallet or an older
- * account beside it). `m` expands that row: a market's symbol for the account's, `NVDA:wallet` and the like for others.
+ * account beside it). `m` expands that row: a market's key for the account's ("NVDA", "NVDA-galaxy"), `NVDA:wallet` and
+ * the like for others.
  */
 export const Route = createFileRoute("/portfolio")({
   validateSearch: (s: Record<string, unknown>): { m?: string } => (typeof s.m === "string" && s.m ? { m: s.m } : {}),
@@ -44,7 +45,7 @@ function Portfolio() {
   useTitle("Portfolio");
   const { m: expanded } = Route.useSearch();
   const navigate = Route.useNavigate();
-  const { status, isConnected } = useNetwork();
+  const { status, isConnected, deployment } = useNetwork();
   const positions = usePositionRows();
   // A holder whose read failed this round: its rows may be missing until the next one.
   const partial = useHoldings(somethingUnread).data === true;
@@ -90,11 +91,11 @@ function Portfolio() {
   const onBusy = useCallback((key: string, b: boolean) => setBusy((cur) => (b ? key : cur === key ? null : cur)), []);
   const onClosed = useCallback(
     (key: string, hash: Hash, chainId: number) => {
-      setClosed({ symbol: key.split(":")[0]!, hash, chainId });
+      setClosed({ symbol: keyLabel(deployment, key.split(":")[0]!), hash, chainId });
       void navigate({ search: {}, replace: true, resetScroll: false });
       window.scrollTo({ top: 0, behavior: "smooth" });
     },
-    [navigate],
+    [navigate, deployment],
   );
   const onShare = useCallback((data: ShareData) => setShare({ open: true, data }), []);
   const closeShare = useCallback(() => setShare((s) => ({ ...s, open: false })), []);
@@ -108,7 +109,7 @@ function Portfolio() {
   let pnlStatus: PnlStatus = "ready";
   // Debt needs no price, so positions on markets without one count there; their value can't, which Totals says (R-2).
   for (const v of rows ? unpriced : []) debt += toHuman(v.position.debt, v.market.loan.decimals);
-  const leftOut = [...new Set(unpriced.map((v) => v.market.symbol))];
+  const leftOut = [...new Set(unpriced.map((v) => marketLabel(v.market)))];
   for (const r of rows ?? []) {
     const dec = r.view.market.loan.decimals;
     const eq = toHuman(r.metrics.equity, dec);

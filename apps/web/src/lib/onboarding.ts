@@ -81,9 +81,11 @@ export function tourLeverage(recommendedMax: number): number {
 export const liquidationDrop = (lev: number, lltv: number) =>
   lev <= 1 || lltv <= 0 ? 1 : Math.min(Math.max(1 - (lev - 1) / (lev * lltv), 0), 1);
 
-/** The market the tour talks about: NVDA, else the first listed stock, else the first market. */
-export function tourMarket<T extends { symbol: string }>(markets: readonly T[] | undefined): T | undefined {
+/** The market the tour talks about: NVDA, else the first listed stock, else the first market. A curator's copy of a
+ * market (same collateral, own LLTV) comes after the plain one. */
+export function tourMarket<T extends { symbol: string; curator?: string | null }>(markets: readonly T[] | undefined): T | undefined {
   if (!markets?.length) return undefined;
   const sorted = sortMarkets([...markets]);
+  sorted.sort((a, b) => Number(!!a.curator) - Number(!!b.curator));
   return sorted.find((m) => m.symbol === "NVDA") ?? sorted.find((m) => marketMeta(m.symbol).kind === "stock") ?? sorted[0];
 }

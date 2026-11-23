@@ -1,4 +1,4 @@
-import { leverageLimits, type MarketSnapshot, type SkateMarket } from "@skate/sdk";
+import { leverageLimits, marketKey, marketLabel, type MarketSnapshot, type SkateMarket } from "@skate/sdk";
 import { ArrowDown, ArrowLeft, Info } from "lucide-react";
 import { m } from "motion/react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -11,7 +11,10 @@ import { AssetMark } from "../ui";
 import { fmtApy } from "./fmt";
 
 interface Row {
+  /** The market's key (marketKey): what's picked. */
+  key: string;
   symbol: string;
+  label: string;
   issuer: string;
   price: number | null;
   max: number;
@@ -33,8 +36,9 @@ export function YieldPicker({
   markets: SkateMarket[];
   snaps: Record<string, MarketSnapshot> | undefined;
   yields: (symbol: string) => NativeYield;
+  /** The selected market's key. */
   current: string;
-  onSelect: (symbol: string) => void;
+  onSelect: (key: string) => void;
   onBack: () => void;
 }) {
   const id = useId();
@@ -43,10 +47,12 @@ export function YieldPicker({
     () =>
       markets
         .map((mk) => {
-          const snap = snaps?.[mk.symbol];
+          const snap = snaps?.[marketKey(mk)];
           const max = Math.floor(leverageLimits(mk.params.lltv).recommendedMax * 10) / 10;
           return {
+            key: marketKey(mk),
             symbol: mk.symbol,
+            label: marketLabel(mk),
             issuer: marketMeta(mk.symbol).issuer ?? marketMeta(mk.symbol).name,
             price: snap?.priceUsd ?? null,
             max,
@@ -57,10 +63,10 @@ export function YieldPicker({
     [markets, snaps, yields],
   );
 
-  const [activeSym, setActiveSym] = useState(current);
+  const [activeKey, setActiveKey] = useState(current);
   const activeIdx = Math.max(
     0,
-    rows.findIndex((r) => r.symbol === activeSym),
+    rows.findIndex((r) => r.key === activeKey),
   );
   const active = rows[activeIdx];
   const optId = (s: string) => `${id}-opt-${s}`;
@@ -71,7 +77,7 @@ export function YieldPicker({
 
   const move = (to: number) => {
     const next = rows[(to + rows.length) % rows.length];
-    if (next) setActiveSym(next.symbol);
+    if (next) setActiveKey(next.key);
   };
 
   return (
@@ -110,7 +116,7 @@ export function YieldPicker({
         role="listbox"
         tabIndex={0}
         aria-label="Yield markets"
-        aria-activedescendant={active ? optId(active.symbol) : undefined}
+        aria-activedescendant={active ? optId(active.key) : undefined}
         onKeyDown={(e) => {
           const to = { ArrowDown: activeIdx + 1, ArrowUp: activeIdx - 1, Home: 0, End: rows.length - 1 }[e.key];
           if (to !== undefined) {
@@ -118,33 +124,33 @@ export function YieldPicker({
             move(to);
           } else if ((e.key === "Enter" || e.key === " ") && active) {
             e.preventDefault();
-            onSelect(active.symbol);
+            onSelect(active.key);
           }
         }}
         className="-m-1 flex flex-col gap-0.5 rounded-[16px] p-1"
       >
         {rows.map((r, i) => {
-          const selected = r.symbol === current;
+          const selected = r.key === current;
           return (
             <m.li
-              key={r.symbol}
-              id={optId(r.symbol)}
+              key={r.key}
+              id={optId(r.key)}
               role="option"
-              aria-selected={r.symbol === active?.symbol}
+              aria-selected={r.key === active?.key}
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: Math.min(i, 10) * 0.03, duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-              onClick={() => onSelect(r.symbol)}
-              onPointerMove={() => r.symbol !== activeSym && setActiveSym(r.symbol)}
+              onClick={() => onSelect(r.key)}
+              onPointerMove={() => r.key !== activeKey && setActiveKey(r.key)}
               className={cn(
                 "flex cursor-pointer items-center gap-3 rounded-[14px] border px-3 py-2.5 transition-colors",
                 selected ? "border-line-strong bg-raised" : "border-transparent",
-                !selected && r.symbol === active?.symbol && "bg-raised/60",
+                !selected && r.key === active?.key && "bg-raised/60",
               )}
             >
               <AssetMark symbol={r.symbol} size={36} />
               <span className="min-w-0 flex-1">
-                <span className="block text-[15px] font-semibold">{r.symbol}</span>
+                <span className="block text-[15px] font-semibold">{r.label}</span>
                 <span className="num flex gap-2 text-xs font-medium text-ink-3">
                   <span className="truncate">{r.issuer}</span>
                   <span className="shrink-0">{r.price === null ? "—" : fmtPrice(r.price, 4)}</span>

@@ -1,4 +1,4 @@
-import { accountAbi, morphoAbi, positionMetrics, type MarketSnapshot } from "@skate/sdk";
+import { accountAbi, marketLabel, morphoAbi, positionMetrics, type MarketSnapshot } from "@skate/sdk";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { getAddress, type Address, type PublicClient } from "viem";
@@ -307,7 +307,7 @@ export function watchStep(views: readonly PositionView[], stored: string | null,
       changed = true;
       const lev = Number.isFinite(m.leverage) ? ` ${m.leverage.toFixed(1)}×` : "";
       alerts.push({
-        title: `${market.symbol}${lev} ${isYieldMarket(market.symbol) ? "loop" : "long"}: health ${health.toFixed(2)}`,
+        title: `${marketLabel(market)}${lev} ${isYieldMarket(market.symbol) ? "loop" : "long"}: health ${health.toFixed(2)}`,
         body: alertBody(threshold, trimsAt, !snap.trims),
         tag: `skate9-liq-${id}`,
         symbol: market.symbol,

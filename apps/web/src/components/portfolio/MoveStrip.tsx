@@ -6,6 +6,7 @@ import {
   collateralValue,
   feeRoundsUp,
   morphoAbi,
+  moveTargets,
   toHuman,
   tradeFee,
   viaAccount,
@@ -20,6 +21,7 @@ import { ArrowRightLeft, Scissors } from "lucide-react";
 import { useMemo, useState } from "react";
 import { encodeFunctionData, type Address } from "viem";
 import { useActivity } from "../../lib/activity";
+import { moveSourceOf, useMoveAccount } from "../../lib/moveMarket";
 import { fmtUsd } from "../../lib/format";
 import { useHolder, useMorphoIdle, useNetwork, useRefreshSkate, useSkateClient, useTrimState, useWalletState, type PositionView } from "../../lib/skate";
 import { useTxRunner } from "../../lib/tx";
@@ -98,9 +100,10 @@ export function movePrepare(p: {
  *   positions over (creating the new account if needed), then the new account moves each market in.
  * Moving in from the wallet pays skate9's fee on the collateral, in the asset; moving from the old account is free.
  * The move flash-borrows the whole debt from Morpho for a moment, so it waits while Morpho holds less USDG idle; one
- * that lands in the trim band says so, and can go with trims off.
+ * that lands in the trim band says so, and can go with trims off. With a v12 account, "Other market" opens the Move
+ * tab, which can land it on another market with the same collateral instead.
  */
-export function MoveStrip({ view }: { view: PositionView }) {
+export function MoveStrip({ view, onOtherMarket }: { view: PositionView; onOtherMarket?: () => void }) {
   const { chainId, deployment, address } = useNetwork();
   const client = useSkateClient(chainId);
   const holder = useHolder();
@@ -111,6 +114,7 @@ export function MoveStrip({ view }: { view: PositionView }) {
   const account = holder.data?.kind === "account" ? holder.data : null;
   const target = useTrimState(account?.deployed ? account.address : undefined, view.market);
   const [trimsOff, setTrimsOff] = useState(false);
+  const moveAccount = useMoveAccount();
   // Only markets skate9 lists (a fee or trims): the dev-only lab market stays where it is. A delisted market can't be
   // moved in (the account refuses), only closed where it is.
   const listed = (view.snap.tradeFeeBps > 0 || !!view.snap.trims) && view.snap.openCheck !== "unlisted";
@@ -118,6 +122,7 @@ export function MoveStrip({ view }: { view: PositionView }) {
   const fromOld = view.role === "previous" && view.holder.kind === "account" && view.holder.deployed;
   if ((view.role !== "wallet" && !fromOld) || !account || !listed || !deployment || !client || !address) return null;
   const source = view.holder.address;
+  const elsewhere = !!onOtherMarket && !!moveSourceOf(view, moveAccount) && moveTargets(deployment, view.market).length > 0;
   const terms = idle.data === undefined ? null : moveTerms({ snap: view.snap, position: view.position, fromWallet: !fromOld, idle: idle.data });
   // Trims already off on the account for this market: the move keeps them off.
   const inBand = !!terms?.inBand && !target.data?.off;
@@ -174,6 +179,15 @@ export function MoveStrip({ view }: { view: PositionView }) {
           </div>
         )}
       </div>
+      {elsewhere && !active && (
+        <button
+          type="button"
+          onClick={() => onOtherMarket?.()}
+          className="h-7 shrink-0 rounded-full border border-line-strong px-3 text-xs font-semibold text-ink-2 transition-colors hover:text-ink"
+        >
+          Other market
+        </button>
+      )}
       <button
         type="button"
         onClick={() => void move()}
@@ -195,11 +209,11 @@ export function TrimNote({ view }: { view: PositionView }) {
     return (activity.data ?? []).filter(
       (i) =>
         i.kind === "trim" &&
-        i.market?.symbol === view.market.symbol &&
+        i.market?.id.toLowerCase() === view.market.id.toLowerCase() &&
         (!i.holder || i.holder.toLowerCase() === holder) &&
         (i.timestamp ?? 0) >= since,
     );
-  }, [activity.data, view.market.symbol, view.holder.address]);
+  }, [activity.data, view.market.id, view.holder.address]);
   if (today.length === 0) return null;
   // The fee is what the collateral taken was worth beyond the debt repaid (at today's price).
   const dec = view.market.collateral.decimals;
