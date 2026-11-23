@@ -5,7 +5,7 @@
  */
 import { decodeFunctionData, getAddress, maxUint256 } from "viem";
 import { describe, expect, it } from "vitest";
-import { accountAbi, accountAbiFor, accountFactoryAbi, accountFactoryAbiFor, liveOrdersAbiFor } from "../src/abis";
+import { accountAbi, accountAbiFor, accountAbiV9, accountFactoryAbiFor, accountFactoryAbiV9, liveOrdersAbiFor } from "../src/abis";
 import { accountMigrateTx, accountOpenTx, encodeOpen, holderVersion, openVersion, type AccountHolder } from "../src/account";
 import { getDeployment, getMarket, poolKeyFor, type SkateDeployment, type SkateMarket } from "../src/deployments";
 import { feeRoundsUp, tradeFee } from "../src/plan";
@@ -45,9 +45,9 @@ const d11: SkateDeployment = {
 
 describe("v11 through every version gate", () => {
   it("picks v9's account and factory ABIs, with checkFill", () => {
-    expect(accountAbiFor(11)).toBe(accountAbi);
-    expect(accountFactoryAbiFor(11)).toBe(accountFactoryAbi);
-    expect(accountFactoryAbi.some((x) => x.type === "function" && x.name === "checkFill")).toBe(true);
+    expect(accountAbiFor(11)).toBe(accountAbiV9);
+    expect(accountFactoryAbiFor(11)).toBe(accountFactoryAbiV9);
+    expect(accountFactoryAbiV9.some((x) => x.type === "function" && x.name === "checkFill")).toBe(true);
     expect(liveOrdersAbiFor(11)).toEqual(liveOrdersAbiFor(10));
   });
 

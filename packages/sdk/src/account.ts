@@ -23,7 +23,7 @@ import {
   type AccountVersion,
 } from "./abis";
 import type { DeleverageArgs, OpenArgs, RepayArgs, SignedAuthorization } from "./bundles";
-import type { AccountsDeployment, SkateDeployment, SkateMarket } from "./deployments";
+import type { AccountsDeployment, MarketParams, SkateDeployment, SkateMarket } from "./deployments";
 import { ORACLE_PRICE_SCALE } from "./math";
 import { planRepayClose } from "./plan";
 import type { AnyMarketSnapshot, UserPosition } from "./reads";
@@ -542,6 +542,99 @@ export function accountMigrateTx(
       : encodeFunctionData({ abi: accountAbiV71, functionName: "migrate", args });
 
   return viaAccount(ctx.deployment, ctx.account, data);
+}
+
+/* MOVING BETWEEN MARKETS (v12) */
+
+/** SkateAccountMoves MigrateParams, as encoded (field order is the Solidity struct's). */
+export interface MigrateMarketParams {
+  from: MarketParams;
+  to: MarketParams;
+  source: Address;
+  allow: SignedAuthorization;
+  revoke: SignedAuthorization;
+  maxFeeBps: number;
+  pullLoan: bigint;
+  pullCollateral: bigint;
+  sell: bigint;
+  minLoanOut: bigint;
+  maxOracleDeviationBps: number;
+  maxLtv: bigint;
+  deadline: bigint;
+  swap: SwapLeg;
+}
+
+/** migrateMarket calldata (a v12 account). */
+export const encodeMigrateMarket = (p: MigrateMarketParams): Hex =>
+  encodeFunctionData({ abi: accountAbi, functionName: "migrateMarket", args: [p] });
+
+/** Where a move between markets goes: the owner's current account, the market the position leaves and the one it enters. */
+export interface MoveMarketContext {
+  deployment: SkateDeployment;
+  account: AccountHolder;
+  from: SkateMarket;
+  to: SkateMarket;
+}
+
+/** What accountMigrateMarketTx sends: planMoveMarket's `args`, as they are. */
+export interface MoveMarketArgs {
+  pullLoan: bigint;
+  pullCollateral: bigint;
+  sell: bigint;
+  minLoanOut: bigint;
+  minPriceX36: bigint;
+  routeIn: bigint;
+  maxOracleDeviationBps: number;
+  maxLtv: bigint;
+  maxFeeBps: number;
+  deadline: bigint;
+}
+
+/**
+ * Move a whole position from `ctx.from` to `ctx.to` (same collateral and loan token) in the owner's v12 account, in one
+ * transaction (SkateAccount.migrateMarket): `a` is planMoveMarket's `args`. `source` holds the position: the account
+ * itself (no signatures), the owner's wallet (with `allow` and `revoke`, Morpho authorizations of the account the wallet
+ * signs at nonce n and n+1, as accountMigrateTx takes them: a key-held wallet's move needs the revoke), or the owner's
+ * account on the previous version once it authorized this one (authorizeSuccessorTx; no signatures). The account
+ * pulls `pullLoan` and `pullCollateral` from the owner, so approve it for them first (the plan's `approvals`). A sale
+ * goes through `leg`, by default the market's own route (marketLeg) for exactly `a.routeIn`. A first move from the
+ * wallet deploys the account in the same transaction (createAndCall); the signatures name its predicted address.
+ */
+export function accountMigrateMarketTx(
+  ctx: MoveMarketContext,
+  a: MoveMarketArgs,
+  o: { source: Address; allow?: SignedAuthorization; revoke?: SignedAuthorization; leg?: SwapLeg },
+): TxRequest {
+  const { deployment: d, account, from, to } = ctx;
+  const version = holderVersion(d, account)!;
+  if (account.previous || version !== d.accounts?.version) throw new Error("Move on the current account. Move this position to it first.");
+  if (version < 12) throw new Error("This account can't move a position between markets");
+  const self = o.source.toLowerCase() === account.address.toLowerCase();
+  if (self && (o.allow || o.revoke)) throw new Error("A move of the account's own position takes no signatures");
+  if (self && !account.deployed) throw new Error("This account isn't deployed");
+  if (self && from.id.toLowerCase() === to.id.toLowerCase()) throw new Error("The position is already on this market");
+  const sells = a.sell > 0n;
+  const swap = !sells
+    ? NO_SWAP
+    : (o.leg ??
+      marketLeg(d, to, to.collateral.address, account.address, { minAmountOut: a.minLoanOut, minPriceX36: a.minPriceX36, deadline: a.deadline }, a.routeIn, version));
+  const data = encodeMigrateMarket({
+    from: from.params,
+    to: to.params,
+    source: o.source,
+    allow: o.allow ?? NO_AUTH,
+    revoke: o.revoke ?? NO_AUTH,
+    maxFeeBps: a.maxFeeBps,
+    pullLoan: a.pullLoan,
+    pullCollateral: a.pullCollateral,
+    sell: a.sell,
+    minLoanOut: sells ? a.minLoanOut : 0n,
+    maxOracleDeviationBps: sells ? routeTolerance(to, a.maxOracleDeviationBps, "sell") : 0,
+    maxLtv: a.maxLtv,
+    deadline: a.deadline,
+    swap,
+  });
+  return viaAccount(d, account, data);
 }
 
 /* MOVING ON (from the previous skate9 version) */

@@ -136,8 +136,12 @@ describe("a snapshot of a market whose oracle or feed can't price it", () => {
   it("lets every market's snapshot settle when one oracle reverts", async () => {
     const { client } = stubClient({ price: nvdaOracleReverts(reverts) });
     const snaps = await Promise.all(d.markets.map((m) => readMarketSnapshot(client, d, m)));
-    expect(snaps.filter((s) => s.priceUnavailable).map((s) => s.market.symbol)).toEqual(["NVDA"]);
-    expect(snaps.filter((s) => sdk.isPriced(s))).toHaveLength(d.markets.length - 1);
+    // Every market on NVDA's oracle loses its price (each curator's NVDA market shares it); the rest keep theirs.
+    const onIt = d.markets.filter((m) => m.params.oracle.toLowerCase() === nvda.params.oracle.toLowerCase()).map(sdk.marketKey);
+    expect(onIt).toContain("NVDA");
+    expect(snaps.filter((s) => s.priceUnavailable).map((s) => sdk.marketKey(s.market))).toEqual(onIt);
+    expect(snaps.filter((s) => sdk.isPriced(s))).toHaveLength(d.markets.length - onIt.length);
+    expect(d.markets.length - onIt.length).toBeGreaterThan(0);
   });
 });
 

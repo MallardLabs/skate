@@ -204,8 +204,8 @@ const SWAP = "(address target, address spender, bool prefund, bytes data)";
 /**
  * A skate9 account version, as the deployment names it: 11, 10, 9, 8, 7.1, 7 and so on. Each version's accounts keep
  * their own ABI for as long as they hold positions, so anything that encodes or decodes an account call picks it by
- * the holder's version (accountAbiFor). Every gate is "this version or later": v10 and v11 keep v9's account ABI, and
- * v11 pays a pulling vault router by approval (vaultRouterPulls).
+ * the holder's version (accountAbiFor). Every gate is "this version or later": v10 and v11 keep v9's account ABI,
+ * v11 pays a pulling vault router by approval (vaultRouterPulls), and v12 adds migrateMarket (a move between markets).
  */
 export type AccountVersion = number;
 
@@ -304,10 +304,10 @@ const ACCOUNT_SHARED = [
 ] as const;
 
 /**
- * SkateAccount v9: a wallet's own contract that holds its Morpho positions (contracts/src/SkateAccount.sol). Opens
- * carry the LTV ceiling the owner chose; chunk orders remember their collateral and price guard.
+ * SkateAccount v9, v10 and v11: a wallet's own contract that holds its Morpho positions. Opens carry the LTV ceiling
+ * the owner chose; chunk orders remember their collateral and price guard.
  */
-export const accountAbi = parseAbi([
+export const accountAbiV9 = parseAbi([
   ...SIGNED_AUTHORIZATION,
   `function open(${OPEN_PARAMS} p) returns (uint256 collateralBought)`,
   `function openChunked(${OPEN_PARAMS} first, ${CHUNK_PARAMS} rest) returns (uint256 collateralBought)`,
@@ -315,6 +315,41 @@ export const accountAbi = parseAbi([
   `function liveOrders() view returns (bytes32[] ids, ${ORDER}[] orders)`,
   // A refund the owner couldn't receive (a frozen address) stays in the account, free for a sweep.
   "event RefundHeld(address indexed token, uint256 amount)",
+  ...ACCOUNT_SHARED,
+]);
+
+/**
+ * SkateAccountMoves MigrateParams (v12): a whole-position move from market `from` to market `to` (same collateral and
+ * loan token), in the Solidity struct's order.
+ */
+const MIGRATE_PARAMS = [
+  "struct MarketParams { address loanToken; address collateralToken; address oracle; address irm; uint256 lltv; }",
+  "struct Swap { address target; address spender; bool prefund; bytes data; }",
+  "struct MigrateParams { MarketParams from; MarketParams to; address source; SignedAuthorization allow; SignedAuthorization revoke; uint16 maxFeeBps; uint256 pullLoan; uint256 pullCollateral; uint256 sell; uint256 minLoanOut; uint16 maxOracleDeviationBps; uint64 maxLtv; uint256 deadline; Swap swap; }",
+] as const;
+
+/**
+ * SkateAccount v12 (contracts/src/SkateAccount.sol plus its moves module, SkateAccountMoves.sol, which the account
+ * reaches through its fallback): v9's ABI, plus migrateMarket, a whole-position move from one market to another with
+ * the same collateral and loan token (a flash loan, an optional pay-down from the wallet, added collateral or a sale on
+ * the way), and the module's address. The ABI every current account call is encoded with; older versions keep theirs
+ * (accountAbiFor).
+ */
+export const accountAbi = parseAbi([
+  ...SIGNED_AUTHORIZATION,
+  ...MIGRATE_PARAMS,
+  `function open(${OPEN_PARAMS} p) returns (uint256 collateralBought)`,
+  `function openChunked(${OPEN_PARAMS} first, ${CHUNK_PARAMS} rest) returns (uint256 collateralBought)`,
+  `function migrate(${MP} mp, address source, SignedAuthorization allow, SignedAuthorization revoke, uint16 maxFeeBps)`,
+  "function migrateMarket(MigrateParams p)",
+  "function MOVES() view returns (address)",
+  `function liveOrders() view returns (bytes32[] ids, ${ORDER}[] orders)`,
+  "event RefundHeld(address indexed token, uint256 amount)",
+  "event MarketMigrated(bytes32 indexed from, bytes32 indexed to, address indexed source, uint256 collateral, uint256 debt, uint256 collateralSold, uint256 loanReceived, uint256 loanPulled, uint256 collateralPulled, uint256 borrowed)",
+  "event TrimsChosen(bytes32 indexed id, bool on)",
+  // migrateMarket: `from` and `to` take different tokens; the module was called directly, not through an account.
+  "error MarketMismatch()",
+  "error NotDelegated()",
   ...ACCOUNT_SHARED,
 ]);
 
@@ -341,9 +376,15 @@ export const accountAbiV71 = parseAbi([
   ...ACCOUNT_SHARED,
 ]);
 
-/** The ABI of a version's accounts. Versions before 7 have none here: their positions are only read through Morpho. */
-export function accountAbiFor(version: AccountVersion): typeof accountAbi | typeof accountAbiV8 | typeof accountAbiV71 {
-  if (version >= 9) return accountAbi;
+/**
+ * The ABI of a version's accounts: v12's (accountAbi) from 12, v9's for v9 to v11. Versions before 7 have none here:
+ * their positions are only read through Morpho.
+ */
+export function accountAbiFor(
+  version: AccountVersion,
+): typeof accountAbi | typeof accountAbiV9 | typeof accountAbiV8 | typeof accountAbiV71 {
+  if (version >= 12) return accountAbi;
+  if (version >= 9) return accountAbiV9;
   if (version >= 8) return accountAbiV8;
   if (version >= 7) return accountAbiV71;
   throw new Error(`No account ABI for version ${version}`);
@@ -390,11 +431,8 @@ const FACTORY_SHARED = [
   ...FACTORY_ERRORS,
 ] as const;
 
-/**
- * SkateAccountFactory v9: deploys accounts and holds the listed markets, fees, price guards and router allowlist. Its
- * guard history lets a chunk order be held to the guard it was placed under.
- */
-export const accountFactoryAbi = parseAbi([
+/** What the factories from v9 on share (v12 changes moveTerms). */
+const FACTORY_V9 = [
   ...FACTORY_SHARED,
   `function guardOf(bytes32 id) view returns (${GUARD} g)`,
   "function guardCount(bytes32 id) view returns (uint256)",
@@ -411,7 +449,6 @@ export const accountFactoryAbi = parseAbi([
   "function checkFill(bytes32 id, address filler, uint256 order) view returns (bool live)",
   "function MAX_CLOSURE_LENGTH() view returns (uint256)",
   "function MAX_CALENDAR_AHEAD() view returns (uint256)",
-  `function moveTerms(${MP} mp, address source, address owner) view returns (uint256 fee, bool trimsOff)`,
   `function saleTerms(${MP} mp, uint256 amount) view returns (uint256 fair, uint256 bps)`,
   "function feeTerms(bytes32 id) view returns (uint256 bps, address recipient)",
   "function namesSuccessor(address next) view returns (bool)",
@@ -419,14 +456,36 @@ export const accountFactoryAbi = parseAbi([
   `function checkLtv(${MP} mp, uint256 maxLtv, address trim)`,
   `function checkBought(${MP} mp, uint256 out, uint256 fair, uint256 order) view`,
   `function health(${MP} mp, address account) view returns (uint256 debt, uint256 value)`,
+  "function TRIM_LINE_MARGIN() view returns (uint256)",
+] as const;
+
+/**
+ * SkateAccountFactory v12: deploys accounts and holds the listed markets, fees, price guards and router allowlist. Its
+ * guard history lets a chunk order be held to the guard it was placed under. v12's moveTerms takes the market a move
+ * leaves (`from`) as well as the one it enters (`to`), and the calling account itself as a source.
+ */
+export const accountFactoryAbi = parseAbi([
+  ...FACTORY_V9,
+  `function moveTerms(${MP} to, bytes32 from, address source, address owner) view returns (uint256 fee, bool trimsOff)`,
+]);
+
+/** SkateAccountFactory v9 to v11: v12's ABI with the older moveTerms (a move into the same market only). */
+export const accountFactoryAbiV9 = parseAbi([
+  ...FACTORY_V9,
+  `function moveTerms(${MP} mp, address source, address owner) view returns (uint256 fee, bool trimsOff)`,
 ]);
 
 /** SkateAccountFactory v8 (git 19098a5): one guard per market, without the session and pause-probe flags. */
 export const accountFactoryAbiV8 = parseAbi([...FACTORY_SHARED, `function guardOf(bytes32 id) view returns (${GUARD_V8})`]);
 
-/** A version's factory ABI (v8's for v8 and older: guardOf is the only read here that differs). */
-export const accountFactoryAbiFor = (version: AccountVersion): typeof accountFactoryAbi | typeof accountFactoryAbiV8 =>
-  version >= 9 ? accountFactoryAbi : accountFactoryAbiV8;
+/**
+ * A version's factory ABI: v12's from 12, v9's for v9 to v11 (moveTerms differs), v8's for v8 and older (guardOf is
+ * the only read here that differs).
+ */
+export const accountFactoryAbiFor = (
+  version: AccountVersion,
+): typeof accountFactoryAbi | typeof accountFactoryAbiV9 | typeof accountFactoryAbiV8 =>
+  version >= 12 ? accountFactoryAbi : version >= 9 ? accountFactoryAbiV9 : accountFactoryAbiV8;
 
 /** Morpho PreLiquidation (lib/pre-liquidation): what skate9's gentle trims run through, one contract per market. */
 export const preLiquidationAbi = parseAbi([

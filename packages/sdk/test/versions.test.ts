@@ -17,6 +17,7 @@ import {
   accountAbiFor,
   accountAbiV71,
   accountAbiV8,
+  accountAbiV9,
   accountFactoryAbi,
   accountFactoryAbiFor,
   liveOrdersAbiFor,
@@ -79,7 +80,8 @@ describe("account ABIs by version", () => {
   };
 
   it("gives each version its own open and liveOrders, and shares the rest", () => {
-    expect(accountAbiFor(9)).toBe(accountAbi);
+    expect(accountAbiFor(12)).toBe(accountAbi);
+    expect(accountAbiFor(9)).toBe(accountAbiV9);
     expect(accountAbiFor(8)).toBe(accountAbiV8);
     expect(accountAbiFor(7.1)).toBe(accountAbiV71);
     // v7 has v7.1's ABI, and the deploy scripts record 7.1 as 7 (uint256 versions).
@@ -288,18 +290,19 @@ describe("testnet deployment versions", () => {
   const owner = getAddress("0x48b8dEC6329b6514a56BF98aC2188602D4709cF7");
 
   it("names the current, previous and older account versions", () => {
-    expect(d.accounts!.version).toBe(11);
-    expect(d.previousAccounts!.version).toBe(10);
-    expect(d.olderAccounts.map((a) => a.version)).toEqual([9, 8, 7.1, 7, 6, 5, 4, 3]);
+    expect(d.accounts!.version).toBe(12);
+    expect(d.previousAccounts!.version).toBe(11);
+    expect(d.olderAccounts.map((a) => a.version)).toEqual([10, 9, 8, 7.1, 7, 6, 5, 4, 3]);
   });
 
   it("predicts each version's account as its factory's accountOf does", () => {
     // cast call <factory> "accountOf(address)(address)" 0x48b8…cF7 on Robinhood Chain testnet, 2026-10-21 (v9 2026-10-26,
-    // v10 2026-10-29, v11 2026-10-31).
-    expect(predictAccount(d.accounts!, owner)).toBe(getAddress("0x17956B3aeb8720863b1aEc171976bf3f92A7f178"));
-    expect(predictAccount(d.previousAccounts!, owner)).toBe(getAddress("0xB14559a5Ac30ad90B47C30A7E102DfA40f1E6c3B"));
+    // v10 2026-10-29, v11 2026-10-31, v12 2026-11-08).
+    expect(predictAccount(d.accounts!, owner)).toBe(getAddress("0x355A4968a378454d2399a4D4D5eE595BA6Fb633f"));
+    expect(predictAccount(d.previousAccounts!, owner)).toBe(getAddress("0x17956B3aeb8720863b1aEc171976bf3f92A7f178"));
     expect(d.olderAccounts.map((a) => predictAccount(a, owner))).toEqual(
       [
+        "0xB14559a5Ac30ad90B47C30A7E102DfA40f1E6c3B",
         "0x1B0F86feC1651b83A8d99AfFA677a78Fd214a92E",
         "0xcf29Ee7592dDb1E5F422E1F5963DF40a597550e2",
         "0xb36a94fB7bCfBf1ccD10C96C5E2e44BFfEcA59E3",
@@ -315,6 +318,6 @@ describe("testnet deployment versions", () => {
   it("gives the holder its version", async () => {
     const client = { getCode: async () => "0x" as Hex };
     const h = await readHolder(client as never, d, owner);
-    expect(h).toMatchObject({ kind: "account", deployed: false, version: 11 });
+    expect(h).toMatchObject({ kind: "account", deployed: false, version: d.accounts!.version });
   });
 });

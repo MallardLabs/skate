@@ -16,7 +16,7 @@ import { rateToApr, rateToApy, SECONDS_PER_YEAR, toAssetsUp, WAD } from "../src/
 const NOW = 1_800_000_000n;
 const USER = "0x00000000000000000000000000000000000000aA" as Address;
 const OWNER = "0x6e80164ea60673D64d5d6228beb684a1274Bb017" as Address;
-const [nvda, vintage] = view.markets as [(typeof view.markets)[0], (typeof view.markets)[0]];
+const [nvda, vintage, galaxy] = view.markets as [(typeof view.markets)[0], (typeof view.markets)[0], (typeof view.markets)[0]];
 const caps = view.markets.map((m) => vaultCapIds(view.vault.adapter, m.params));
 const RATE = (WAD * 8n) / 100n / SECONDS_PER_YEAR; // ~8% APR borrow
 const usdg = (x: number) => BigInt(x) * 10n ** 6n;
@@ -107,8 +107,14 @@ describe("mainnet config", () => {
     expect(caps[1]!.market).toBe("0x9db01302bcc1c9d4e8ef9ed18b52abc68d05079336dcfeb6539e93cacf8fac29");
   });
 
-  it("finds a market by its short name or token symbol", () => {
-    expect(getMainnetMarket(view, "nvda")).toBe(nvda);
+  it("finds a market by its key, short name or token symbol", () => {
+    // Two curators' NVDA markets: the name alone is ambiguous, the key isn't.
+    expect(() => getMainnetMarket(view, "nvda")).toThrow(/NVDA-thesis, NVDA-galaxy/);
+    expect(getMainnetMarket(view, "nvda-thesis")).toBe(nvda);
+    expect(getMainnetMarket(view, "NVDA-galaxy")).toBe(galaxy);
+    expect([nvda.curator, galaxy.curator]).toEqual(["Thesis", "Galaxy"]);
+    expect(galaxy.params.lltv).toBe(625_000_000_000_000_000n);
+    expect(galaxy.params.oracle).toBe(nvda.params.oracle);
     expect(getMainnetMarket(view, "MEZO-BTC-TST-LUSD999-015D-261030")).toBe(vintage);
     expect(vintage.leverageable).toBe(false);
     expect(() => getMainnetMarket(view, "TSLA")).toThrow();
@@ -247,10 +253,12 @@ describe("readMainnetOverview", () => {
   it("reads each market once for the vault and the wallet", async () => {
     const { client, calls } = fakeClient({ vault: { totalAssets: usdg(3), totalSupply: usdg(3) * 10n ** 12n, idle: usdg(3) } });
     const o = await readMainnetOverview(client, view, USER);
-    expect(o.markets).toHaveLength(2);
+    expect(o.markets).toHaveLength(3);
     expect(o.unavailable).toEqual([]);
     expect(o.wallet?.user).toBe(USER);
-    expect(calls.filter((c) => c.endsWith(".market"))).toHaveLength(2);
+    expect(calls.filter((c) => c.endsWith(".market"))).toHaveLength(3);
+    // Galaxy's market isn't the vault's: no allocation is read for it.
+    expect(o.vault.allocations.map((a) => a.market.market)).toEqual([nvda, vintage]);
     expect((await readMainnetOverview(client, view)).wallet).toBeNull();
   });
 });
@@ -275,8 +283,9 @@ describe("a market that can't be read", () => {
   it("is listed as unavailable while the vault, the other markets and the wallet still read", async () => {
     const { client } = fakeClient(fake);
     const o = await readMainnetOverview(client, view, USER);
+    // Galaxy's market shares the reverting oracle.
     expect(o.markets.map((s) => s.market)).toEqual([vintage]);
-    expect(o.unavailable.map((u) => u.market)).toEqual([nvda]);
+    expect(o.unavailable.map((u) => u.market)).toEqual([nvda, galaxy]);
     expect(o.unavailable[0]!.reason).toMatch(/reverted/);
 
     // The vault's own reads need no price: its totals and NVDA's share of it are still known.
@@ -293,7 +302,10 @@ describe("a market that can't be read", () => {
     // The wallet: vault shares, the vintage position valued, NVDA's raw position without a price.
     expect(o.wallet!.vaultAssets).toBe(usdg(3));
     expect(o.wallet!.positions.map((p) => p.market)).toEqual([vintage]);
-    expect(o.wallet!.unavailable).toEqual([{ market: nvda, supplyShares: 0n, borrowShares, collateral: 2n * WAD }]);
+    expect(o.wallet!.unavailable).toEqual([
+      { market: nvda, supplyShares: 0n, borrowShares, collateral: 2n * WAD },
+      { market: galaxy, supplyShares: 0n, borrowShares: 0n, collateral: 0n },
+    ]);
   });
 
   it("is unavailable to the vault and the wallet read on their own too", async () => {
@@ -303,7 +315,7 @@ describe("a market that can't be read", () => {
     expect(v.unavailable.map((a) => a.market)).toEqual([nvda]);
     const w = await readMainnetWallet(client, view, USER);
     expect(w.positions.map((p) => p.market)).toEqual([vintage]);
-    expect(w.unavailable.map((p) => p.market)).toEqual([nvda]);
+    expect(w.unavailable.map((p) => p.market)).toEqual([nvda, galaxy]);
   });
 
   it("keeps the reason short: no RPC URL from viem's full message", async () => {

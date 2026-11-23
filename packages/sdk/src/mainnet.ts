@@ -1,6 +1,6 @@
 /**
  * A read-only view of Robinhood Chain mainnet: Morpho Blue, a curation vault (Morpho Vault V2) and its two USDG
- * markets. skate9 has no contracts on mainnet, so this is its own small config rather than a SkateDeployment, and
+ * markets, and Galaxy's NVDA/USDG market beside Thesis's. skate9 has no contracts on mainnet, so this is its own small config rather than a SkateDeployment, and
  * nothing here builds a transaction. Who runs the vault (its name, owner and curator) is read from chain, not assumed.
  */
 import { BaseError, encodeAbiParameters, keccak256, parseAbi, type Address, type Hex, type PublicClient } from "viem";
@@ -21,8 +21,17 @@ import {
 import { oraclePriceToUsd, positionMetrics, type PositionMetrics } from "./position";
 
 export interface MainnetMarket {
-  /** Short name for the UI: "NVDA", "Vintage BTC (Oct 30)". The token's own symbol is `collateral.symbol`. */
+  /**
+   * Short name for the UI: "NVDA", "Vintage BTC (Oct 30)". The token's own symbol is `collateral.symbol`. Several
+   * curators' markets can share it; `key` tells them apart.
+   */
   symbol: string;
+  /** Unique within the view ("NVDA-thesis", "NVDA-galaxy"). Absent: the symbol. */
+  key?: string;
+  /** Who curates the market, for display ("Thesis", "Galaxy"). Absent: none named. */
+  curator?: string;
+  /** False for a market the view's vault doesn't supply (read for positions and rates only). Absent: the vault's. */
+  inVault?: boolean;
   id: Hex;
   params: MarketParams;
   collateral: { address: Address; symbol: string; decimals: number };
@@ -66,6 +75,8 @@ export const robinhoodMainnetView: MainnetView = {
   markets: [
     {
       symbol: "NVDA",
+      key: "NVDA-thesis",
+      curator: "Thesis",
       id: "0xaa5c15428a5532e10f6ef598ff1bfcaffe41f3c3b37247399adb35a1cb5702e2",
       params: {
         loanToken: USDG,
@@ -98,15 +109,48 @@ export const robinhoodMainnetView: MainnetView = {
       leverageable: false,
       matures: "2026-10-30",
     },
+    {
+      // Galaxy's NVDA/USDG market: same NVDA, USDG, oracle and IRM as Thesis's, at a 62.5% LLTV. Thesis's vault doesn't
+      // supply it.
+      symbol: "NVDA",
+      key: "NVDA-galaxy",
+      curator: "Galaxy",
+      id: "0xf5ff7d546af5e72f3912d2aa723088fd0bf66fddc158714995637714d9db6e4c",
+      params: {
+        loanToken: USDG,
+        collateralToken: "0xd0601CE157Db5bdC3162BbaC2a2C8aF5320D9EEC",
+        oracle: "0x37CF511fA79B8446f1C23D6a81Df117F28240bE0",
+        irm: IRM,
+        lltv: 625_000_000_000_000_000n,
+      },
+      collateral: { address: "0xd0601CE157Db5bdC3162BbaC2a2C8aF5320D9EEC", symbol: "NVDA", decimals: 18 },
+      loan,
+      leverageable: true,
+      matures: null,
+      inVault: false,
+    },
   ],
 };
 
-export function getMainnetMarket(view: MainnetView, symbol: string): MainnetMarket {
-  const s = symbol.toLowerCase();
-  const m = view.markets.find((x) => x.symbol.toLowerCase() === s || x.collateral.symbol.toLowerCase() === s);
-  if (!m) throw new Error(`Unknown market ${symbol}`);
-  return m;
+/** A mainnet market's key: its own, or its symbol. */
+export const mainnetMarketKey = (m: Pick<MainnetMarket, "key" | "symbol">): string => m.key ?? m.symbol;
+
+/**
+ * The market named `keyOrSymbol` (case-insensitive): the one whose key it is, else the only one with that short name or
+ * token symbol. A name several markets share ("NVDA") throws: name it by key.
+ */
+export function getMainnetMarket(view: MainnetView, keyOrSymbol: string): MainnetMarket {
+  const s = keyOrSymbol.toLowerCase();
+  const byKey = view.markets.find((x) => mainnetMarketKey(x).toLowerCase() === s);
+  if (byKey) return byKey;
+  const named = view.markets.filter((x) => x.symbol.toLowerCase() === s || x.collateral.symbol.toLowerCase() === s);
+  if (named.length > 1) throw new Error(`${keyOrSymbol} names several markets: use a key (${named.map(mainnetMarketKey).join(", ")})`);
+  if (!named[0]) throw new Error(`Unknown market ${keyOrSymbol}`);
+  return named[0];
 }
+
+/** The markets the view's vault supplies (every market but those marked `inVault: false`). */
+export const vaultMarkets = (view: Pick<MainnetView, "markets">): MainnetMarket[] => view.markets.filter((m) => m.inVault !== false);
 
 const MARKET_PARAMS_TUPLE = {
   type: "tuple",
@@ -327,7 +371,8 @@ export async function readMainnetVault(
   const v = <F extends "name" | "symbol" | "owner" | "decimals" | "totalAssets" | "totalSupply" | "performanceFee" | "managementFee">(
     functionName: F,
   ) => client.readContract({ address, abi: vaultV2Abi, functionName });
-  const capIds = view.markets.map((m) => vaultCapIds(adapter, m.params));
+  const supplied = vaultMarkets(view);
+  const capIds = supplied.map((m) => vaultCapIds(adapter, m.params));
   const [
     snaps,
     name,
@@ -365,7 +410,7 @@ export async function readMainnetVault(
       ),
     ),
     Promise.all(
-      view.markets.map((m, i) => {
+      supplied.map((m, i) => {
         const id = capIds[i]!.market;
         return Promise.all([
           client.readContract({ address, abi: vaultV2Abi, functionName: "allocation", args: [id] }),
@@ -379,12 +424,12 @@ export async function readMainnetVault(
 
   const allocations: VaultAllocation[] = [];
   const unavailable: UnavailableAllocation[] = [];
-  view.markets.forEach((m, i) => {
-    const [allocation, supplied, absoluteCap, relativeCap] = perMarket[i]!;
+  supplied.forEach((m, i) => {
+    const [allocation, inMarket, absoluteCap, relativeCap] = perMarket[i]!;
     const held = {
       allocation,
-      supplied,
-      weight: totalAssets === 0n ? 0 : Number(supplied) / Number(totalAssets),
+      supplied: inMarket,
+      weight: totalAssets === 0n ? 0 : Number(inMarket) / Number(totalAssets),
       absoluteCap,
       relativeCap: Number(relativeCap) / 1e18,
     };
@@ -394,7 +439,7 @@ export async function readMainnetVault(
   });
   const inMarkets = [...allocations, ...unavailable].reduce((s, a) => s + a.supplied, 0n);
   const other = totalAssets - idle - inMarkets;
-  const listed = new Set(view.markets.map((m) => m.id.toLowerCase()));
+  const listed = new Set(supplied.map((m) => m.id.toLowerCase()));
 
   const perf = Number(performanceFee) / 1e18;
   const mgmt = rateToApr(managementFee);

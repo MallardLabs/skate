@@ -6,7 +6,12 @@ export { robinhoodTestnet, robinhoodMainnet, baseSepolia, localAnvil, skateChain
 
 /** One market as written by scripts/sync-deployments.mjs. lltv is a WAD integer string. */
 export interface RawMarket {
+  /** The collateral's symbol. Several markets may share it (one per curator). */
   symbol: string;
+  /** The market's key in its deployment file, unique there. Absent: the symbol (every market before v12). */
+  key?: string;
+  /** Who curates the market, for display ("Galaxy", "Thesis"). Absent: no curator named. */
+  curator?: string;
   id: string;
   collateralToken: string;
   collateralDecimals: number;
@@ -58,6 +63,8 @@ export interface RawDeployment {
   /** The account version `accountFactory` replaced, whose accounts' positions can move in (null if none). */
   previousAccountFactory?: string | null;
   previousAccountImplementation?: string | null;
+  /** v12: the moves module (SkateAccountMoves) the current accounts reach through their fallback. Absent: none. */
+  accountMoves?: string | null;
   /** The account versions of accountFactory (absent: 8) and previousAccountFactory (absent: 7.1). */
   accountVersion?: AccountVersion | null;
   previousAccountVersion?: AccountVersion | null;
@@ -109,8 +116,19 @@ export interface PoolKey {
 }
 
 export interface SkateMarket {
-  /** Collateral symbol, also the market's key in the UI (e.g. "NVDA"). */
+  /**
+   * The collateral's symbol (e.g. "NVDA"). Not unique from v12: several curators' markets can take the same
+   * collateral. Name a market by `key`.
+   */
   symbol: string;
+  /**
+   * The market's key, unique within its deployment (e.g. "NVDA", "NVDA-galaxy"): what URLs, settings and getMarket
+   * name it by. Every market from a deployment file has one (the symbol when the file gives none); a hand-made market
+   * may leave it out, and marketKey then gives the symbol.
+   */
+  key?: string;
+  /** Who curates the market, for display ("Galaxy", "Thesis"). Absent or null: no curator named. */
+  curator?: string | null;
   id: Hex;
   params: MarketParams;
   /** The collateral token; `feed` is the zero address for a vault market. */
@@ -144,6 +162,8 @@ export interface AccountsDeployment {
   factory: Address;
   implementation: Address;
   version: AccountVersion;
+  /** v12: the moves module the accounts delegate migrate and migrateMarket to. Absent: none recorded. */
+  moves?: Address | null;
 }
 
 /** Robinhood Chain's Uniswap v4 deployment (official on testnet and mainnet, same addresses on both). */
@@ -226,6 +246,8 @@ export function toMarket(
   const a = (x: string) => x as Address;
   return {
     symbol: m.symbol,
+    key: m.key ?? m.symbol,
+    ...(m.curator && { curator: m.curator }),
     id: m.id as Hex,
     params: {
       loanToken: a(r.usdg),
@@ -270,6 +292,7 @@ function toDeployment(r: RawDeployment): SkateDeployment {
             factory: a(r.accountFactory),
             implementation: a(r.accountImplementation),
             version: r.accountVersion ?? DEFAULT_ACCOUNT_VERSION,
+            ...(r.accountMoves && { moves: a(r.accountMoves) }),
           }
         : null,
     previousAccounts:
@@ -309,8 +332,60 @@ export function getDeployment(chainId: number): SkateDeployment {
   return d;
 }
 
-export function getMarket(d: SkateDeployment, symbol: string): SkateMarket {
-  const m = d.markets.find((x) => x.symbol.toLowerCase() === symbol.toLowerCase());
-  if (!m) throw new Error(`Unknown market ${symbol}`);
-  return m;
+/** A market's key: its own, or its symbol for a hand-made market without one. */
+export const marketKey = (m: Pick<SkateMarket, "key" | "symbol">): string => m.key ?? m.symbol;
+
+/** A market's name for display: the collateral's symbol, with its curator when it has one ("NVDA Galaxy"). */
+export const marketLabel = (m: Pick<SkateMarket, "symbol" | "curator">): string => (m.curator ? `${m.symbol} ${m.curator}` : m.symbol);
+
+/** Thrown when a symbol names several markets (one per curator) and no market has it as its key. */
+export class AmbiguousMarketError extends Error {
+  constructor(
+    readonly symbol: string,
+    readonly keys: string[],
+  ) {
+    super(`${symbol} names several markets: use a key (${keys.join(", ")})`);
+    this.name = "AmbiguousMarketError";
+  }
+}
+
+/** The market with `key`, or null (case-insensitive). */
+export function findMarket(d: Pick<SkateDeployment, "markets">, key: string): SkateMarket | null {
+  const k = key.toLowerCase();
+  return d.markets.find((x) => marketKey(x).toLowerCase() === k) ?? null;
+}
+
+/** The market with Morpho id `id`, or null. */
+export function findMarketById(d: Pick<SkateDeployment, "markets">, id: string): SkateMarket | null {
+  const k = id.toLowerCase();
+  return d.markets.find((x) => x.id.toLowerCase() === k) ?? null;
+}
+
+/**
+ * The market named `keyOrSymbol` (case-insensitive): the one whose key it is, else the only market on that collateral
+ * symbol. A symbol several markets share, none of which has it as its key, throws AmbiguousMarketError. (Every market
+ * before v12 has its symbol for its key, so a symbol lookup finds the same market it always did.)
+ */
+export function getMarket(d: Pick<SkateDeployment, "markets">, keyOrSymbol: string): SkateMarket {
+  const byKey = findMarket(d, keyOrSymbol);
+  if (byKey) return byKey;
+  const s = keyOrSymbol.toLowerCase();
+  const bySymbol = d.markets.filter((x) => x.symbol.toLowerCase() === s);
+  if (bySymbol.length === 1) return bySymbol[0]!;
+  if (bySymbol.length > 1) throw new AmbiguousMarketError(keyOrSymbol, bySymbol.map(marketKey));
+  throw new Error(`Unknown market ${keyOrSymbol}`);
+}
+
+/** Whether two markets take the same collateral and loan token: a whole position can move between them (v12). */
+export const samePair = (a: Pick<SkateMarket, "params">, b: Pick<SkateMarket, "params">): boolean =>
+  a.params.collateralToken.toLowerCase() === b.params.collateralToken.toLowerCase() &&
+  a.params.loanToken.toLowerCase() === b.params.loanToken.toLowerCase();
+
+/**
+ * The markets a position on `market` can move to (migrateMarket): the deployment's other markets with the same
+ * collateral and loan token, in the deployment's order. Whether each is listed (open to a move in) is the factory's
+ * answer: a snapshot's openCheck is "unlisted" when not. `market` may be one the deployment no longer lists.
+ */
+export function moveTargets(d: Pick<SkateDeployment, "markets">, market: Pick<SkateMarket, "id" | "params">): SkateMarket[] {
+  return d.markets.filter((m) => m.id.toLowerCase() !== market.id.toLowerCase() && samePair(m, market));
 }

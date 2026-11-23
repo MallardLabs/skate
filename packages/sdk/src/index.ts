@@ -10,6 +10,7 @@ export * from "./feeRoutes";
 export * from "./holders";
 export * from "./mainnet";
 export * from "./math";
+export * from "./movePlan";
 export * from "./oracle";
 export * from "./plan";
 export * from "./position";
