@@ -1,11 +1,11 @@
 import type { ActivityItem } from "@skate/sdk";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { CloudOff, History, Wallet } from "lucide-react";
+import { CloudOff, History } from "lucide-react";
 import { m } from "motion/react";
 import { useMemo, useState } from "react";
 import { ActivityRow, matchesFilter, type ActivityFilter } from "../components/activity/ActivityRow";
 import { MainnetOnlyTestnet } from "../components/mainnet/MainnetViews";
-import { NetworkStateCard, stateAction, StateCard } from "../components/StateCard";
+import { GhostState, NetworkStateCard, stateAction, StateCard } from "../components/StateCard";
 import { Skeleton } from "../components/ui";
 import { priceAtFor, useActivity, useActivityPrices } from "../lib/activity";
 import { cn } from "../lib/cn";
@@ -70,14 +70,14 @@ function Activity() {
   const showPills = isConnected && status.kind === "ok" && !(activity.isError && !activity.data) && (!activity.data || hasAny);
 
   return (
-    <div className="mx-auto w-full max-w-[640px] pt-2 sm:pt-4">
+    <div className="mx-auto w-full max-w-[680px] pt-2 sm:pt-4">
       <h1 className="sr-only">Activity</h1>
       {showPills && <FilterPills value={filter} onChange={setFilter} />}
 
       <div className={cn(showPills && "mt-5")}>
         {!isConnected ? (
-          <StateCard
-            icon={Wallet}
+          <GhostState
+            kind="activity"
             title="Connect to see your activity"
             body="Opens, adjustments, closes and liquidations."
             action={
@@ -131,10 +131,10 @@ function Activity() {
           <div key={filter} className="flex flex-col gap-5">
             {days.map((day, d) => (
               <section key={day.label} aria-labelledby={`day-${d}`}>
-                <h2 id={`day-${d}`} className="px-1 text-[13px] font-medium text-ink-3">
+                <h2 id={`day-${d}`} className="px-1 pt-2 text-[13px] font-medium text-ink-3">
                   {day.label}
                 </h2>
-                <ul className="mt-1.5 rounded-[22px] border border-line bg-panel p-1.5">
+                <ul className="mt-2 divide-y divide-line rounded-[24px] border border-line bg-panel px-1.5 py-1 shadow-card">
                   {day.items.map((i, k) => (
                     <ActivityRow
                       key={`${i.txHash}:${i.market?.id ?? "auth"}`}
@@ -156,7 +156,7 @@ function Activity() {
 
 function FilterPills({ value, onChange }: { value: ActivityFilter; onChange: (f: ActivityFilter) => void }) {
   return (
-    <div role="radiogroup" aria-label="Filter activity" className="flex items-center gap-1">
+    <div role="radiogroup" aria-label="Filter activity" className="flex w-fit items-center gap-1 rounded-full bg-raised p-[3px]">
       {FILTERS.map((f) => {
         const active = f.value === value;
         return (
@@ -183,7 +183,7 @@ function FilterPills({ value, onChange }: { value: ActivityFilter; onChange: (f:
             {active && (
               <m.span
                 layoutId="activity-filter"
-                className="absolute inset-0 rounded-full border border-line-strong bg-chip"
+                className="absolute inset-0 rounded-full bg-chip"
                 transition={{ type: "spring", stiffness: 500, damping: 40 }}
               />
             )}

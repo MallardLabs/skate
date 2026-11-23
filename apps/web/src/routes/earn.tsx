@@ -62,6 +62,8 @@ function EarnMarket({ market, markets, onSelect }: { market: SkateMarket; market
   const native = yields(market.symbol);
   const desktop = useMedia("(min-width: 1024px)");
   const [view, setView] = useState<WidgetView>("form");
+  // The loop's panel opens on demand from the card's Details row (App v2).
+  const [details, setDetails] = useState(false);
 
   // The headline quotes the reference 5× until there's an amount, then follows the user's leverage.
   const hasAmount = t.amountRaw > 0n;
@@ -76,7 +78,7 @@ function EarnMarket({ market, markets, onSelect }: { market: SkateMarket; market
   const heroApy = liveApy ?? (hasAmount ? undefined : seenApy) ?? null;
 
   const plan = t.plan;
-  const showPanel = view === "form" && !!plan && !!t.snap;
+  const showPanel = view === "form" && details && !!plan && !!t.snap;
   const motion = desktop ? panelMotion.desktop : panelMotion.mobile;
 
   return (
@@ -84,12 +86,20 @@ function EarnMarket({ market, markets, onSelect }: { market: SkateMarket; market
       <EarnHero symbol={market.symbol} apy={heroApy} lev={heroLev} reserve={heroApy === null && snaps.isPending} />
       <div className="relative flex w-full flex-col items-center gap-4 lg:flex-row lg:items-start lg:justify-center">
         <m.div layout="position" layoutDependency={showPanel} transition={spring} className="w-full max-w-[440px] lg:w-[440px] lg:shrink-0">
-          <EarnWidget t={t} view={view} onView={setView} markets={markets} snaps={snaps.data} yields={yields} onSelectMarket={onSelect} />
+          <EarnWidget
+            t={t}
+            view={view}
+            onView={setView}
+            details={details}
+            onDetails={() => setDetails((d) => !d)}
+            markets={markets} snaps={snaps.data} yields={yields} onSelectMarket={onSelect} />
         </m.div>
         <AnimatePresence mode="popLayout">
           {showPanel && (
             <m.div key="panel" {...motion} transition={spring} className="w-full max-w-[440px] lg:w-[420px] lg:shrink-0">
-              <EarnPanel snap={t.snap!} plan={plan} current={t.planCurrent} lev={t.lev} lltv={t.lltv} yieldApy={native.apy} tradeFeeBps={t.tradeFeeBps} />
+              <EarnPanel snap={t.snap!} plan={plan} current={t.planCurrent} lev={t.lev} lltv={t.lltv} yieldApy={native.apy} tradeFeeBps={t.tradeFeeBps}
+                onClose={() => setDetails(false)}
+              />
             </m.div>
           )}
         </AnimatePresence>

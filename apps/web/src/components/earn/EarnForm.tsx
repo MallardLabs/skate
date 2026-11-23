@@ -1,17 +1,16 @@
 import { marketLabel, toHuman } from "@skate/sdk";
 import { Link } from "@tanstack/react-router";
 import { ArrowRight, ChevronDown, CircleAlert, Layers, Loader2, Timer, TriangleAlert } from "lucide-react";
-import type { ReactNode, Ref, SVGProps } from "react";
+import type { Ref, SVGProps } from "react";
 import { cn } from "../../lib/cn";
 import { netApy } from "../../lib/earn";
-import { fmtLev, fmtPct, fmtPrice, fmtUsd } from "../../lib/format";
+import { fmtPct, fmtPrice, fmtUsd } from "../../lib/format";
 import { marketReadNotice, useMarketReads } from "../../lib/skate";
 import { LeverageReadout, LeverageRuler } from "../LeverageRuler";
 import { FeeRiseNotice, FrozenPriceNotice } from "../MarketNotices";
-import { fmtUnits } from "../portfolio/fmt";
 import { DepositTile } from "../trade/DepositTile";
-import { fmtLevShort } from "../trade/lib";
-import { ElsewhereNotice, TradeSettings } from "../trade/TradeForm";
+import { ElsewhereNotice, glance, TradeSettings } from "../trade/TradeForm";
+import { DetailsRow, Figure } from "../Figures";
 import { frozenNoticeSays, type Trade } from "../trade/useTrade";
 import { ActionButton, AnimatedNumber, AssetMark, Notice, Skeleton } from "../ui";
 import { fmtApy } from "./fmt";
@@ -26,15 +25,20 @@ export function EarnForm({
   t,
   yieldApy,
   pillRef,
+  details,
+  onDetails,
   onPick,
-  onSubmit,
+  onReview,
   onShowTx,
 }: {
   t: Trade;
   yieldApy: number;
   pillRef: Ref<HTMLButtonElement>;
+  /** The loop's side panel is open. */
+  details: boolean;
+  onDetails: () => void;
   onPick: () => void;
-  onSubmit: () => void;
+  onReview: () => void;
   onShowTx: () => void;
 }) {
   const sym = t.market.symbol;
@@ -122,7 +126,7 @@ export function EarnForm({
       {t.problem && !frozenNoticeSays(t.problem, t.snap) ? (
         <Notice tone="danger" icon={CircleAlert} lead={t.problem.lead} body={t.problem.body} defaultOpen />
       ) : (
-        t.plan && t.snap && <Summary t={t} apy={netApy(yieldApy, t.snap.borrowApy, t.lev)} />
+        t.plan && t.snap && <Glance t={t} apy={netApy(yieldApy, t.snap.borrowApy, t.lev)} details={details} onDetails={onDetails} />
       )}
       {t.liquidityShort && !t.problem && (
         <Notice tone="danger" icon={TriangleAlert} lead={`Only ${fmtUsd(liquidityUsd, { cents: liquidityUsd < 100 })} left to borrow`} />
@@ -131,59 +135,42 @@ export function EarnForm({
       <div className="flex flex-col gap-2.5 pt-2">
         <ActionButton
           chainId={t.chainId}
-          label={t.existingMetrics ? `Increase to ${fmtLev(t.lev)}` : `Loop ${fmtLevShort(t.lev)}`}
+          label="Review"
           disabledReason={t.disabledReason}
           running={t.runner.running}
-          onClick={onSubmit}
+          onClick={onReview}
         />
       </div>
     </div>
   );
 }
 
-function Row({ k, children, sub, className }: { k: ReactNode; children: ReactNode; sub?: ReactNode; className?: string }) {
-  return (
-    <div className={cn("flex min-w-0 items-center justify-between gap-3 text-sm", className)}>
-      <dt className="shrink-0 font-medium text-ink-2">{k}</dt>
-      <dd className="flex min-w-0 items-center gap-1.5">
-        <span className="num truncate font-semibold">{children}</span>
-        {sub && <span className="num shrink-0 font-medium text-ink-3">{sub}</span>}
-      </dd>
-    </div>
-  );
-}
-
-/** What the loop earns a year, what you'd hold, and where it liquidates. */
-function Summary({ t, apy }: { t: Trade; apy: number }) {
-  const p = t.plan!;
-  const met = p.preview.metrics;
-  const dec = t.market.collateral.decimals;
-  const sym = t.market.symbol;
+/** Three numbers before acting (App v2): what the loop earns, where it liquidates, and health. Fees open the details. */
+function Glance({ t, apy, details, onDetails }: { t: Trade; apy: number; details: boolean; onDetails: () => void }) {
+  const g = glance(t, true);
   const yearly = apy * t.equityUsd;
   return (
-    <dl
-      aria-busy={!t.planCurrent}
-      className={cn(
-        "flex flex-col gap-3 rounded-tile border border-line px-4 pt-[15px] pb-4 transition-opacity duration-150",
-        !t.planCurrent && "opacity-55",
-      )}
-    >
-      <div className="flex min-w-0 items-center justify-between gap-3 text-sm">
-        <dt className="shrink-0 font-medium text-ink-2">Earn</dt>
-        <dd className="flex min-w-0 items-baseline gap-1.5">
-          <AnimatedNumber value={apy} format={fmtApy} className={cn("display text-xl", apy >= 0 ? "text-up" : "text-down")} />
-          <span className="num shrink-0 font-medium text-ink-3">
-            <AnimatedNumber value={yearly} format={(n) => `${fmtUsd(n, { cents: Math.abs(n) < 10 })}/yr`} />
-          </span>
-        </dd>
-      </div>
-      <Row k="Position" sub={fmtUsd(toHuman(met.collateralValue, t.market.loan.decimals), { cents: false })} className="max-sm:hidden">
-        {fmtUnits(p.preview.collateral, dec)} {sym}
-      </Row>
-      {/* The oracle is the issuer's exchange rate, not the pool: only the rate itself falling liquidates. */}
-      <Row k="Liquidation" sub={met.distanceToLiquidation !== null ? `−${(met.distanceToLiquidation * 100).toFixed(1)}%` : undefined}>
-        {met.liquidationPrice !== null ? `if rate hits ${fmtPrice(met.liquidationPrice, 4)}` : "None"}
-      </Row>
-    </dl>
+    <>
+      <dl
+        aria-busy={!t.planCurrent}
+        className={cn("mt-1 grid grid-cols-3 border-t border-line px-1 pt-4 transition-opacity duration-150", !t.planCurrent && "opacity-55")}
+      >
+        <Figure
+          k="Net APY"
+          tone={apy >= 0 ? "up" : "down"}
+          sub={<AnimatedNumber value={yearly} format={(n) => `${fmtUsd(n, { cents: Math.abs(n) < 10 })}/yr`} />}
+        >
+          <AnimatedNumber value={apy} format={fmtApy} />
+        </Figure>
+        {/* The oracle is the issuer's exchange rate, not the pool: only the rate itself falling liquidates. */}
+        <Figure k="Liquidation" sub={g.liqSub}>
+          {g.liq}
+        </Figure>
+        <Figure k="Health" tone={g.healthLow ? "down" : undefined}>
+          {g.health}
+        </Figure>
+      </dl>
+      <DetailsRow open={details} fees={fmtUsd(g.fees, { cents: true })} onClick={onDetails} />
+    </>
   );
 }

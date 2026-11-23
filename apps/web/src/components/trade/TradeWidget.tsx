@@ -6,35 +6,36 @@ import { introAnimate } from "../intro/engine";
 import { IntroStage, useIntroEffect, useIntroMount } from "../intro/hooks";
 import { E, T } from "../intro/timeline";
 import { MarketPicker } from "./MarketPicker";
-import { EASE, type CostCompare } from "./lib";
+import { EASE } from "./lib";
 import { TradeForm } from "./TradeForm";
+import { TradeReview } from "./TradeReview";
 import { TxView } from "./TxView";
 import type { Trade } from "./useTrade";
 
-export type WidgetView = "form" | "picker" | "tx";
+export type WidgetView = "form" | "picker" | "review" | "tx";
 
 /** The trade card. Its content swaps in place between the form, the market list and the transaction progress. */
 export function TradeWidget({
   t,
-  cmp,
   view,
   onView,
+  details,
+  onDetails,
   markets,
   snaps,
   funding,
   onSelectMarket,
-  onCompare,
 }: {
   t: Trade;
-  cmp: CostCompare | null;
   view: WidgetView;
+  details: boolean;
+  onDetails: () => void;
   onView: (v: WidgetView) => void;
   markets: SkateMarket[];
   snaps: Record<string, MarketSnapshot> | undefined;
   funding: Record<string, VenueFunding[]> | undefined;
   /** Called with the picked market's key. */
   onSelectMarket: (key: string) => void;
-  onCompare: () => void;
 }) {
   const pill = useRef<HTMLButtonElement>(null);
   const refocusPill = useRef(false);
@@ -71,7 +72,9 @@ export function TradeWidget({
     const id = setTimeout(() => handOff.current(), 850);
     return () => clearTimeout(id);
   }, [placed]);
-  const key: WidgetView = view === "tx" && !showTx ? "form" : view;
+  // The review needs a plan to show; without one (the amount cleared, the plan failed) it falls back to the form.
+  const showReview = view === "review" && !!t.plan && !!t.snap;
+  const key: WidgetView = (view === "tx" && !showTx) || (view === "review" && !showReview) ? "form" : view;
 
   let content: ReactNode;
   if (view === "picker")
@@ -111,16 +114,17 @@ export function TradeWidget({
         }}
       />
     );
+  else if (showReview) content = <TradeReview t={t} onBack={() => onView("form")} onSubmit={submit} />;
   else
     content = (
       <TradeForm
         t={t}
-        cmp={cmp}
         pillRef={pill}
+        details={details}
+        onDetails={onDetails}
         onPick={() => onView("picker")}
-        onSubmit={submit}
+        onReview={() => onView("review")}
         onShowTx={() => onView("tx")}
-        onCompare={onCompare}
       />
     );
 

@@ -1,3 +1,4 @@
+import { useRouterState } from "@tanstack/react-router";
 import { Fragment, memo, useEffect, useLayoutEffect, useRef, type CSSProperties } from "react";
 import { cn } from "../lib/cn";
 import { useIntroOver } from "../lib/intro";
@@ -136,6 +137,8 @@ const PLANET = "absolute left-1/2 aspect-square w-[max(2400px,170vw)] rounded-fu
 export const SpaceBackground = memo(function SpaceBackground() {
   const root = useRef<HTMLDivElement>(null);
   const over = useIntroOver();
+  const path = useRouterState({ select: (r) => r.location.pathname });
+  const dense = path.startsWith("/portfolio") || path.startsWith("/activity");
   useLayoutEffect(() => introBegin(), []);
   useEffect(() => {
     let raf = 0;
@@ -198,6 +201,8 @@ export const SpaceBackground = memo(function SpaceBackground() {
       {/* Atmosphere (breathing inside a wrapper the intro raises), then the planet itself: black, so it hides the stars
           behind it, with its inner glow and lit rim as separate layers the intro lights in turn. In daylight the corona
           (light only) and the wider bloom ride with the atmosphere, and the planet is the sun. */}
+      {/* Dense pages (Portfolio, Activity) keep only the stars (App v2): the planet sets below the edge. */}
+      <div className={cn("absolute inset-0 transition-[opacity,transform] duration-700 ease-out", dense && "translate-y-[220px] opacity-0")}>
       <div className="intro-atmo absolute inset-0">
         <div className="sky-corona absolute left-1/2" style={{ transform: SINK }} />
         <div className="sky-atmo horizon-breathe absolute left-1/2 aspect-square rounded-full" style={{ transform: SINK }} />
@@ -216,6 +221,7 @@ export const SpaceBackground = memo(function SpaceBackground() {
             }}
           />
         )}
+      </div>
       </div>
     </div>
   );

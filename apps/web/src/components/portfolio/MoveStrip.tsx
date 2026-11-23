@@ -162,7 +162,7 @@ export function MoveStrip({ view, onOtherMarket }: { view: PositionView; onOther
   const fee = fromOld ? 0n : tradeFee(view.position.collateral, view.snap.tradeFeeBps);
   const feeUsd = toHuman(collateralValue(fee, view.snap.oraclePrice), view.market.loan.decimals);
   return (
-    <div className="mt-3.5 flex items-center gap-3 rounded-2xl bg-raised px-3.5 py-2.5" onClick={(e) => e.stopPropagation()}>
+    <div className="mt-3 flex items-center gap-3 rounded-[14px] bg-raised px-3.5 py-[11px] sm:ml-12" onClick={(e) => e.stopPropagation()}>
       <ArrowRightLeft width={16} height={16} aria-hidden className="shrink-0 text-ink-2" />
       <div className="min-w-0 flex-1">
         <p className="truncate text-[13px] font-semibold">{title}</p>
@@ -223,7 +223,7 @@ export function TrimNote({ view }: { view: PositionView }) {
     return sum + Math.max(taken - repaid, 0);
   }, 0);
   return (
-    <div className="mt-3.5 flex items-center gap-3 rounded-2xl bg-raised px-3.5 py-2.5">
+    <div className="mt-3 flex items-center gap-3 rounded-[14px] bg-raised px-3.5 py-[11px] sm:ml-12">
       <Scissors width={16} height={16} aria-hidden className="shrink-0 text-ink-2" />
       <p className="min-w-0 flex-1 truncate text-[13px] font-semibold">
         {today.length > 1 ? `Trimmed ${today.length} times today` : "Trimmed today"}

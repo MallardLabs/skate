@@ -58,12 +58,12 @@ const SUB: Record<TxStep["status"], string | null> = {
 /** Approve → sign → send, one row per step. */
 export function TxSteps({ steps, chainId, className }: { steps: TxStep[]; chainId: number; className?: string }) {
   return (
-    <ol aria-label="Transaction progress" className={cn("rounded-tile bg-raised px-4 py-2", className)}>
+    <ol aria-label="Transaction progress" className={cn("border-t border-line", className)}>
       {steps.map((s, i) => {
         const url = s.hash ? explorerTxUrl(chainId, s.hash) : null;
         const active = s.status === "wallet" || s.status === "pending";
         return (
-          <li key={s.id} className="flex items-center gap-3.5 py-3" aria-current={active ? "step" : undefined}>
+          <li key={s.id} className="flex items-center gap-3.5 border-b border-line px-1 py-[13px] last:border-b-0" aria-current={active ? "step" : undefined}>
             <span
               aria-hidden
               className={cn(

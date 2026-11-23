@@ -1,17 +1,27 @@
-import { MoveRight, TrendingDown, TrendingUp } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { fmtUsd } from "../../lib/format";
 import { pnlTone, type PnlStatus } from "../../lib/pnl";
-import { AnimatedNumber, Skeleton } from "../ui";
+import { Skeleton } from "../ui";
 import { PNL_TEXT, pnlPctText, pnlUsdText } from "./fmt";
 
 const fmtEquity = (n: number) => fmtUsd(n, { cents: true });
+/** "$6,508.75" with the cents dimmed (App v2): the dollars are the number. */
+function Equity({ value }: { value: number }) {
+  const s = fmtEquity(value);
+  const dot = s.lastIndexOf(".");
+  return (
+    <span className="num mt-2 block text-[40px] leading-none font-semibold tracking-[-0.035em] sm:text-[52px]">
+      {dot < 0 ? s : s.slice(0, dot)}
+      {dot >= 0 && <span className="text-ink/35">{s.slice(dot)}</span>}
+    </span>
+  );
+}
 
 function SideStat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex flex-col gap-1 sm:items-end">
-      <dt className="text-[13px] font-medium text-ink-3">{label}</dt>
-      <dd className="num text-base font-semibold">{value}</dd>
+    <div className="flex flex-col gap-1.5 sm:items-end">
+      <dt className="text-[13px] font-medium text-ink-2">{label}</dt>
+      <dd className="num text-lg font-semibold">{value}</dd>
     </div>
   );
 }
@@ -38,13 +48,12 @@ export function Totals({
   note?: string;
 }) {
   const tone = pnlTone(pnl ?? 0, pnlPct);
-  const Trend = tone === "up" ? TrendingUp : tone === "down" ? TrendingDown : MoveRight;
   return (
-    <section aria-label="Totals" className="flex flex-wrap items-end justify-between gap-x-8 gap-y-5 px-1 pb-5">
+    <section aria-label="Totals" className="flex flex-wrap items-end justify-between gap-x-10 gap-y-5 px-1 pb-4">
       <div className="min-w-0">
         <p className="text-sm font-medium text-ink-2">Total equity</p>
-        <AnimatedNumber value={equity} format={fmtEquity} className="display mt-2.5 block text-[38px] sm:text-[44px]" />
-        <div className="mt-2.5 flex h-[21px] items-center gap-2 text-sm font-medium">
+        <Equity value={equity} />
+        <div className="mt-3 flex h-[21px] items-center gap-2 text-[15px] font-medium">
           {pnlStatus === "loading" ? (
             <Skeleton className="h-4 w-44" />
           ) : pnl === null ? (
@@ -53,15 +62,16 @@ export function Totals({
             </span>
           ) : (
             <>
-              <Trend width={16} height={16} aria-hidden className={PNL_TEXT[tone]} />
-              <span className={cn("num text-base font-semibold", PNL_TEXT[tone])}>{pnlUsdText(pnl, tone)}</span>
-              {pnlPct !== null && <span className={cn("num", PNL_TEXT[tone])}>{pnlPctText(pnlPct, tone)}</span>}
-              <span className="text-ink-3">unrealized</span>
+              <span className={cn("num font-semibold", PNL_TEXT[tone])}>{pnlUsdText(pnl, tone)}</span>
+              <span className="text-ink-3">
+                {pnlPct !== null && <span className="num">{pnlPctText(pnlPct, tone)} </span>}
+                unrealized
+              </span>
             </>
           )}
         </div>
       </div>
-      <dl className="flex gap-8 sm:pb-1.5">
+      <dl className="flex gap-10 sm:pb-0.5">
         <SideStat label="Exposure" value={fmtUsd(exposure, { cents: false })} />
         <SideStat label="Debt" value={fmtUsd(debt, { cents: false })} />
       </dl>

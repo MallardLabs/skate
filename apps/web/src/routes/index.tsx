@@ -8,6 +8,7 @@ import { NoMarkets } from "../components/NoMarkets";
 import { Hero, isHeroEarn, isHeroItems, type HeroItem } from "../components/trade/Hero";
 import { costCompare, marketSavings, useMedia } from "../components/trade/lib";
 import { PositionPanel } from "../components/trade/PositionPanel";
+import { TrimsRow } from "../components/trade/TradeForm";
 import { TradeWidget, type WidgetView } from "../components/trade/TradeWidget";
 import { useTrade } from "../components/trade/useTrade";
 import { useFunding } from "../lib/funding";
@@ -61,6 +62,8 @@ function TradeMarket({ market, markets, onSelect }: { market: SkateMarket; marke
   const desktop = useMedia("(min-width: 1024px)");
   const [view, setView] = useState<WidgetView>("form");
   const [costOpen, setCostOpen] = useState(false);
+  // The payoff panel opens on demand from the card's Details row (App v2), not with every plan.
+  const [details, setDetails] = useState(false);
 
   const rows = funding.data?.assets[FUNDING_ASSET[market.symbol] ?? ""];
   const lev = t.settled.lev;
@@ -94,14 +97,8 @@ function TradeMarket({ market, markets, onSelect }: { market: SkateMarket; marke
     [hasAmount, save, market.symbol, lev],
   );
 
-  const onCompare = useCallback(() => {
-    setCostOpen(true);
-    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    requestAnimationFrame(() => document.getElementById("trade-cost")?.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "center" }));
-  }, []);
-
   const plan = t.plan;
-  const showPanel = view === "form" && !!plan && !!t.snap;
+  const showPanel = view === "form" && details && !!plan && !!t.snap;
   const motion = desktop ? panelMotion.desktop : panelMotion.mobile;
   const ghost = t.existingMetrics && Number.isFinite(t.existingMetrics.leverage) ? t.existingMetrics.leverage : undefined;
 
@@ -117,14 +114,14 @@ function TradeMarket({ market, markets, onSelect }: { market: SkateMarket; marke
         >
           <TradeWidget
             t={t}
-            cmp={cmp}
             view={view}
             onView={setView}
+            details={details}
+            onDetails={() => setDetails((d) => !d)}
             markets={markets}
             snaps={snaps.data}
             funding={funding.data?.assets}
             onSelectMarket={onSelect}
-            onCompare={onCompare}
           />
         </m.div>
         <AnimatePresence mode="popLayout">
@@ -146,6 +143,12 @@ function TradeMarket({ market, markets, onSelect }: { market: SkateMarket; marke
                 ghostLev={ghost}
                 tradeFeeBps={t.tradeFeeBps}
                 cmp={cmp}
+                trims={
+                  (t.snap!.trims || t.snap!.trimsUnknown) && !t.trimsOff && plan.preview.metrics.liquidationPrice !== null ? (
+                    <TrimsRow snap={t.snap!} liq={plan.preview.metrics.liquidationPrice} lltv={t.lltv} />
+                  ) : undefined
+                }
+                onClose={() => setDetails(false)}
                 costOpen={costOpen}
                 onCostOpen={setCostOpen}
               />

@@ -1,19 +1,19 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowUpRight, CircleCheck, Orbit, Wallet } from "lucide-react";
+import { ArrowUpRight, CircleCheck } from "lucide-react";
 import type { Hash } from "viem";
 import { openConnect } from "../../lib/connect";
 import type { NetworkStatus } from "../../lib/skate";
 import { explorerTxUrl } from "../../lib/wagmi";
-import { NetworkStateCard, stateAction, StateCard } from "../StateCard";
+import { GhostState, NetworkStateCard, stateAction } from "../StateCard";
 import { ExternalLink, Notice, Skeleton } from "../ui";
 
 /** The page's empty and gated states: the shared card, at the same height as on Activity. */
-const PLACE = "mt-8 sm:mt-14";
+const PLACE = "mt-4 sm:mt-8";
 
 export function ConnectCard() {
   return (
-    <StateCard
-      icon={Wallet}
+    <GhostState
+      kind="positions"
       title="Connect to see your positions"
       body="Your longs and loops, with live P&L."
       action={
@@ -32,14 +32,19 @@ export function NetworkCard({ status }: { status: Exclude<NetworkStatus, { kind:
 
 export function EmptyCard() {
   return (
-    <StateCard
-      icon={Orbit}
+    <GhostState
+      kind="positions"
       title="No positions yet"
       body="Open a long, or loop a dollar on Earn."
       action={
-        <Link to="/" className={stateAction()}>
-          Open a long
-        </Link>
+        <>
+          <Link to="/" className={stateAction()}>
+            Open a long
+          </Link>
+          <Link to="/earn" className={stateAction("secondary")}>
+            Go to Earn
+          </Link>
+        </>
       }
       className={PLACE}
     />
@@ -48,10 +53,10 @@ export function EmptyCard() {
 
 export function RowsSkeleton() {
   return (
-    <ul aria-label="Loading positions" className="flex flex-col gap-3">
+    <ul aria-label="Loading positions" className="mt-4 flex flex-col divide-y divide-line rounded-[24px] border border-line bg-panel px-4 py-1 sm:px-5">
       {[0, 1, 2].map((i) => (
-        <li key={i} className="flex items-center gap-4 rounded-[24px] border border-line bg-panel px-4 py-4 sm:px-5 sm:py-[18px]">
-          <Skeleton className="size-10 shrink-0 rounded-full" />
+        <li key={i} className="flex items-center gap-4 py-4">
+          <Skeleton className="size-9 shrink-0 rounded-full" />
           <div className="flex-1">
             <Skeleton className="h-4 w-24" />
             <Skeleton className="mt-2 h-3 w-16" />

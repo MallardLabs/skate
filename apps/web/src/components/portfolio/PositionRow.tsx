@@ -1,5 +1,5 @@
 import { marketKey, marketLabel, toHuman, type PositionMetrics } from "@skate/sdk";
-import { ChevronDown, TriangleAlert } from "lucide-react";
+import { ChevronDown, ChevronRight, TriangleAlert } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { memo, useCallback, useId, useState, type ReactNode } from "react";
 import type { Hash } from "viem";
@@ -13,26 +13,28 @@ import { fmtApy } from "../earn/fmt";
 import type { ShareData } from "../ShareSheet";
 import { AssetMark, Notice, Skeleton } from "../ui";
 import { RateNotice } from "../earn/RateNotice";
-import { fmtAmount, fmtUnits, isDanger, isLoopDanger, isWarn, PNL_TEXT, pnlPctText, pnlUsdText } from "./fmt";
+import { fmtAmount, fmtUnits, isDanger, POSITION_COLS, isLoopDanger, isWarn, PNL_TEXT, pnlPctText, pnlUsdText } from "./fmt";
 import { ManagePanel, type ManageTab } from "./ManagePanel";
 import { MoveNudge } from "./MoveNudge";
 import { MoveStrip, TrimNote } from "./MoveStrip";
 import { OrderStrip } from "./OrderStrip";
 
+/** One cell of the table: the column's label is the table's header row (App v2), so here it's for screen readers. */
 function Col({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
   return (
-    <div className={cn("flex flex-col items-end gap-[3px]", className)}>
-      <dt className="text-xs leading-4 font-medium text-ink-3">{label}</dt>
-      <dd className="num flex items-baseline gap-1.5 leading-[19px] whitespace-nowrap">{children}</dd>
+    <div className={cn("flex min-w-0 flex-col items-end", className)}>
+      <dt className="sr-only">{label}</dt>
+      <dd className="num flex flex-col items-end gap-0.5 leading-[19px] whitespace-nowrap">{children}</dd>
     </div>
   );
 }
 
+
 function TokenMark({ symbol, danger }: { symbol: string; danger: boolean }) {
-  if (!danger) return <AssetMark symbol={symbol} size={40} />;
+  if (!danger) return <AssetMark symbol={symbol} size={36} />;
   return (
-    <span className="flex size-10 shrink-0 items-center justify-center rounded-full border-[1.5px] border-down">
-      <AssetMark symbol={symbol} size={31} />
+    <span className="flex size-9 shrink-0 items-center justify-center rounded-full border-[1.5px] border-down">
+      <AssetMark symbol={symbol} size={28} />
     </span>
   );
 }
@@ -53,7 +55,7 @@ function LoopApy({ symbol, borrowApy, leverage }: { symbol: string; borrowApy: n
 function LoopRateNotice({ symbol, borrowApy, leverage, trail }: { symbol: string; borrowApy: number; leverage: number; trail: ReactNode }) {
   const { apy } = useNativeYield(symbol);
   if (!Number.isFinite(leverage)) return null;
-  return <RateNotice yieldApy={apy} borrowApy={borrowApy} lev={leverage} trail={trail} className="mt-3.5" />;
+  return <RateNotice yieldApy={apy} borrowApy={borrowApy} lev={leverage} trail={trail} className="mt-3 sm:ml-12" />;
 }
 
 /**
@@ -173,13 +175,11 @@ export const PositionRow = memo(function PositionRow({
       : dist !== null && !loop
         ? `${pctOff(Math.max(dist, 0))} from liquidation`
         : "Close to liquidation";
+  // The notice's action is a text link in the lead's colour (App v2), not a button of its own.
   const reduceButton = (
-    <button
-      type="button"
-      onClick={reduceRisk}
-      className="-my-[5px] h-7 rounded-full bg-ink px-3 text-xs font-semibold text-void transition-colors hover:bg-ink/90"
-    >
+    <button type="button" onClick={reduceRisk} className="flex items-center gap-0.5 text-[13px] leading-snug font-semibold text-down hover:underline">
       Reduce risk
+      <ChevronRight width={14} height={14} aria-hidden />
     </button>
   );
 
@@ -187,10 +187,16 @@ export const PositionRow = memo(function PositionRow({
     <article
       role="article"
       aria-label={current ? `${label} position` : `${label} position in ${placeOf(view.role)}`}
-      className={cn("rounded-[24px] border bg-panel px-4 py-4 sm:px-5 sm:py-[18px]", danger ? "border-down/30" : "border-line")}
+      // A row of the positions table (App v2): the list draws the hairlines between rows; no card of its own.
+      className="py-4"
     >
       {/* The chevron is the accessible control; the whole head is a mouse shortcut for it. */}
-      <div className={cn("flex items-center gap-3 sm:gap-4", !locked && "cursor-pointer")} onClick={toggle}>
+      <div
+        className={cn("flex items-center gap-3 sm:grid sm:gap-4", !locked && "cursor-pointer")}
+        style={{ gridTemplateColumns: loop ? POSITION_COLS.loop : POSITION_COLS.long }}
+        onClick={toggle}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-3">
         <TokenMark symbol={sym} danger={danger} />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
@@ -202,33 +208,34 @@ export const PositionRow = memo(function PositionRow({
             {!current && <span className="ml-2">In {placeOf(view.role)}</span>}
           </p>
         </div>
+        </div>
 
         {loop ? (
-          <dl className="hidden items-start gap-4 sm:flex">
-            <Col label="Net APY" className="min-w-[64px]">
+          <dl className="hidden sm:contents">
+            <Col label="Net APY">
               <span className="text-[15px] font-semibold">
                 <LoopApy symbol={sym} borrowApy={snap.borrowApy} leverage={metrics.leverage} />
               </span>
             </Col>
-            <Col label="Equity" className="min-w-[80px]">
+            <Col label="Equity">
               <span className="text-[15px] font-semibold">{fmtUsd(equityUsd, { cents: true })}</span>
             </Col>
-            <Col label="Earned" className="min-w-[120px]">
+            <Col label="Earned">
               {earnedValue}
             </Col>
-            <Col label="Liquidation rate" className="hidden min-w-[104px] md:flex">
+            <Col label="Liquidation rate">
               {liqValue}
             </Col>
           </dl>
         ) : (
-          <dl className="hidden items-start gap-4 sm:flex">
-            <Col label="Equity" className="min-w-[104px]">
+          <dl className="hidden sm:contents">
+            <Col label="Equity">
               <span className="text-[15px] font-semibold">{fmtUsd(equityUsd, { cents: true })}</span>
             </Col>
-            <Col label="P&L" className="min-w-[120px]">
+            <Col label="P&L">
               {pnlValue}
             </Col>
-            <Col label="Liquidation" className="hidden min-w-[104px] md:flex">
+            <Col label="Liquidation">
               {liqValue}
             </Col>
           </dl>
@@ -260,14 +267,14 @@ export const PositionRow = memo(function PositionRow({
             e.stopPropagation();
             toggle();
           }}
-          className="flex size-8 shrink-0 items-center justify-center rounded-full bg-raised text-ink-2 transition-colors hover:bg-chip hover:text-ink disabled:cursor-default disabled:opacity-40"
+          className="flex size-8 shrink-0 items-center justify-center justify-self-end rounded-full text-ink-3 transition-colors hover:bg-raised hover:text-ink disabled:cursor-default disabled:opacity-40"
         >
           <ChevronDown width={16} height={16} aria-hidden className={cn("transition-transform duration-200", open && "rotate-180")} />
         </button>
       </div>
 
       {danger ? (
-        <Notice tone="danger" icon={TriangleAlert} lead={dangerLead} className="mt-3.5" trail={reduceButton} />
+        <Notice tone="danger" icon={TriangleAlert} lead={dangerLead} className="mt-3 sm:ml-12" trail={reduceButton} />
       ) : (
         loop && <LoopRateNotice symbol={sym} borrowApy={snap.borrowApy} leverage={metrics.leverage} trail={reduceButton} />
       )}

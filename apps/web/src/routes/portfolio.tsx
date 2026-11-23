@@ -5,6 +5,7 @@ import { useCallback, useMemo, useState } from "react";
 import type { Hash } from "viem";
 import { MainnetPortfolio } from "../components/mainnet/MainnetViews";
 import { PermissionsStrip } from "../components/portfolio/Permissions";
+import { POSITION_COLS } from "../components/portfolio/fmt";
 import { PositionRow } from "../components/portfolio/PositionRow";
 import { ClosedNotice, ConnectCard, EmptyCard, NetworkCard, RowsSkeleton } from "../components/portfolio/states";
 import { Totals, TotalsSkeleton } from "../components/portfolio/Totals";
@@ -32,8 +33,8 @@ const somethingUnread = (ms: MarketViews[]) => ms.some((m) => m.unreadable.lengt
 
 /** Longs first, then Earn's yield loops. A group with no positions isn't shown. */
 const GROUPS = [
-  { label: "Longs", yield: false },
-  { label: "Earn", yield: true },
+  { label: "Longs", yield: false, cols: ["Equity", "P&L", "Liquidation"] },
+  { label: "Earn", yield: true, cols: ["Net APY", "Equity", "Earned", "Liquidation rate"] },
 ] as const;
 
 /** Mainnet is a read-only view; testnet is the full page. */
@@ -150,17 +151,31 @@ function Portfolio() {
           pnlStatus={pnlStatus}
           note={leftOut.length ? `Equity and exposure leave out ${leftOut.join(", ")}: no price right now.` : undefined}
         />
-        <div className="flex flex-col gap-3">
+        <div className="mt-4 flex flex-col gap-4">
           {GROUPS.map((g) => {
             const list = rows.filter((r) => isYieldMarket(r.symbol) === g.yield);
             if (!list.length) return null;
             return (
-              <section key={g.label} aria-labelledby={`group-${g.label}`} className="flex flex-col gap-3">
-                <h2 id={`group-${g.label}`} className="flex items-baseline gap-2 px-1 pt-3 text-sm">
-                  <span className="font-semibold text-ink-2">{g.label}</span>
-                  <span className="num font-medium text-ink-3">{list.length}</span>
+              <section key={g.label} aria-labelledby={`group-${g.label}`}>
+                <h2 id={`group-${g.label}`} className="sr-only">
+                  {g.label}
                 </h2>
-                <ul className="flex flex-col gap-3">
+                {/* One table per group (App v2): the column labels once, then hairline rows. */}
+                <div className="rounded-[24px] border border-line bg-panel px-4 pt-1.5 pb-1 shadow-card sm:px-5">
+                <div
+                  aria-hidden
+                  className="hidden items-center gap-4 border-b border-line py-3 text-[13px] font-medium text-ink-3 sm:grid"
+                  style={{ gridTemplateColumns: g.yield ? POSITION_COLS.loop : POSITION_COLS.long }}
+                >
+                  <span>{g.yield ? "Earn" : "Position"}</span>
+                  {g.cols.map((c) => (
+                    <span key={c} className="text-right">
+                      {c}
+                    </span>
+                  ))}
+                  <span />
+                </div>
+                <ul className="flex flex-col divide-y divide-line">
                   {list.map((r) => {
                     const b = basis[r.key];
                     return (
@@ -182,6 +197,7 @@ function Portfolio() {
                     );
                   })}
                 </ul>
+                </div>
               </section>
             );
           })}
@@ -190,7 +206,7 @@ function Portfolio() {
     );
 
   return (
-    <div className="mx-auto w-full max-w-[760px] pt-2 sm:pt-4">
+    <div className="mx-auto w-full max-w-[960px] pt-2 sm:pt-4">
       <h1 className="sr-only">Portfolio</h1>
       {closed && isConnected && <ClosedNotice {...closed} className="mb-5" />}
       {isConnected && status.kind === "ok" && <PermissionsStrip className="mb-5" />}

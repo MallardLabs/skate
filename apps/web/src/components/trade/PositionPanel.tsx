@@ -1,13 +1,13 @@
 import { toHuman, type IncreasePlan, type MarketSnapshot } from "@skate/sdk";
-import { ArrowUpRight, ChevronDown } from "lucide-react";
+import { ArrowUpRight, ChevronDown, X } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { cn } from "../../lib/cn";
-import { snapBorrowApr } from "../../lib/compare";
 import { fmtPct, fmtToken, fmtUsd } from "../../lib/format";
 import { isFixture } from "../../lib/funding";
 import { PayoffChart } from "../PayoffChart";
-import { FeesLabel, InfoTip, Segmented, Stat } from "../ui";
+import { HairRow } from "../Figures";
+import { FeesLabel, InfoTip, Segmented } from "../ui";
 import { EASE, fmtPct0, fmtPctTrim, holdCost, type CostCompare } from "./lib";
 
 /**
@@ -26,6 +26,10 @@ export function PositionPanel(p: {
   /** skate9's fee on each trade for whoever takes this one, in bps (0: none). */
   tradeFeeBps: number;
   cmp: CostCompare | null;
+  /** Where trims would start, when this market has them (TrimsRow). */
+  trims?: ReactNode;
+  /** Close the panel (the card's Details row opens it). */
+  onClose?: () => void;
   costOpen: boolean;
   onCostOpen: (open: boolean) => void;
   className?: string;
@@ -40,16 +44,26 @@ export function PositionPanel(p: {
   const swapFee = (swappedUsd * snap.swapFeeBps) / 10_000;
   const impact = Math.max(0, plan.preview.oracleDeviationBps - snap.swapFeeBps) / 10_000;
   const worst = toHuman(plan.preview.worstCaseSwapCost > 0n ? plan.preview.worstCaseSwapCost : 0n, dec);
-  const yearly = debtUsd * snapBorrowApr(snap);
   const skateFee = toHuman(plan.preview.skateFee ?? 0n, dec);
-  const health = met.healthFactor;
 
   return (
     <aside
       aria-label="Position preview"
-      className={cn("rounded-card border border-line bg-panel px-[22px] py-[18px] shadow-card", p.className)}
+      className={cn("rounded-card border border-line bg-panel px-[22px] py-5 shadow-card", p.className)}
     >
-      <h2 className="text-[15px] font-semibold">Payoff</h2>
+      <div className="flex items-center justify-between">
+        <h2 className="text-[15px] font-semibold">Payoff</h2>
+        {p.onClose && (
+          <button
+            type="button"
+            aria-label="Hide details"
+            onClick={p.onClose}
+            className="-m-1.5 flex size-8 items-center justify-center rounded-full text-ink-2 transition-colors hover:bg-raised hover:text-ink"
+          >
+            <X width={18} height={18} aria-hidden />
+          </button>
+        )}
+      </div>
       <PayoffChart
         className="mt-3"
         symbol={snap.market.symbol}
@@ -59,22 +73,15 @@ export function PositionPanel(p: {
         liqPrice={p.liqPrice}
         ghost={p.ghostLev !== undefined ? { leverage: p.ghostLev } : undefined}
       />
-      <div className="my-3 h-px bg-line" />
-      <dl
-        aria-busy={!p.current}
-        className={cn("grid grid-cols-2 gap-x-4 gap-y-3 transition-opacity duration-150", !p.current && "opacity-55")}
-      >
-        <Stat label="LTV" value={fmtPctTrim(met.ltv)} sub={`of ${fmtPctTrim(p.lltv)}`}>
-          <span aria-hidden className="relative mt-1 block h-1 rounded-full bg-chip">
-            <span className="absolute inset-y-0 left-0 rounded-full bg-ink transition-[width] duration-300" style={{ width: `${Math.min(met.ltv, 1) * 100}%` }} />
-            <span className="absolute -top-[3px] h-2.5 w-0.5 -translate-x-1/2 rounded-full bg-down" style={{ left: `${p.lltv * 100}%` }} />
-          </span>
-        </Stat>
-        <Stat label="Health" value={Number.isFinite(health) ? health.toFixed(2) : "—"} tone={health < 1.05 ? "down" : undefined} />
-        <Stat label="Debt" value={`${fmtToken(plan.preview.debt, dec, debtUsd < 10 ? 2 : 0)} ${snap.market.loan.symbol}`} />
-        <Stat label="Borrow APY" value={fmtPct(snap.borrowApy)} />
-        <Stat
-          label={
+      {/* Hairline rows (App v2): the card already shows liquidation, cost and health, so these are the rest. */}
+      <dl aria-busy={!p.current} className={cn("mt-4 border-t border-line transition-opacity duration-150", !p.current && "opacity-55")}>
+        <HairRow k="LTV" sub={`of ${fmtPctTrim(p.lltv)}`}>
+          {fmtPctTrim(met.ltv)}
+        </HairRow>
+        <HairRow k="Borrow APY">{fmtPct(snap.borrowApy)}</HairRow>
+        <HairRow k="Debt">{`${fmtToken(plan.preview.debt, dec, debtUsd < 10 ? 2 : 0)} ${snap.market.loan.symbol}`}</HairRow>
+        <HairRow
+          k={
             <FeesLabel
               parts={[
                 ["Swap", `${fmtUsd(swapFee, { cents: true })} (${fmtPct(snap.swapFeeBps / 10_000)})`],
@@ -82,26 +89,21 @@ export function PositionPanel(p: {
               ]}
             />
           }
-          value={fmtUsd(swapFee + skateFee, { cents: true })}
           sub={fmtPct((snap.swapFeeBps + p.tradeFeeBps) / 10_000)}
-        />
-        <Stat label="Price impact" value={fmtPct(impact)} />
-        <Stat
-          label="Max slippage"
-          value={`≤ ${fmtUsd(worst, { cents: worst < 100 })}`}
-          sub={equity > 0 ? `${fmtPctTrim(worst / equity)} of equity` : undefined}
-        />
-        <Stat
-          label="Net cost"
-          value={`${fmtUsd(yearly, { cents: yearly < 10 })}/yr`}
-          sub={equity > 0 ? fmtPctTrim(yearly / equity) : undefined}
-        />
+        >
+          {fmtUsd(swapFee + skateFee, { cents: true })}
+        </HairRow>
+        <HairRow k="Price impact">{fmtPct(impact)}</HairRow>
+        <HairRow k="Max slippage" sub={equity > 0 ? `${fmtPctTrim(worst / equity)} of equity` : undefined}>
+          {`≤ ${fmtUsd(worst, { cents: worst < 100 })}`}
+        </HairRow>
+        {p.trims && <div className="border-b border-line py-2.5 last:border-b-0">{p.trims}</div>}
+        <HairRow k="Borrowable">{fmtUsd(toHuman(snap.liquidity, dec), { compact: true, cents: toHuman(snap.liquidity, dec) < 100 })}</HairRow>
       </dl>
       {p.cmp && (
-        <>
-          <div className="my-3 h-px bg-line" />
+        <div className="mt-4">
           <CostPerYear cmp={p.cmp} equityUsd={p.current ? equity : p.equityUsd} open={p.costOpen} onOpen={p.onCostOpen} />
-        </>
+        </div>
       )}
     </aside>
   );
