@@ -97,10 +97,23 @@ describe("a keeper debt that can't be read (2026-10-24 #26)", () => {
 
   it('minds only the markets the rate keeper targets', () => {
     const env = { RATE_TARGETS: '{"cbBTC":0.05}' };
-    const cbBTC = { symbol: 'cbBTC', keeperDebt: usdg(500_000), supply: usdg(10_000_000) };
-    expect(trimsReserve(env, { markets: [cbBTC, { symbol: 'NVDA', keeperDebt: null, supply: 0n }] })).toBe(usdg(500_000));
+    const cbBTC = { key: 'cbBTC', keeperDebt: usdg(500_000), supply: usdg(10_000_000) };
+    expect(trimsReserve(env, { markets: [cbBTC, { key: 'NVDA', keeperDebt: null, supply: 0n }] })).toBe(usdg(500_000));
     expect(trimsReserve(env, { markets: [{ ...cbBTC, keeperDebt: null, supply: 0n }] })).toBeNull();
     expect(trimsReserve({ ...env, TRIMS_USDG_RESERVE: '1000' }, { markets: [{ ...cbBTC, keeperDebt: null, supply: 0n }] })).toBe(usdg(1_000));
+  });
+
+  it("keeps back for a market by its key, never for another on the same collateral, and for a mirrored market's repays", () => {
+    const nvda = { key: 'NVDA', keeperDebt: usdg(300_000), supply: usdg(10_000_000) };
+    const galaxy = { key: 'NVDA-galaxy', keeperDebt: usdg(80_000), supply: usdg(93_000) };
+    const thesis = { key: 'NVDA-thesis', keeperDebt: null, supply: 0n };
+    // NVDA's target is NVDA's alone: the curated markets on NVDA add nothing, and Thesis's unread debt doesn't matter.
+    expect(trimsReserve({ RATE_TARGETS: '{"NVDA":0.063}' }, { markets: [nvda, galaxy, thesis] })).toBe(usdg(300_000));
+    // A mirrored market keeps back what one run could repay there: its debt, or a tenth of its supply.
+    const mirrors = { RATE_TARGETS: '{"NVDA":0.063}', RATE_MIRRORS: JSON.stringify({ 'NVDA-galaxy': `0x${'f5'.repeat(32)}` }) };
+    expect(trimsReserve(mirrors, { markets: [nvda, galaxy, thesis] })).toBe(usdg(300_000) + usdg(9_300));
+    // An unread debt on a mirrored market keeps everything back.
+    expect(trimsReserve(mirrors, { markets: [nvda, { ...galaxy, keeperDebt: null }] })).toBeNull();
   });
 });
 

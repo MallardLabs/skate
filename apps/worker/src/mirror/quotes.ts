@@ -3,7 +3,7 @@
 // market's token would fill at, at two sizes, and copies the fit onto the router: the mid (mainnet's market price, which
 // keeps moving while a stock feed is frozen), each side's spread at zero size and its cost per dollar of size. Testnet
 // trades then cost what they would on mainnet.
-import { mirrorRouterAbi, ORACLE_PRICE_SCALE, oracleAbi, type SkateDeployment, type SkateMarket } from '@skate/sdk';
+import { marketKey, mirrorRouterAbi, ORACLE_PRICE_SCALE, oracleAbi, type SkateDeployment, type SkateMarket } from '@skate/sdk';
 import { createPublicClient, encodeFunctionData, erc20Abi, type Address, type PublicClient } from 'viem';
 import { base } from 'viem/chains';
 import type { Env } from '../env';
@@ -206,7 +206,10 @@ export async function runMirrorQuotes(
   const pk = normalizePrivateKey(env.KEEPER_PK);
   if (!router || !pk) return [];
   const { client, send } = chainSigningSender(env, keeperAccount(pk), BASE_SEPOLIA);
-  const ms = d.markets.filter((m) => m.mirror && !m.vault);
+  // The router quotes per token: markets on one collateral share its quote, set once.
+  const ms = d.markets
+    .filter((m) => m.mirror && !m.vault)
+    .filter((m, i, all) => all.findIndex((x) => x.collateral.address.toLowerCase() === m.collateral.address.toLowerCase()) === i);
   if (!ms.length) return [];
   const [block, current] = await Promise.all([
     client.getBlock(),
@@ -245,7 +248,7 @@ export async function runMirrorQuotes(
       q = { mid: price, buySpread: c.buySpread, sellSpread: c.sellSpread, buySlope: c.buySlope, sellSlope: c.sellSlope };
     }
     if (Date.now() > (opts.deadline ?? Infinity)) {
-      actions.push({ market: m.symbol, action: 'quote', error: 'out of time' });
+      actions.push({ market: marketKey(m), action: 'quote', error: 'out of time' });
       return done();
     }
     const data = encodeFunctionData({ abi: mirrorRouterAbi, functionName: 'setQuotes', args: [[m.collateral.address], [{ ...q, updatedAt: 0 }]] });
@@ -253,11 +256,11 @@ export async function runMirrorQuotes(
     const r = await client.waitForTransactionReceipt({ hash, timeout: receiptWait(RECEIPT_TIMEOUT_MS, opts.deadline) });
     actions.push(
       r.status === 'success'
-        ? { market: m.symbol, action: 'quote', txHash: hash, ...(note && { detail: note }) }
-        : { market: m.symbol, action: 'quote', error: `tx ${hash} reverted` },
+        ? { market: marketKey(m), action: 'quote', txHash: hash, ...(note && { detail: note }) }
+        : { market: marketKey(m), action: 'quote', error: `tx ${hash} reverted` },
     );
   } catch (err) {
-    actions.push({ market: m.symbol, action: 'quote', error: shortError(err) });
+    actions.push({ market: marketKey(m), action: 'quote', error: shortError(err) });
   }
   return done();
 }

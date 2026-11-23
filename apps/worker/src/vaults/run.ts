@@ -41,11 +41,17 @@ export function decideVaultRate(mainnetVsr: bigint, testnetVsr: bigint, maxVsr: 
   return { update: true, reason: 'rate changed' };
 }
 
-/** The deployment's vault markets that have a mainnet vault to follow, by symbol. */
+/**
+ * The deployment's vault markets that have a mainnet vault to follow, by symbol: each testnet vault once, however many
+ * markets (one per curator) take it as collateral.
+ */
 export function followedVaults(d: Pick<SkateDeployment, 'markets'>): { symbol: string; testnet: Address; mainnet: Address }[] {
+  const seen = new Set<string>();
   return d.markets.flatMap((m) => {
     const mainnet = m.vault ? MAINNET_VAULTS[m.symbol] : undefined;
-    return mainnet ? [{ symbol: m.symbol, testnet: m.collateral.address, mainnet }] : [];
+    if (!mainnet || seen.has(m.collateral.address.toLowerCase())) return [];
+    seen.add(m.collateral.address.toLowerCase());
+    return [{ symbol: m.symbol, testnet: m.collateral.address, mainnet }];
   });
 }
 

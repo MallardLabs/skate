@@ -9,9 +9,11 @@ KEEPER_PK=0x0000000000000000000000000000000000000000000000000000000000000000
 # FEED_CBBTC=0x...
 # FEED_SYRUPUSDG=0x...
 # FEED_USDG=0x...
-# Rate keeper: target borrow APY per market (JSON). Unset = off.
+# Rate keeper: target borrow APY per market key (JSON). Unset = off.
 # RATE_TARGETS={"cbBTC":0.049,"NVDA":0.063,"MSTR":0.075,"syrupUSDG":0.042,"spUSDG":0.031}
 # RATE_RAMP_UTILIZATION=0.92
+# Markets that copy a mainnet market's supply and borrow: market key -> Robinhood Chain mainnet Morpho market id.
+# RATE_MIRRORS={"NVDA-galaxy":"0xf5ff7d546af5e72f3912d2aa723088fd0bf66fddc158714995637714d9db6e4c","NVDA-thesis":"0xaa5c15428a5532e10f6ef598ff1bfcaffe41f3c3b37247399adb35a1cb5702e2"}
 # Testnet SkateMarketMaker; the keeper aligns its pools to the oracle after each price push:
 # MARKET_MAKER=0x...
 
@@ -23,3 +25,5 @@ KEEPER_PK=0x0000000000000000000000000000000000000000000000000000000000000000
 #     -d url=https://skate-worker.mallard.workers.dev/v1/alerts/telegram/webhook \
 #     -d secret_token=$TELEGRAM_WEBHOOK_SECRET -d 'allowed_updates=["message"]'
 # TELEGRAM_WEBHOOK_SECRET=...
+# "1": also hint at a cheaper market on the same collateral, weekly at most. Closing markets are always messaged.
+# ALERTS_MOVE_HINTS=1

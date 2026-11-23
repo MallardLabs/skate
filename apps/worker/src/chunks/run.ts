@@ -7,6 +7,7 @@ import {
   fillHeldForFeeRise,
   isPriced,
   liveOrdersAbiFor,
+  marketKey,
   marketLeg,
   marketQuoter,
   morphoAbi,
@@ -119,6 +120,7 @@ export const NO_ROUTE: SwapLeg = { target: zeroAddress, spender: zeroAddress, pr
 
 export interface ChunkAction {
   account: Address;
+  /** The market's key (marketKey): its symbol, or e.g. "NVDA-galaxy" where markets share a collateral. */
   symbol: string;
   action: 'filled' | 'expired' | 'waiting' | 'failed';
   chunk?: string;
@@ -290,7 +292,7 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
       return;
     }
     strike(backoff, t.key, now, true);
-    actions.push({ account: t.e.account, symbol: t.o.market.symbol, action: 'failed', chunk: t.chunk, reason: shortError(err) });
+    actions.push({ account: t.e.account, symbol: marketKey(t.o.market), action: 'failed', chunk: t.chunk, reason: shortError(err) });
   };
 
   // Past-deadline orders, the longest past it first, EXPIRIES_PER_RUN a run. Anyone may end them, and one costs little to
@@ -304,7 +306,7 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
     try {
       const txHash = await send(t.e.account, encodeFunctionData({ abi: accountAbi, functionName: 'expireOrder', args: [t.o.market.id] }), 'expire');
       delete backoff[t.key];
-      actions.push({ account: t.e.account, symbol: t.o.market.symbol, action: 'expired', chunk: t.chunk, txHash });
+      actions.push({ account: t.e.account, symbol: marketKey(t.o.market), action: 'expired', chunk: t.chunk, txHash });
     } catch (err) {
       failed(t, err);
     }
@@ -363,7 +365,7 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
         const tx = fillChunkTx(e.account, o.market, 0n, NO_ROUTE);
         const txHash = await send(tx.to, tx.data, 'fill');
         delete backoff[key];
-        actions.push({ account: e.account, symbol: o.market.symbol, action: 'expired', chunk: t.chunk, txHash, reason: ends });
+        actions.push({ account: e.account, symbol: marketKey(o.market), action: 'expired', chunk: t.chunk, txHash, reason: ends });
         continue;
       }
       // A market whose oracle or feed can't price it can't be bought on (its orders still end through NO_ROUTE above).
@@ -405,7 +407,7 @@ export async function runChunks(env: Env, opts: ChunksOptions = {}): Promise<Chu
       const txHash = await send(tx.to, tx.data, 'fill');
       fills.set(account, (fills.get(account) ?? 0) + 1);
       delete backoff[key];
-      actions.push({ account: e.account, symbol: o.market.symbol, action: 'filled', chunk: t.chunk, txHash });
+      actions.push({ account: e.account, symbol: marketKey(o.market), action: 'filled', chunk: t.chunk, txHash });
     } catch (err) {
       failed(t, err);
     }
@@ -430,7 +432,7 @@ function revertedWith(err: unknown, selector: Hex): boolean {
   return String((err as Error)?.message ?? err).toLowerCase().includes(selector);
 }
 
-const waiting = (t: Task, reason: string): ChunkAction => ({ account: t.e.account, symbol: t.o.market.symbol, action: 'waiting', chunk: t.chunk, reason });
+const waiting = (t: Task, reason: string): ChunkAction => ({ account: t.e.account, symbol: marketKey(t.o.market), action: 'waiting', chunk: t.chunk, reason });
 
 /** How long ahead the operator hears that the factory's holiday calendar runs out (v10's calendarEnd). */
 export const CALENDAR_WARN_S = 30 * 86_400;
@@ -502,7 +504,7 @@ function snapshots(client: PublicClient, d: SkateDeployment): (m: SkateMarket) =
     let p = memo.get(id);
     if (!p) {
       p = readMarketSnapshot(client, d, m).catch((err) => {
-        console.error(`[chunks] ${m.symbol} unreadable:`, shortError(err));
+        console.error(`[chunks] ${marketKey(m)} unreadable:`, shortError(err));
         if (!retried.has(id)) {
           retried.add(id);
           memo.delete(id);

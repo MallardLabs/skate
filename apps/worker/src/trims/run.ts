@@ -4,6 +4,7 @@ import {
   collateralValue,
   deployments,
   isPriced,
+  marketKey,
   morphoAbi,
   planTrim,
   preLiquidationAbi,
@@ -26,7 +27,7 @@ import { chainAlerts, chainSigningSender, chainStore, chainTag, ROBINHOOD_TESTNE
 import { alertOperator, eth, KEEPER_ETH_LOW_WEI, type OpsAlert } from '../keeper/ops';
 import { keeperAccount, normalizePrivateKey } from '../keeper/run';
 import { receiptWait, type Sender } from '../keeper/send';
-import { RATE_LIMITS, rateTargets, targetFor } from '../rates/config';
+import { mirrorFor, RATE_LIMITS, rateMirrors, rateTargets, targetFor, type RateMirrors } from '../rates/config';
 import { keeperStore, nextStart, pageOrder, rotateStart, type KeeperStore } from '../state';
 import type { TrimsRunAction, TrimsRunSummary } from '../types';
 import { redeemShares } from '../vaults/run';
@@ -229,8 +230,8 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   const snaps = read.snaps.filter((s, i): s is TrimSnap => {
     const reason = trimSkipReason(s, checked[i]);
     if (reason && reason !== 'no trims') {
-      console.warn(`${tag} ${s.market.symbol} left out: ${reason}`);
-      summary.skipped.push({ symbol: s.market.symbol, reason });
+      console.warn(`${tag} ${marketKey(s.market)} left out: ${reason}`);
+      summary.skipped.push({ symbol: marketKey(s.market), reason });
     }
     return reason === null;
   });
@@ -363,7 +364,7 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   const funded: Planned[] = [];
   for (const p of ready) {
     if (unfunded || available < p.plan.repaidAssets) {
-      act(p.account, p.snap.market.symbol, 'short', { reason: unfunded ?? 'keeper needs USDG' });
+      act(p.account, marketKey(p.snap.market), 'short', { reason: unfunded ?? 'keeper needs USDG' });
       continue;
     }
     available -= p.plan.repaidAssets;
@@ -373,7 +374,7 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
   const sent: { index: number; hash: Hex }[] = [];
   const approvedTo = funded.length ? await approveTrims(client, send, d, keeper.address, funded, end) : new Set<string>();
   for (const { snap, account, plan } of funded) {
-    const symbol = snap.market.symbol;
+    const symbol = marketKey(snap.market);
     if (Date.now() > end) {
       act(account, symbol, 'failed', { reason: 'out of time' });
       continue;
@@ -427,14 +428,14 @@ export async function runTrims(env: Env, opts: TrimsOptions = {}): Promise<Trims
     try {
       const r = await redeemShares(client, send, m.collateral.address, keeper.address);
       if (r.action === 'short') {
-        console.error(`${tag} ${m.symbol}: the vault can't pay out any of the keeper's ${r.shares} shares now; retrying next run`);
+        console.error(`${tag} ${marketKey(m)}: the vault can't pay out any of the keeper's ${r.shares} shares now; retrying next run`);
       } else if (r.action === 'sent') {
-        if (r.left > 0n) console.warn(`${tag} ${m.symbol}: redeemed ${r.redeemed} shares, ${r.left} left for later runs`);
+        if (r.left > 0n) console.warn(`${tag} ${marketKey(m)}: redeemed ${r.redeemed} shares, ${r.left} left for later runs`);
         const receipt = await client.waitForTransactionReceipt({ hash: r.hash, timeout: receiptWait(MIN_RECEIPT_WAIT_MS, opts.deadline) });
-        if (receipt.status !== 'success') console.error(`${tag} ${m.symbol}: redeem ${r.hash} reverted; retrying next run`);
+        if (receipt.status !== 'success') console.error(`${tag} ${marketKey(m)}: redeem ${r.hash} reverted; retrying next run`);
       }
     } catch (err) {
-      console.error(`${tag} ${m.symbol}: redeem failed (${shortError(err)}); retrying next run`);
+      console.error(`${tag} ${marketKey(m)}: redeem failed (${shortError(err)}); retrying next run`);
     }
   }
 
@@ -537,7 +538,7 @@ interface Funds {
    * Per market (deployment order): the keeper's own debt there and the market's supply, for the rate keeper's reserve;
    * the debt null where either read failed.
    */
-  markets: { symbol: string; keeperDebt: bigint | null; supply: bigint }[];
+  markets: { /** The market's key (marketKey). */ key: string; keeperDebt: bigint | null; supply: bigint }[];
   /** USDG the keeper's transactions still pending may yet pull (pendingPulls). */
   committed: bigint | null;
 }
@@ -564,9 +565,9 @@ async function readFunds(client: PublicClient, d: SkateDeployment, keeper: Addre
       const market = markets[i]!;
       const position = positions[i]!;
       // A failed item (or a failed aggregate3, which viem reports as every item failed) says nothing about the debt.
-      if (market.status !== 'success' || position.status !== 'success') return { symbol: m.symbol, keeperDebt: null, supply: 0n };
+      if (market.status !== 'success' || position.status !== 'success') return { key: marketKey(m), keeperDebt: null, supply: 0n };
       const [supply, , borrowAssets, borrowShares] = market.result;
-      return { symbol: m.symbol, keeperDebt: toAssetsUp(position.result[1], borrowAssets, borrowShares), supply };
+      return { key: marketKey(m), keeperDebt: toAssetsUp(position.result[1], borrowAssets, borrowShares), supply };
     }),
     committed,
   };
@@ -594,24 +595,31 @@ async function pendingPulls(client: PublicClient, d: SkateDeployment, keeper: Ad
 
 /**
  * The keeper's USDG the trims leave alone: TRIMS_USDG_RESERVE (whole tokens, at `loanDecimals`) when set; otherwise what one run of the
- * rate keeper could repay: per market it targets, the keeper's debt there or the most one run moves (a tenth of the
- * market's supply), whichever is less. Null when the debt on a market it targets couldn't be read: a failed read
- * mustn't shrink the reserve, so the run keeps all the USDG back.
+ * rate keeper could repay: per market it targets or mirrors (by key: NVDA's target isn't NVDA-galaxy's), the keeper's
+ * debt there or the most one run moves (a tenth of the market's supply), whichever is less. Null when the debt on such
+ * a market couldn't be read: a failed read mustn't shrink the reserve, so the run keeps all the USDG back.
  */
-export function trimsReserve(env: Pick<Env, 'TRIMS_USDG_RESERVE' | 'RATE_TARGETS'>, funds: Pick<Funds, 'markets'>, loanDecimals = 6): bigint | null {
+export function trimsReserve(
+  env: Pick<Env, 'TRIMS_USDG_RESERVE' | 'RATE_TARGETS' | 'RATE_MIRRORS'>,
+  funds: Pick<Funds, 'markets'>,
+  loanDecimals = 6,
+): bigint | null {
   const fixed = Number(env.TRIMS_USDG_RESERVE?.trim() || NaN);
   if (Number.isFinite(fixed) && fixed >= 0) return BigInt(Math.floor(fixed)) * 10n ** BigInt(loanDecimals);
   let targets: ReturnType<typeof rateTargets> = null;
+  let mirrors: RateMirrors = {};
   try {
     targets = rateTargets(env as Env);
+    mirrors = rateMirrors(env);
   } catch {
-    // A malformed RATE_TARGETS stops the rate keeper too: nothing to keep back for it.
+    // A malformed RATE_TARGETS or RATE_MIRRORS stops the rate keeper too: nothing to keep back for it.
+    return 0n;
   }
   if (!targets) return 0n;
   const step = BigInt(Math.round(RATE_LIMITS.maxStep * 1e6));
   let sum = 0n;
   for (const m of funds.markets) {
-    if (targetFor(targets, m.symbol) === null) continue;
+    if (targetFor(targets, m.key) === null && mirrorFor(mirrors, m.key) === null) continue;
     if (m.keeperDebt === null) return null;
     const most = (m.supply * step) / 1_000_000n;
     sum += m.keeperDebt < most ? m.keeperDebt : most;
@@ -624,8 +632,8 @@ async function readSnapshots(client: PublicClient, d: SkateDeployment, tag = '[t
   const results = await Promise.all(
     d.markets.map((m) =>
       readMarketSnapshot(client, d, m).catch((err) => {
-        console.error(`${tag} ${m.symbol} snapshot failed:`, shortError(err));
-        return m.symbol;
+        console.error(`${tag} ${marketKey(m)} snapshot failed:`, shortError(err));
+        return marketKey(m);
       }),
     ),
   );
@@ -756,10 +764,10 @@ async function syncTrims(
       const hash = await send(account, encodeFunctionData({ abi: accountAbi, functionName: 'syncTrims', args: [market.params] }), 'sync');
       synced[key] = now;
       count++;
-      console.log(`[trims] ${market.symbol} ${short(account)} asked to follow the trim listing: ${hash}`);
-      onSent(account, market.symbol);
+      console.log(`[trims] ${marketKey(market)} ${short(account)} asked to follow the trim listing: ${hash}`);
+      onSent(account, marketKey(market));
     } catch (err) {
-      console.error(`[trims] ${market.symbol} ${short(account)} sync failed:`, shortError(err));
+      console.error(`[trims] ${marketKey(market)} ${short(account)} sync failed:`, shortError(err));
     }
   }
   if (JSON.stringify(synced) !== before) await store.put(SYNCED_KEY, synced, 2 * 86_400);

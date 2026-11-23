@@ -65,7 +65,10 @@ export interface MarketRatesResponse {
   chainId: number;
   /** Unix ms, when the markets were read. */
   updatedAt: number;
-  /** Keyed by market symbol, as in the SDK deployment. A market whose read failed is left out. */
+  /**
+   * Keyed by market key, as in the SDK deployment (marketKey: "NVDA", "NVDA-galaxy"; the symbol for every market from
+   * before v12). A market whose read failed is left out.
+   */
   markets: Record<string, MarketRates>;
 }
 
@@ -221,6 +224,7 @@ export interface SessionStatus {
 export interface TrimsRunAction {
   /** The account, shortened (0x1234abcd). */
   account: string;
+  /** The market's key (marketKey: the symbol, or e.g. "NVDA-galaxy" where markets share a collateral). */
   symbol: string;
   /** 'short': it waits for USDG past what the rate keeper keeps. 'synced': the account was asked to follow the listing. */
   action: 'trimmed' | 'short' | 'failed' | 'synced';
@@ -255,7 +259,7 @@ export interface TrimsRunSummary {
    * Markets not trimmed this run, and why: snapshot failed, no oracle price, trims unknown, trim contract not pinned,
    * price paused, price unknown (the factory's open check couldn't be read).
    */
-  skipped: { symbol: string; reason: string }[];
+  skipped: { /** The market's key. */ symbol: string; reason: string }[];
   /** Set when the whole run was skipped or aborted. */
   error?: string;
 }
@@ -276,8 +280,10 @@ export interface RateKeeperStatus {
 export type RateAction = 'borrow' | 'repay' | 'hold';
 
 export interface RateMarketStatus {
-  /** Market symbol, e.g. "cbBTC". */
+  /** Market key, e.g. "cbBTC", "NVDA-galaxy" (the SDK's marketKey). */
   market: string;
+  /** The Robinhood Chain mainnet market whose supply and borrow it copies (RATE_MIRRORS); absent for none. */
+  mirror?: string;
   /** Borrow APY now (decimal, 0.055 = 5.5%), as the app shows it. */
   borrowApy: number;
   /** RATE_TARGETS entry; null = the keeper leaves this market alone. */
@@ -297,8 +303,15 @@ export interface RateMarketStatus {
 
 export type RateMove =
   | { market: string; action: 'borrow' | 'repay'; amount: number; txHash: string; borrowApy: number; expectedApy: number }
+  /**
+   * A mirrored market's step toward mainnet's supply and borrow. `amount` in whole tokens: the collateral's for
+   * 'collateral' and a collateral 'mint', the loan token's otherwise.
+   */
+  | { market: string; action: MirrorMoveAction; amount: number; txHash: string; mirror: true }
   | { market: string; action: 'hold'; reason: string; borrowApy: number }
   | { market: string; action: 'failed'; error: string };
+
+export type MirrorMoveAction = 'supply' | 'withdraw' | 'borrow' | 'repay' | 'collateral' | 'mint' | 'mint collateral';
 
 export interface RatesRunSummary {
   /** Unix ms. */

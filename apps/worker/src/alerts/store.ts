@@ -29,6 +29,11 @@ export interface Subscription extends LinkRequest {
   chatId: number;
   /** Markets whose position is below the threshold, and when the subscriber was last alerted about it (unix ms). */
   below: Record<string, number>;
+  /**
+   * Move nudges sent (rules.ts checkSubscription), when (unix ms): `closing:<market>` while that market stays delisted,
+   * `cheaper:<market>` for a week. Absent: none.
+   */
+  moved?: Record<string, number>;
   /** Sends in a row that failed (not blocked or gone), and when the next may be tried (unix ms). Absent after a success. */
   fails?: number;
   retryAt?: number;
@@ -107,6 +112,7 @@ export async function putSubscription(kv: AlertsKv, sub: Subscription, nowMs = D
     threshold: sub.threshold,
     chatId: sub.chatId,
     below: sub.below,
+    ...(sub.moved && Object.keys(sub.moved).length > 0 && { moved: sub.moved }),
     ...(sub.fails && { fails: sub.fails, retryAt: sub.retryAt }),
     touchedAt: nowMs,
     ...(sub.linkedAt !== undefined && { linkedAt: sub.linkedAt }),
@@ -145,7 +151,8 @@ export async function stillStored(kv: AlertsKv, listed: Subscription): Promise<b
     sub.linkedAt === listed.linkedAt &&
     sub.fails === listed.fails &&
     sub.retryAt === listed.retryAt &&
-    same(sub.below, listed.below)
+    same(sub.below, listed.below) &&
+    same(sub.moved ?? {}, listed.moved ?? {})
   );
 }
 
@@ -266,15 +273,24 @@ function toSubscription(v: unknown): Subscription | null {
   const o = v as Partial<Subscription>;
   if (!link || typeof o.chatId !== 'number') return null;
   const below = o.below && typeof o.below === 'object' ? o.below : {};
+  const moved = timestamps(o.moved);
   const failing = typeof o.fails === 'number' && o.fails > 0 && typeof o.retryAt === 'number';
   return {
     ...link,
     chatId: o.chatId,
     below,
+    ...(moved && { moved }),
     ...(failing && { fails: o.fails, retryAt: o.retryAt }),
     ...(typeof o.touchedAt === 'number' && { touchedAt: o.touchedAt }),
     ...(typeof o.linkedAt === 'number' && { linkedAt: o.linkedAt }),
   };
+}
+
+/** A stored `moved` map: its numeric entries, or undefined when it has none. */
+function timestamps(v: unknown): Record<string, number> | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const entries = Object.entries(v).filter(([, t]) => typeof t === 'number' && Number.isFinite(t));
+  return entries.length ? (Object.fromEntries(entries) as Record<string, number>) : undefined;
 }
 
 /** The cron's own state between runs. */

@@ -2,7 +2,7 @@
 // (contracts/script/BaseMirror.sol): feed rounds, the borrow rate (SkateMirrorIrm), the supplied and borrowed USDC
 // (from the keeper's own position, net of testers'), each B20 stock's multiplier, and the pools back to the oracle.
 // It signs on its own chain, so it runs beside the Robinhood keeper chain, under a lease of its own.
-import { deployments, morphoAbi, oracleAbi, accrue, toAssetsDown, toAssetsUp, ORACLE_PRICE_SCALE, type SkateDeployment, type SkateMarket } from '@skate/sdk';
+import { deployments, marketKey, morphoAbi, oracleAbi, accrue, toAssetsDown, toAssetsUp, ORACLE_PRICE_SCALE, type SkateDeployment, type SkateMarket } from '@skate/sdk';
 import { createPublicClient, encodeFunctionData, maxUint256, parseAbi, type Address, type Hex, type PrivateKeyAccount, type PublicClient } from 'viem';
 import { base } from 'viem/chains';
 import { cacheGet, cachePut } from '../cache';
@@ -147,10 +147,10 @@ async function readMainnet(urls: readonly string[], d: SkateDeployment, now: big
   const pick = <T>(get: (v: MainnetView) => T | undefined, key?: (value: T) => string) => agreedValue(views.map((v) => (v ? get(v) : undefined)), key);
   const markets = new Map<string, MainnetMarket>();
   for (const m of ms) {
-    markets.set(m.symbol, {
-      round: pick((v) => v.markets.get(m.symbol)?.round, roundKey),
-      totals: paramErrors.get(m.symbol) ?? pick((v) => v.markets.get(m.symbol)?.totals, totalsKey),
-      multiplier: m.b20 ? pick((v) => v.markets.get(m.symbol)?.multiplier) : null,
+    markets.set(marketKey(m), {
+      round: pick((v) => v.markets.get(marketKey(m))?.round, roundKey),
+      totals: paramErrors.get(marketKey(m)) ?? pick((v) => v.markets.get(marketKey(m))?.totals, totalsKey),
+      multiplier: m.b20 ? pick((v) => v.markets.get(marketKey(m))?.multiplier) : null,
     });
   }
   return { markets, loanRound: pick((v) => v.loanRound, roundKey) };
@@ -165,7 +165,7 @@ async function readParams(clients: PublicClient[], ms: SkateMarket[], morpho: Ad
       .map(async (m) => {
         const per = await Promise.allSettled(clients.map((c) => c.readContract({ address: morpho, abi: morphoAbi, functionName: 'idToMarketParams', args: [m.mirror!.marketId] })));
         const agreed = agreedValue(per.map((p) => (p.status === 'fulfilled' ? p.value : undefined)), (p) => p.join(':'));
-        if (agreed instanceof Error) errors.set(m.symbol, new Error(`market params: ${agreed.message}`));
+        if (agreed instanceof Error) errors.set(marketKey(m), new Error(`market params: ${agreed.message}`));
         else mainnetParams.set(m.mirror!.marketId, agreed);
       }),
   );
@@ -232,7 +232,7 @@ async function readView(client: PublicClient, d: SkateDeployment, blockNumber: b
       totals = { supply: accrued.totalSupplyAssets, borrow: accrued.totalBorrowAssets, rate: rate.result as bigint };
     }
     const mult = reads?.[i * 2 + 1];
-    view.markets.set(m.symbol, {
+    view.markets.set(marketKey(m), {
       ...(rounds[i] && { round: rounds[i] }),
       ...(totals && { totals }),
       ...(m.b20 && mult?.status === 'success' && { multiplier: mult.result as bigint }),
@@ -294,13 +294,13 @@ async function readTestnet(client: PublicClient, d: SkateDeployment, keeper: Add
     const at = 5 + i * 8;
     const f = results.slice(at, at + 8).find((r) => r.status !== 'success');
     if (f) {
-      failed.set(m.symbol, shortError(f.error));
+      failed.set(marketKey(m), shortError(f.error));
       return;
     }
     const t = reads[at + 2] as readonly bigint[];
     const rate = reads[at + 4] as bigint;
     const p = reads[at + 3] as readonly bigint[];
-    markets.set(m.symbol, {
+    markets.set(marketKey(m), {
       round: asRound(reads[at], reads[at + 1]),
       state: accrue({ totalSupplyAssets: t[0]!, totalSupplyShares: t[1]!, totalBorrowAssets: t[2]!, totalBorrowShares: t[3]!, lastUpdate: t[4]!, fee: t[5]! }, rate, now),
       rate,
@@ -375,13 +375,16 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
   }
   // A market whose testnet side couldn't be read sits this run out; the others go on.
   for (const [market, error] of test.failed) actions.push({ market, action: 'read', error: `testnet: ${error}` });
-  const ms = d.markets.filter((m) => m.mirror && test.markets.has(m.symbol));
+  const ms = d.markets.filter((m) => m.mirror && test.markets.has(marketKey(m)));
   const loan = d.markets[0]!.loan;
 
   // 1. Feed rounds, the loan token's too.
   const feeds: { market: string; feed: Address; mainnet: Round | Error; testnet: Round }[] = [
     { market: loan.symbol, feed: loan.feed, mainnet: main.loanRound, testnet: test.loanRound },
-    ...ms.map((m) => ({ market: m.symbol, feed: m.collateral.feed, mainnet: main.markets.get(m.symbol)!.round, testnet: test.markets.get(m.symbol)!.round })),
+    // Markets on one collateral share its feed: copied once, under the first market's key.
+    ...ms
+      .filter((m, i) => ms.findIndex((x) => x.collateral.feed.toLowerCase() === m.collateral.feed.toLowerCase()) === i)
+      .map((m) => ({ market: marketKey(m), feed: m.collateral.feed, mainnet: main.markets.get(marketKey(m))!.round, testnet: test.markets.get(marketKey(m))!.round })),
   ];
   for (const f of feeds) {
     if (f.mainnet instanceof Error) {
@@ -399,14 +402,14 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
 
   // 2. Borrow rates, all changed markets in one call. A market whose totals the mainnet RPCs don't agree on is left
   // as it is, its rate and position both.
-  const totals = (m: SkateMarket) => main.markets.get(m.symbol)!.totals;
+  const totals = (m: SkateMarket) => main.markets.get(marketKey(m))!.totals;
   for (const m of ms) {
     const t = totals(m);
-    if (t instanceof Error) actions.push({ market: m.symbol, action: 'rate', error: `mainnet totals: ${t.message}` });
+    if (t instanceof Error) actions.push({ market: marketKey(m), action: 'rate', error: `mainnet totals: ${t.message}` });
   }
   const changed = ms.filter((m) => {
     const t = totals(m);
-    return !(t instanceof Error) && rateDiffers(t.rate, test.markets.get(m.symbol)!.rate);
+    return !(t instanceof Error) && rateDiffers(t.rate, test.markets.get(marketKey(m))!.rate);
   });
   if (changed.length) {
     const rates = changed.map((m) => {
@@ -414,7 +417,7 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
       return r < test.maxRate ? r : test.maxRate;
     });
     await act(
-      changed.map((m) => m.symbol).join(','),
+      changed.map((m) => marketKey(m)).join(','),
       'rate',
       d.irm,
       encodeFunctionData({ abi: MIRROR_ABI, functionName: 'setRates', args: [changed.map(params), rates] }),
@@ -424,14 +427,14 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
 
   // 3. B20 multipliers.
   for (const m of ms) {
-    const want = main.markets.get(m.symbol)!.multiplier;
-    const have = test.markets.get(m.symbol)!.multiplier;
+    const want = main.markets.get(marketKey(m))!.multiplier;
+    const have = test.markets.get(marketKey(m))!.multiplier;
     if (want instanceof Error) {
-      actions.push({ market: m.symbol, action: 'multiplier', error: `mainnet multiplier: ${want.message}` });
+      actions.push({ market: marketKey(m), action: 'multiplier', error: `mainnet multiplier: ${want.message}` });
       continue;
     }
     if (!m.b20 || want == null || have == null || want === have) continue;
-    await act(m.symbol, 'multiplier', m.collateral.address, encodeFunctionData({ abi: MIRROR_ABI, functionName: 'updateMultiplier', args: [want] }), 'multiplier', String(want));
+    await act(marketKey(m), 'multiplier', m.collateral.address, encodeFunctionData({ abi: MIRROR_ABI, functionName: 'updateMultiplier', args: [want] }), 'multiplier', String(want));
   }
 
   // 4. Pools back to the oracle, as mainnet's arbitrageurs would.
@@ -461,7 +464,7 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
   };
   for (const m of ms) {
     const mm = totals(m);
-    const t = test.markets.get(m.symbol)!;
+    const t = test.markets.get(marketKey(m))!;
     if (mm instanceof Error) continue;
     const keeperSupply = toAssetsDown(t.supplyShares, t.state.totalSupplyAssets, t.state.totalSupplyShares);
     const keeperBorrow = toAssetsUp(t.borrowShares, t.state.totalBorrowAssets, t.state.totalBorrowShares);
@@ -474,14 +477,14 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
       loanDecimals: m.loan.decimals,
     });
     const mp = params(m);
-    if (plan.supply > 0n && (await haveLoan(m.symbol, plan.supply))) {
-      if (await act(m.symbol, 'supply', d.morpho, encodeFunctionData({ abi: morphoAbi, functionName: 'supply', args: [mp, plan.supply, 0n, keeper, '0x'] }), 'supply', String(plan.supply))) loanBalance -= plan.supply;
+    if (plan.supply > 0n && (await haveLoan(marketKey(m), plan.supply))) {
+      if (await act(marketKey(m), 'supply', d.morpho, encodeFunctionData({ abi: morphoAbi, functionName: 'supply', args: [mp, plan.supply, 0n, keeper, '0x'] }), 'supply', String(plan.supply))) loanBalance -= plan.supply;
     }
     if (plan.borrow < 0n) {
       const repay = -plan.borrow;
-      if (await haveLoan(m.symbol, repay + repay / 100n + 1n)) {
+      if (await haveLoan(marketKey(m), repay + repay / 100n + 1n)) {
         const args = plan.repayAll ? ([mp, 0n, t.borrowShares, keeper, '0x'] as const) : ([mp, repay, 0n, keeper, '0x'] as const);
-        if (await act(m.symbol, 'repay', d.morpho, encodeFunctionData({ abi: morphoAbi, functionName: 'repay', args }), 'repay', String(repay))) loanBalance -= repay;
+        if (await act(marketKey(m), 'repay', d.morpho, encodeFunctionData({ abi: morphoAbi, functionName: 'repay', args }), 'repay', String(repay))) loanBalance -= repay;
       }
     }
     if (plan.borrow > 0n) {
@@ -491,21 +494,21 @@ export async function runMirror(env: Env, d: SkateDeployment, opts: { deadline?:
         // sized at the old price lands at most a third over KEEPER_TOPUP_LTV_SHARE (a quarter of the way to
         // liquidation), under KEEPER_MAX_LTV_SHARE, and Morpho checks it at the new price.
         const amount = (plan.collateralValue * ORACLE_PRICE_SCALE * 101n) / (t.price * 100n) + 1n;
-        const minted = await act(m.symbol, 'mint collateral', m.collateral.address, encodeFunctionData({ abi: MIRROR_ABI, functionName: 'mint', args: [keeper, amount] }), 'mint', String(amount));
+        const minted = await act(marketKey(m), 'mint collateral', m.collateral.address, encodeFunctionData({ abi: MIRROR_ABI, functionName: 'mint', args: [keeper, amount] }), 'mint', String(amount));
         const approved =
           minted &&
           (t.collateralAllowance >= amount ||
-            (await act(m.symbol, 'approve collateral', m.collateral.address, encodeFunctionData({ abi: MIRROR_ABI, functionName: 'approve', args: [d.morpho, maxUint256] }), 'approve')));
+            (await act(marketKey(m), 'approve collateral', m.collateral.address, encodeFunctionData({ abi: MIRROR_ABI, functionName: 'approve', args: [d.morpho, maxUint256] }), 'approve')));
         const supplied =
           approved &&
-          (await act(m.symbol, 'collateral', d.morpho, encodeFunctionData({ abi: MIRROR_ABI, functionName: 'supplyCollateral', args: [mp, amount, keeper, '0x'] }), 'collateral', String(amount)));
+          (await act(marketKey(m), 'collateral', d.morpho, encodeFunctionData({ abi: MIRROR_ABI, functionName: 'supplyCollateral', args: [mp, amount, keeper, '0x'] }), 'collateral', String(amount)));
         if (!supplied) continue;
       }
-      if (await act(m.symbol, 'borrow', d.morpho, encodeFunctionData({ abi: MIRROR_ABI, functionName: 'borrow', args: [mp, plan.borrow, 0n, keeper, keeper] }), 'borrow', String(plan.borrow))) loanBalance += plan.borrow;
+      if (await act(marketKey(m), 'borrow', d.morpho, encodeFunctionData({ abi: MIRROR_ABI, functionName: 'borrow', args: [mp, plan.borrow, 0n, keeper, keeper] }), 'borrow', String(plan.borrow))) loanBalance += plan.borrow;
     }
     if (plan.supply < 0n) {
       const amount = -plan.supply;
-      if (await act(m.symbol, 'withdraw', d.morpho, encodeFunctionData({ abi: morphoAbi, functionName: 'withdraw', args: [mp, amount, 0n, keeper, keeper] }), 'withdraw', String(amount))) loanBalance += amount;
+      if (await act(marketKey(m), 'withdraw', d.morpho, encodeFunctionData({ abi: morphoAbi, functionName: 'withdraw', args: [mp, amount, 0n, keeper, keeper] }), 'withdraw', String(amount))) loanBalance += amount;
     }
   }
   return finish();

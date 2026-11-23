@@ -108,6 +108,12 @@ export const SUB_REFRESH_BEFORE_S = 7 * 24 * 3600;
 /** /status renews a subscription only when it was last written this long ago: at most one KV write a day per chat. */
 export const STATUS_RENEW_AFTER_S = 24 * 3600;
 
+/** A cheaper-market hint (ALERTS_MOVE_HINTS) for one position goes out at most this often. */
+export const CHEAPER_EVERY_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Whether subscribers also hear of cheaper markets for their borrows (ALERTS_MOVE_HINTS "1"); closing markets always. */
+export const moveHintsOn = (env: Pick<Env, 'ALERTS_MOVE_HINTS'>): boolean => env.ALERTS_MOVE_HINTS?.trim() === '1';
+
 /** While a position stays below its threshold, remind the subscriber this often. */
 export const REMIND_AFTER_MS = 4 * 60 * 60 * 1000;
 

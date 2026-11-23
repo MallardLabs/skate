@@ -2,12 +2,17 @@ import {
   accountAbi,
   deployments,
   isPriced,
+  marketKey,
+  marketLabel,
   morphoAbi,
   positionMetrics,
   predictAccount,
   readMarketSnapshot,
   readPosition,
+  samePair,
+  suggestMove,
   type MarketSnapshot,
+  type MoveSource,
   type SkateDeployment,
   type UserPosition,
 } from '@skate/sdk';
@@ -17,7 +22,7 @@ import { publicTransport } from '../http';
 import { keeperTransport, shortError } from '../keeper/chain';
 import { keeperChain, ROBINHOOD_TESTNET, type KeeperChain } from '../keeper/chains';
 import { ALERTS_CHAIN_ID, ALERTS_CHAIN_IDS } from './config';
-import type { PositionHealth } from './rules';
+import type { MoveNudge, PositionHealth } from './rules';
 
 /** Skate's Robinhood Chain testnet deployment in @skate/sdk; null until `pnpm sync-deployments` has picked it up. */
 export function alertsDeployment(): SkateDeployment | null {
@@ -104,15 +109,17 @@ export function holdersOf(d: Pick<SkateDeployment, 'accounts' | 'previousAccount
 export interface HealthReading {
   /** Per wallet, one entry for every market that could be read for all its holders, with or without a position. */
   byAddress: Map<Address, PositionHealth[]>;
-  /** For the run's log: market symbols and errors, no addresses. */
+  /** For the run's log: market keys and errors, no addresses. */
   errors: string[];
 }
 
 /**
  * Reads every market once, then each wallet's holders' positions in it (all through batched multicalls), and reports
  * per market the least healthy open position any holder has there, or a closed reading when none has one. A market
- * where any holder can't be read is left out, so its alert state is kept rather than reset. On a chain other than
- * Robinhood Chain testnet each reading's `key` names the chain, so its alert state never mixes with another chain's.
+ * where any holder can't be read is left out, so its alert state is kept rather than reset. Each reading's `key` is its
+ * market's key (several markets can share a collateral symbol), and on a chain other than Robinhood Chain testnet it
+ * names the chain too, so its alert state never mixes with another chain's. An open position also carries whether its
+ * market is listed and, when it is closing or another market on its collateral lends cheaper, where it could move.
  */
 export async function readHealth(
   client: PublicClient,
@@ -120,33 +127,50 @@ export async function readHealth(
   wallets: readonly Address[],
   chain: KeeperChain = ROBINHOOD_TESTNET,
 ): Promise<HealthReading> {
-  const keyed = (p: PositionHealth): PositionHealth => (chain.kvPrefix ? { ...p, key: `${chain.id}:${p.symbol}` } : p);
+  const keyed = (p: PositionHealth): PositionHealth => (chain.kvPrefix ? { ...p, key: `${chain.id}:${p.key ?? p.symbol}` } : p);
   const errors: string[] = [];
   const snapshots = await Promise.allSettled(d.markets.map((m) => readMarketSnapshot(client, d, m)));
   const snaps: MarketSnapshot[] = [];
   snapshots.forEach((r, i) => {
     // A market whose oracle or feed can't price it has no health to judge: left out like one that couldn't be read.
     if (r.status === 'fulfilled' && isPriced(r.value)) snaps.push(r.value);
-    else errors.push(`${d.markets[i]!.symbol}: ${r.status === 'rejected' ? shortError(r.reason) : 'no oracle price'}`);
+    else errors.push(`${marketKey(d.markets[i]!)}: ${r.status === 'rejected' ? shortError(r.reason) : 'no oracle price'}`);
   });
+  const sourceOf = moveSources(d);
 
   const byAddress = new Map<Address, PositionHealth[]>();
   await Promise.all(
     wallets.map(async (wallet) => {
       const holders = holdersOf(d, wallet);
-      const perMarket = await Promise.all(
-        snaps.map(async (snap): Promise<PositionHealth | null> => {
+      // Every holder's position on every market first, so a move nudge can count the current account's own position on
+      // its target (holdersOf puts that account first). Null where a holder couldn't be read.
+      const read = await Promise.all(
+        snaps.map(async (snap): Promise<UserPosition[] | null> => {
           const reads = await Promise.allSettled(holders.map((h) => readPosition(client, d, snap, h)));
           const failed = reads.find((r): r is PromiseRejectedResult => r.status === 'rejected');
           if (failed) {
-            errors.push(`${snap.market.symbol}: ${shortError(failed.reason)}`);
+            errors.push(`${marketKey(snap.market)}: ${shortError(failed.reason)}`);
             return null;
           }
-          const healths = reads.map((r) => toHealth(snap, (r as PromiseFulfilledResult<UserPosition>).value));
+          return reads.map((r) => (r as PromiseFulfilledResult<UserPosition>).value);
+        }),
+      );
+      const accountOn = (marketId: string): UserPosition | null | undefined => {
+        if (!d.accounts) return null;
+        const k = snaps.findIndex((x) => x.market.id.toLowerCase() === marketId.toLowerCase());
+        return k >= 0 ? read[k]?.[0] : undefined;
+      };
+      const perMarket = await Promise.all(
+        snaps.map(async (snap, k): Promise<PositionHealth | null> => {
+          const positions = read[k];
+          if (!positions) return null;
+          const healths = positions.map((p) => toHealth(snap, p));
           const open = healths.map((h, i) => ({ h, i })).filter(({ h }) => h.open);
           if (!open.length) return healths[0]!;
-          const { h, i } = open.reduce((a, b) => (b.h.healthFactor < a.h.healthFactor ? b : a));
+          const { h: least, i } = open.reduce((a, b) => (b.h.healthFactor < a.h.healthFactor ? b : a));
           const holder = holders[i]!;
+          const move = moveNudge(snap, snaps, positions[i]!, sourceOf(holder, wallet), accountOn);
+          const h = move ? { ...least, move } : least;
           if (holder === wallet || !Number.isFinite(h.healthFactor)) return h;
           if (snap.trims) return (await trimsAllowed(client, d, snap, holder, snap.trims.address)) ? { ...h, trimsAt: trimLine(snap) } : h;
           // Trims the snapshot couldn't read, or a contract the deployment doesn't pin yet (as after a retune), may
@@ -188,10 +212,55 @@ async function trimsAllowed(client: PublicClient, d: SkateDeployment, snap: Mark
   return !(off.status === 'fulfilled' && off.value);
 }
 
+/**
+ * Where the position on `from` could move (the SDK's suggestMove over the other markets read this run on its
+ * collateral): a closing market's best target, or one that lends meaningfully cheaper. `existing`: the owner's current
+ * account's own position on a target, which the move would merge with (its fit and pay-down count it). A closing market
+ * with no listed target still says it is closing. Undefined when there is nothing to say.
+ */
+export function moveNudge(
+  from: MarketSnapshot,
+  snaps: readonly MarketSnapshot[],
+  position: UserPosition,
+  source: MoveSource,
+  existing?: (marketId: string) => UserPosition | null | undefined,
+): MoveNudge | undefined {
+  const targets = snaps.filter((t) => t.market.id.toLowerCase() !== from.market.id.toLowerCase() && samePair(t.market, from.market));
+  const s = suggestMove({ from, position, targets, source, ...(existing && { existing }) });
+  if (s) return { reason: s.reason, to: marketLabel(s.to.market), saving: s.saving };
+  if (from.openCheck === 'unlisted' && position.collateral > 0n) return { reason: 'delisted', to: null, saving: 0 };
+  return undefined;
+}
+
+/**
+ * How a holder's position would move into the owner's current account: its own (the current account), its previous or
+ * an older account's, or the wallet's own Morpho position.
+ */
+function moveSources(d: Pick<SkateDeployment, 'accounts'>): (holder: Address, wallet: Address) => MoveSource {
+  const current = new Map<string, string>();
+  return (holder, wallet) => {
+    if (holder.toLowerCase() === wallet.toLowerCase()) return 'wallet';
+    if (!d.accounts) return 'previous';
+    let mine = current.get(wallet);
+    if (mine === undefined) current.set(wallet, (mine = predictAccount(d.accounts, wallet).toLowerCase()));
+    return holder.toLowerCase() === mine ? 'account' : 'previous';
+  };
+}
+
+/** The factory's listing as the snapshot's open check says it: undefined when that is unknown. */
+function listedOf(snap: MarketSnapshot): boolean | undefined {
+  if (snap.openCheck === 'unlisted') return false;
+  return snap.openCheck === null || snap.openCheck === 'unknown' ? undefined : true;
+}
+
 function toHealth(snap: MarketSnapshot, p: UserPosition): PositionHealth {
   const m = positionMetrics(snap.market, { collateral: p.collateral, debt: p.debt }, snap.oraclePrice);
+  const listed = listedOf(snap);
   return {
     symbol: snap.market.symbol,
+    label: marketLabel(snap.market),
+    key: marketKey(snap.market),
+    ...(listed !== undefined && { listed }),
     open: p.collateral > 0n || p.debt > 0n,
     healthFactor: m.healthFactor,
     leverage: m.leverage,
