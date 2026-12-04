@@ -5,7 +5,7 @@ import { FUNDING_API_URL, FUNDING_FIXTURE } from "./env";
 /** The worker's GET /v1/yields (apps/worker/src/types.ts): native yields of yield-bearing collateral, by market symbol. */
 interface YieldsResponse {
   updatedAt: number;
-  assets: Record<string, { apy: number; source: "mainnet-feed-30d" | "mainnet-vault-rate" | "fallback"; asOf: number }>;
+  assets: Record<string, { apy: number; source: "mainnet-feed-30d" | "mainnet-vault-rate" | "mainnet-feed-rounds" | "issuer-api" | "fallback"; asOf: number }>;
 }
 
 /**
