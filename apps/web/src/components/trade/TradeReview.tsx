@@ -83,7 +83,7 @@ export function TradeReview({
         {c && <HairRow size="lg" k="Fills">{t.route === "chunks" ? `${c.chunks} chunks, about ${c.minutes} min` : "Now"}</HairRow>}
       </dl>
       <div className="pt-2">
-        <ActionButton chainId={t.chainId} label={label} disabledReason={t.disabledReason} running={t.runner.running} onClick={onSubmit} />
+        <ActionButton chainId={t.chainId} label={label} disabledReason={t.disabledReason} running={t.runner.running} onClick={onSubmit} clearOnMount />
       </div>
     </div>
   );

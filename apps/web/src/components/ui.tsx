@@ -106,6 +106,7 @@ export function ActionButton({
   onClick,
   variant = "primary",
   className,
+  clearOnMount = false,
 }: {
   chainId: number;
   label: string;
@@ -114,11 +115,13 @@ export function ActionButton({
   onClick: () => void;
   variant?: "primary" | "danger";
   className?: string;
+  /** It arrives with a view the user just opened (Review): bring it clear of the phones' tab bar once it settles. */
+  clearOnMount?: boolean;
 }) {
   const { isConnected, chainId: walletChain } = useAccount();
   const { switchChain, isPending } = useSwitchChain();
   const button = useRef<HTMLButtonElement>(null);
-  useClearOfTabBar(button);
+  useClearOfTabBar(button, clearOnMount);
   const cls = buttonClass(variant, "lg", cn("w-full", className));
   const text = (t: string) => (
     <AnimatePresence mode="popLayout" initial={false}>
