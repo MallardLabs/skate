@@ -26,7 +26,7 @@ import { MAINNET_EXPLORER, MAINNET_FEEDS, MAINNET_USDG_FEED, MAINNET_VAULTS, RAT
 /* ---------- Reference data (addresses live in reference.ts) ---------- */
 
 /** USDG on each side of the market maker's full-range position (contracts/script/SkateSystem.sol). */
-const POOL_DEPTH_USD: Record<string, number> = { cbBTC: 10e6, NVDA: 10e6, MSTR: 5e6, syrupUSDG: 350e6 };
+const POOL_DEPTH_USD: Record<string, number> = { cbBTC: 10e6, NVDA: 10e6, MSTR: 5e6, syrupUSDG: 350e6, mGLO: 350e6, sUSDe: 350e6 };
 
 /** The mainnet pool each testnet pool copies (docs/robinhood-chain.md, "Mainnet DEX depth"). */
 const POOL_MAINNET: Record<string, string> = {
@@ -34,6 +34,8 @@ const POOL_MAINNET: Record<string, string> = {
   NVDA: "Mainnet's deepest is v3, 0.05%",
   MSTR: "Mainnet's v4 pools beat its 1% v3 pool",
   syrupUSDG: "Same as mainnet's v4 pool",
+  mGLO: "Mainnet has no mGLO pool; this copies syrupUSDG's",
+  sUSDe: "Testnet only; this copies syrupUSDG's",
 };
 
 type Source = { label: string; href: string } | { label: string; internal: "mstr" };
@@ -71,6 +73,16 @@ const WHY: Record<string, { confidence: string; body: string; sources: Source[] 
     confidence: "High",
     body: "The same market runs on Robinhood mainnet: $8.2M borrowed at 3.12% over 30 days, at 90% utilization.",
     sources: [{ label: "Morpho spUSDG/USDG", href: SRC.morphoRhSpUsdg }],
+  },
+  mGLO: {
+    confidence: "High",
+    body: "The same market runs on Robinhood mainnet: 5.5% on 2026-12-04.",
+    sources: [{ label: "Morpho mGLO/USDG", href: SRC.morphoRhMglo }],
+  },
+  sUSDe: {
+    confidence: "Low",
+    body: "Robinhood has no sUSDe market, only plain USDe. We take that market's rate: 4.3% on 2026-12-04.",
+    sources: [{ label: "Morpho USDe/USDG", href: SRC.morphoRhUsde }],
   },
 };
 

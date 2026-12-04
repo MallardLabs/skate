@@ -275,7 +275,7 @@ const FAQ = [
   ],
   [
     "How does Earn work?",
-    "It loops spUSDG, Spark's savings dollar: borrow USDG against it and deposit that into Spark's vault too, in one transaction. It goes in and out through the vault at its rate, with no pool. It beats holding while the borrow rate stays below the savings rate. The risk: a borrow rate past break-even loses money.",
+    "It loops a dollar that earns: borrow USDG against it and buy more of it, in one transaction. There is a strategy for each token: Spark's spUSDG, Maple's syrupUSDG, Midas's mGLO and Ethena's sUSDe. spUSDG goes in and out through Spark's vault at its rate; the others trade through a pool. A loop beats holding while the borrow rate stays below the token's yield. The risk: a borrow rate past break-even loses money.",
   ],
   ["Why do stock prices gap?", "Stock feeds follow market hours. Over a weekend the price stands still, then can jump at the open."],
   [

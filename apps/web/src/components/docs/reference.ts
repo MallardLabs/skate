@@ -36,6 +36,8 @@ export const SRC = {
   morphoRhNvda: MORPHO_RH("0x8b16891f032a93b771347c9cb470a780e6699dd701553d3402aa3cdba6189c3e"),
   morphoRhSyrup: MORPHO_RH("0x919a9b6b94dae7c86620eaf7a08e597aae8a4c3a9e9c7671771fbaf62b6b61c7"),
   morphoRhSpUsdg: MORPHO_RH("0x0309c02dabf0be02682af1a2bde9a457f4df0f0b6bc889cde3f948e5315e4114"),
+  morphoRhMglo: MORPHO_RH("0x93ed7865910b09f5a2e0dbfd4670c2d3bc1da9647f7c68e7975f37f497898cdb"),
+  morphoRhUsde: MORPHO_RH("0xc845da65a020ddca5f132efa8fea79676d8edfdea504226a4c01e7a9e34cddd6"),
   kamino: "https://app.kamino.finance/",
   jupiter: "https://jup.ag/lend/borrow",
   spark: "https://app.spark.fi/",
