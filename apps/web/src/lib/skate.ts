@@ -118,7 +118,10 @@ export const MARKET_META: Record<string, { name: string; fullName?: string; kind
   MSFTc: { name: "Microsoft", kind: "stock" },
   deSPXA: { name: "S&P 500", fullName: "S&P 500 DeFi (Centrifuge)", kind: "stock", issuer: "Centrifuge", index: true },
   spUSDG: { name: "Spark Savings USDG", kind: "yield", issuer: "Spark" },
-  syrupUSDG: { name: "Syrup USDG", kind: "yield", issuer: "Maple", retired: true },
+  // Each loops against USDG on Earn. Whether one takes new loops is the account factory's listing (isOpenForNew).
+  syrupUSDG: { name: "Syrup USDG", kind: "yield", issuer: "Maple" },
+  mGLO: { name: "Midas Fasanara Global Open", kind: "yield", issuer: "Midas" },
+  sUSDe: { name: "Ethena Staked USDe", kind: "yield", issuer: "Ethena" },
   ...(ENABLE_LAB && { LAB: { name: "Liquidation Lab", kind: "crypto" as const } }),
 };
 export const MARKET_ORDER = [
@@ -126,6 +129,8 @@ export const MARKET_ORDER = [
   "cbBTC",
   "spUSDG",
   "syrupUSDG",
+  "mGLO",
+  "sUSDe",
   "TSLA",
   "WETH",
   "AAPL",

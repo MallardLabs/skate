@@ -14,6 +14,7 @@ export function EarnWidget({
   t,
   view,
   onView,
+  picker,
   markets,
   snaps,
   yields,
@@ -22,6 +23,8 @@ export function EarnWidget({
   t: Trade;
   view: WidgetView;
   onView: (v: WidgetView) => void;
+  /** The card's own market picker: phones only, where the strategy chips scroll out of view. */
+  picker: boolean;
   markets: SkateMarket[];
   snaps: Record<string, MarketSnapshot> | undefined;
   yields: (symbol: string) => NativeYield;
@@ -50,7 +53,7 @@ export function EarnWidget({
   const apy = yields(t.market.symbol).apy;
 
   let content: ReactNode;
-  if (view === "picker")
+  if (view === "picker" && picker)
     content = (
       <YieldPicker
         markets={markets}
@@ -103,7 +106,7 @@ export function EarnWidget({
         t={t}
         yieldApy={apy}
         pillRef={pill}
-        onPick={() => onView("picker")}
+        onPick={picker ? () => onView("picker") : undefined}
         onReview={() => onView("review")}
         onShowTx={() => onView("tx")}
       />

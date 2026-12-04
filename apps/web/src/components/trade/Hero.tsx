@@ -217,16 +217,16 @@ const LINE =
 
 /**
  * "Earn 8.2% on USDG at 5×": Earn's headline, on the Earn page and as the Trade hero's second phase. Without `lev`
- * (a plain deposit, no loop): "Earn 3.6% on USDG".
+ * (a plain deposit, no loop): "Earn 3.6% on USDG". `upTo` quotes the best of several: "Earn up to 9.6% on USDG".
  */
-export function EarnLine({ apy, lev }: { apy: number; lev?: number }) {
+export function EarnLine({ apy, lev, upTo }: { apy: number; lev?: number; upTo?: boolean }) {
   const pct = fmtApy(apy);
   const levText = lev === undefined ? null : fmtLevShort(lev);
   return (
     <m.div aria-hidden initial="enter" animate="center" exit="exit" className={LINE}>
       <span className="inline-flex items-center gap-2 sm:gap-3">
         <Piece i={0}>
-          <span className="text-ink/72">Earn</span>
+          <span className="whitespace-nowrap text-ink/72">{upTo ? "Earn up to" : "Earn"}</span>
         </Piece>
         <Piece i={1}>
           <Reel id={pct} delay={0}>

@@ -8,8 +8,12 @@ interface YieldsResponse {
   assets: Record<string, { apy: number; source: "mainnet-feed-30d" | "mainnet-vault-rate" | "fallback"; asOf: number }>;
 }
 
-/** Native yields when the worker can't be reached: Spark's savings rate (2026-10-19) and syrupUSDG's 30 days (docs/rates.md). */
-const FALLBACK_YIELDS: Record<string, number> = { spUSDG: 0.038, syrupUSDG: 0.05 };
+/**
+ * Native yields when the worker can't be reached: Spark's savings rate (2026-10-19) and syrupUSDG's 30 days
+ * (docs/rates.md); sUSDe's 30 days from DefiLlama (2026-12-04). mGLO's is an estimate, above the 5.5% its mainnet
+ * Morpho market charges to borrow against it (docs/rates.md), until the worker reports one.
+ */
+const FALLBACK_YIELDS: Record<string, number> = { spUSDG: 0.038, syrupUSDG: 0.05, sUSDe: 0.051, mGLO: 0.065 };
 const fallbackYield = (symbol: string) => FALLBACK_YIELDS[symbol] ?? FALLBACK_YIELDS.spUSDG!;
 
 async function fetchYields(signal: AbortSignal): Promise<YieldsResponse> {
