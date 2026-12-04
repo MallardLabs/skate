@@ -101,7 +101,7 @@ function Faucet() {
           <Link
             to="/"
             aria-label="Back to trade"
-            className="flex size-9 shrink-0 items-center justify-center rounded-full bg-raised text-ink transition-colors hover:bg-chip"
+            className="hit pointer-coarse:relative flex size-9 shrink-0 items-center justify-center rounded-full bg-raised text-ink transition-colors hover:bg-chip"
           >
             <ArrowLeft width={18} height={18} aria-hidden />
           </Link>
@@ -162,7 +162,7 @@ function TokenRow({
   const amount = drip !== undefined ? fmtToken(drip, token.decimals) : null;
   const busy = tx.status === "wallet" || tx.status === "pending";
   const href = minted && tx.hash ? explorerTxUrl(chainId, tx.hash) : null;
-  const pill = "flex h-[33px] shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-semibold whitespace-nowrap";
+  const pill = "hit-y pointer-coarse:relative flex h-[33px] shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-semibold whitespace-nowrap";
   // A status, so plain text with a check (no capsule).
   const mintedText = "flex h-[33px] shrink-0 items-center gap-1.5 px-1 text-[13px] font-semibold whitespace-nowrap text-ink-2";
 

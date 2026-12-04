@@ -103,7 +103,7 @@ export function DepositTile({ t }: { t: Trade }) {
               aria-label={`Use full balance of ${token.symbol}`}
               disabled={balance === 0n}
               onClick={() => t.setAmount(fmtToken(balance, token.decimals, token.decimals).replace(/,/g, ""))}
-              className="rounded-md bg-chip px-[7px] py-0.5 text-xs font-semibold text-ink transition-colors hover:bg-chip-hover disabled:text-ink-3"
+              className="hit pointer-coarse:relative rounded-md bg-chip px-[7px] py-0.5 text-xs font-semibold text-ink transition-colors hover:bg-chip-hover disabled:text-ink-3"
             >
               Max
             </button>

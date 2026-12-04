@@ -27,7 +27,7 @@ export function NudgeLine({
       <button
         type="button"
         onClick={onMove}
-        className="h-7 shrink-0 rounded-full bg-ink px-3 text-xs font-semibold text-void transition-colors hover:bg-ink/90"
+        className="hit-y pointer-coarse:relative h-7 shrink-0 rounded-full bg-ink px-3 text-xs font-semibold text-void transition-colors hover:bg-ink/90"
       >
         Move
       </button>

@@ -264,7 +264,7 @@ export function MainnetTrade() {
   if (lost) return <Failed retry={() => void q.refetch()} title={`Couldn't read ${mainnetLabel(lost.market)}`} body="Its price or rate isn't available right now." />;
   if (!q.data || !snap) {
     const first = seen?.[0];
-    const hero = seen && first ? <Hero items={seen} locked={undefined} symbol={first.symbol} reserve={false} earn={null} /> : undefined;
+    const hero = seen && first ? <Hero items={seen} locked={undefined} symbol={first.symbol} reserve={false} earn={null} earnRow={false} /> : undefined;
     return <Loading hero={hero} />;
   }
   return (
@@ -406,7 +406,7 @@ function TradeView({
   ) : null;
 
   return (
-    <Stage hero={<Hero items={items} locked={locked} symbol={sym} reserve={items.length === 0 && funding.isPending} earn={null} />} widget={widget} panel={panel} />
+    <Stage hero={<Hero items={items} locked={locked} symbol={sym} reserve={items.length === 0 && funding.isPending} earn={null} earnRow={false} />} widget={widget} panel={panel} />
   );
 }
 

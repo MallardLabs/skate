@@ -158,7 +158,7 @@ export function TxView({
           type="button"
           aria-label="Back"
           onClick={onBack}
-          className="flex size-9 shrink-0 items-center justify-center rounded-full bg-raised transition-colors hover:bg-chip"
+          className="hit pointer-coarse:relative flex size-9 shrink-0 items-center justify-center rounded-full bg-raised transition-colors hover:bg-chip"
         >
           <ArrowLeft width={18} height={18} aria-hidden />
         </button>

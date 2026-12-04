@@ -59,6 +59,7 @@ export const Hero = memo(function Hero({
   symbol,
   reserve,
   earn: givenEarn,
+  earnRow,
 }: {
   items: HeroItem[];
   /** The user's own market and leverage, compared with the cheapest perp. `null` (with an amount) hides the reels. */
@@ -69,6 +70,11 @@ export const Hero = memo(function Hero({
   reserve: boolean;
   /** Earn's headline, for the second phase. null or a non-positive rate: longs only. */
   earn?: EarnHeadline | null;
+  /**
+   * The network lists a yield market, so the "Explore Earn" row has its place from the first paint (known from the
+   * deployment, not from loaded data): the widget never moves when Earn's numbers land, nor on a network without one.
+   */
+  earnRow: boolean;
 }) {
   // Both may be the last values seen, read back from localStorage for the first paint: only reels and an Earn line of
   // the app's own shape render, never one that throws mid-render (2026-10-29 final F-08).
@@ -145,7 +151,7 @@ export const Hero = memo(function Hero({
       ) : (
         reserve && <div aria-hidden className="h-[106px] sm:h-[72px]" />
       )}
-      {earn && earn.apy > 0 && (
+      {earnRow && (
         // Earn's way in, shown with its phase. The row keeps its height either way, so the widget never jumps.
         <m.div className="flex h-5 items-center" initial={false} animate={{ opacity: earnShown ? 1 : 0 }} transition={{ duration: 0.3 }} inert={!earnShown}>
           <Link to="/earn" className="inline-flex items-center gap-1 text-sm font-medium text-ink-2 transition-colors hover:text-ink">

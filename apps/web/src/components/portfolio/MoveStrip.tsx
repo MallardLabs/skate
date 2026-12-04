@@ -183,7 +183,7 @@ export function MoveStrip({ view, onOtherMarket }: { view: PositionView; onOther
         <button
           type="button"
           onClick={() => onOtherMarket?.()}
-          className="h-7 shrink-0 rounded-full border border-line-strong px-3 text-xs font-semibold text-ink-2 transition-colors hover:text-ink"
+          className="hit-y pointer-coarse:relative h-7 shrink-0 rounded-full border border-line-strong px-3 text-xs font-semibold text-ink-2 transition-colors hover:text-ink"
         >
           Other market
         </button>
@@ -192,7 +192,7 @@ export function MoveStrip({ view, onOtherMarket }: { view: PositionView; onOther
         type="button"
         onClick={() => void move()}
         disabled={!!active || !terms || !!terms.blocked || (!fromOld && !wallet.data)}
-        className="h-7 shrink-0 rounded-full bg-ink px-3 text-xs font-semibold text-void transition-colors hover:bg-ink/90 disabled:opacity-60"
+        className="hit-y pointer-coarse:relative h-7 shrink-0 rounded-full bg-ink px-3 text-xs font-semibold text-void transition-colors hover:bg-ink/90 disabled:opacity-60"
       >
         {label}
       </button>

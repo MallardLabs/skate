@@ -90,7 +90,7 @@ export function PayoffColumn({
             type="button"
             onClick={onShare}
             aria-label={`Share ${symbol} position`}
-            className="-my-1 inline-flex h-7 items-center gap-1.5 rounded-full border border-line px-2.5 text-xs font-semibold text-ink-2 transition-colors hover:bg-raised hover:text-ink"
+            className="hit-y pointer-coarse:relative -my-1 inline-flex h-7 items-center gap-1.5 rounded-full border border-line px-2.5 text-xs font-semibold text-ink-2 transition-colors hover:bg-raised hover:text-ink"
           >
             <Share2 width={13} height={13} aria-hidden />
             Share

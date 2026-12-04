@@ -256,7 +256,7 @@ function Tour() {
           type="button"
           onClick={closeOnboarding}
           aria-label="Close"
-          className="absolute top-[18px] right-[18px] flex size-9 items-center justify-center rounded-full bg-void/40 text-ink-2 backdrop-blur-sm transition-colors hover:text-ink sm:hidden"
+          className="hit absolute top-[18px] right-[18px] flex size-9 items-center justify-center rounded-full bg-void/40 text-ink-2 backdrop-blur-sm transition-colors hover:text-ink sm:hidden"
         >
           <X width={18} height={18} aria-hidden />
         </button>

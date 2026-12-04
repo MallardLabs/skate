@@ -148,7 +148,7 @@ export function ShareSheet({ open, onClose, data }: { open: boolean; onClose: ()
           type="button"
           onClick={onClose}
           aria-label="Close"
-          className="flex size-8 items-center justify-center rounded-full bg-raised text-ink-2 transition-colors hover:bg-chip hover:text-ink"
+          className="hit pointer-coarse:relative flex size-8 items-center justify-center rounded-full bg-raised text-ink-2 transition-colors hover:bg-chip hover:text-ink"
         >
           <X width={16} height={16} aria-hidden />
         </button>

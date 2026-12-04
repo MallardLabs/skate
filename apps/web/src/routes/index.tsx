@@ -56,7 +56,8 @@ function TradeMarket({ market, markets, onSelect }: { market: SkateMarket; marke
   const t = useTrade(market);
   const snaps = useSnapshots();
   const funding = useFunding();
-  const { chainId } = useNetwork();
+  const { chainId, deployment } = useNetwork();
+  const hasEarn = useMemo(() => !!deployment?.markets.some((x) => isYieldMarket(x.symbol)), [deployment]);
   const edgeRates = useMarketRates();
   const earnLive = useEarnHeadline();
   const desktop = useMedia("(min-width: 1024px)");
@@ -103,7 +104,14 @@ function TradeMarket({ market, markets, onSelect }: { market: SkateMarket; marke
 
   return (
     <div className="flex flex-col items-center gap-5 pt-1 sm:gap-6">
-      <Hero items={hero} locked={locked} symbol={market.symbol} reserve={hero.length === 0 && (funding.isPending || snaps.isPending)} earn={earn} />
+      <Hero
+        items={hero}
+        locked={locked}
+        symbol={market.symbol}
+        reserve={hero.length === 0 && (funding.isPending || snaps.isPending)}
+        earn={earn}
+        earnRow={hasEarn}
+      />
       <div className="relative flex w-full flex-col items-center gap-4 lg:flex-row lg:items-start lg:justify-center">
         <m.div
           layout="position"

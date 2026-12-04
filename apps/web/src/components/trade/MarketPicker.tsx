@@ -3,6 +3,7 @@ import { ArrowDownWideNarrow, ArrowLeft, Search } from "lucide-react";
 import { m } from "motion/react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { cn } from "../../lib/cn";
+import { TABBAR_GAP, tabBarReach } from "../../lib/tabBar";
 import { fmtLev, fmtPrice, fmtUsd } from "../../lib/format";
 import { FUNDING_ASSET, marketMeta, type MarketKind } from "../../lib/skate";
 import { AssetMark, Segmented } from "../ui";
@@ -107,6 +108,21 @@ export function MarketPicker({
   const list = useRef<HTMLUListElement>(null);
   // The bottom fade only when there's more to scroll to.
   const [scrolls, setScrolls] = useState(false);
+  // Phones: the list ends above the tab bar (scrolling inside), so no row sits under it; never under three rows' height.
+  const [fit, setFit] = useState<number | null>(null);
+  useEffect(() => {
+    const ul = list.current;
+    if (!ul) return;
+    const measure = () => {
+      const reach = tabBarReach();
+      // The card's bottom padding and border sit under the list.
+      const room = window.innerHeight - reach - TABBAR_GAP - 18 - ul.getBoundingClientRect().top;
+      setFit(reach ? Math.max(Math.floor(room), 186) : null);
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
   useEffect(() => {
     const ul = list.current;
     if (!ul) return;
@@ -151,7 +167,7 @@ export function MarketPicker({
           type="button"
           aria-label="Back"
           onClick={onBack}
-          className="flex size-9 shrink-0 items-center justify-center rounded-full bg-raised transition-colors hover:bg-chip"
+          className="hit pointer-coarse:relative flex size-9 shrink-0 items-center justify-center rounded-full bg-raised transition-colors hover:bg-chip"
         >
           <ArrowLeft width={18} height={18} aria-hidden />
         </button>
@@ -184,7 +200,7 @@ export function MarketPicker({
               onSelect(active.key);
             }
           }}
-          className="min-w-0 flex-1 bg-transparent text-[15px] font-medium text-ink outline-none placeholder:text-ink-3 [&::-webkit-search-cancel-button]:hidden"
+          className="min-w-0 flex-1 bg-transparent text-[15px] font-medium pointer-coarse:text-base text-ink outline-none placeholder:text-ink-3 [&::-webkit-search-cancel-button]:hidden"
         />
       </label>
 
@@ -228,6 +244,7 @@ export function MarketPicker({
           id={listId}
           role="listbox"
           aria-label="Markets"
+          style={fit === null ? undefined : { maxHeight: `min(${fit}px, 400px)` }}
           className={cn(
             "-mx-1 flex max-h-[min(400px,52dvh)] flex-col gap-0.5 overflow-y-auto overscroll-contain px-1 [scrollbar-width:thin]",
             scrolls && "pb-8",
