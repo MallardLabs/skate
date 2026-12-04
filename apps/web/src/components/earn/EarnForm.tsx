@@ -1,7 +1,7 @@
 import { marketLabel, toHuman } from "@skate/sdk";
 import { Link } from "@tanstack/react-router";
 import { ArrowRight, ChevronDown, CircleAlert, Layers, Loader2, Timer, TriangleAlert } from "lucide-react";
-import type { Ref, SVGProps } from "react";
+import { useLayoutEffect, useRef, useState, type Ref, type SVGProps } from "react";
 import { cn } from "../../lib/cn";
 import { netApy } from "../../lib/earn";
 import { fmtPct, fmtPrice, fmtUsd } from "../../lib/format";
@@ -13,7 +13,7 @@ import { ElsewhereNotice, glance, TradeSettings } from "../trade/TradeForm";
 import { Figure } from "../Figures";
 import { frozenNoticeSays, type Trade } from "../trade/useTrade";
 import { ActionButton, AnimatedNumber, AssetMark, Notice, Skeleton } from "../ui";
-import { fmtApy } from "./fmt";
+import { fmtApy, fmtYearly, fmtYearlyShort } from "./fmt";
 import { RateNotice } from "./RateNotice";
 
 const SpinIcon = ({ width, height, className }: SVGProps<SVGSVGElement>) => (
@@ -146,6 +146,35 @@ export function EarnForm({
   );
 }
 
+/**
+ * The yearly amount beside Net APY: in full while it fits the column, short ("$6.6M/yr") once it doesn't. An unseen
+ * copy of the full amount, in the same font, measures it against the room the column leaves.
+ */
+function Yearly({ value }: { value: number }) {
+  const probe = useRef<HTMLSpanElement>(null);
+  const [short, setShort] = useState(false);
+  const full = fmtYearly(value);
+  useLayoutEffect(() => {
+    const el = probe.current;
+    const sub = el?.parentElement;
+    const box = sub?.parentElement;
+    if (!el || !sub || !box) return;
+    const check = () => setShort(sub.getBoundingClientRect().left + el.getBoundingClientRect().width > box.getBoundingClientRect().right);
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, [full]);
+  return (
+    <>
+      <AnimatedNumber value={value} format={short ? fmtYearlyShort : fmtYearly} />
+      <span ref={probe} aria-hidden className="pointer-events-none invisible fixed top-0 left-0 whitespace-nowrap">
+        {full}
+      </span>
+    </>
+  );
+}
+
 /** Three numbers before acting (App v2): what the loop earns, where it liquidates, and health. The panel beside the card has the rest. */
 function Glance({ t, apy }: { t: Trade; apy: number }) {
   const g = glance(t, true);
@@ -159,7 +188,7 @@ function Glance({ t, apy }: { t: Trade; apy: number }) {
         <Figure
           k="Net APY"
           tone={apy >= 0 ? "up" : "down"}
-          sub={<AnimatedNumber value={yearly} format={(n) => `${fmtUsd(n, { cents: Math.abs(n) < 10 })}/yr`} />}
+          sub={<Yearly value={yearly} />}
         >
           <AnimatedNumber value={apy} format={fmtApy} />
         </Figure>

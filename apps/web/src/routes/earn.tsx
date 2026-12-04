@@ -151,7 +151,8 @@ function EarnMarket({
           <AnimatePresence mode="popLayout">
             {showPanel && (
               <m.div key="panel" {...motion} transition={spring} className="w-full max-w-[440px] lg:w-[420px] lg:shrink-0">
-                <EarnPanel snap={t.snap!} plan={plan} current={t.planCurrent} lev={t.lev} lltv={t.lltv} yieldApy={native.apy} tradeFeeBps={t.tradeFeeBps}
+                {/* A plan that borrows more than the market has can't be opened: dimmed like one still on its way. */}
+                <EarnPanel snap={t.snap!} plan={plan} current={t.planCurrent && !t.liquidityShort} lev={t.lev} lltv={t.lltv} yieldApy={native.apy} tradeFeeBps={t.tradeFeeBps}
                   others={others}
                 />
               </m.div>

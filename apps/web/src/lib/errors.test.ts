@@ -2,8 +2,16 @@
  * Every refusal from a skate9 account or its factory reads as a plain sentence (B:I-22), with no promise that doesn't
  * hold (B:L-12), and a move that Morpho can't fund or that runs on used signatures says so (B:L-23, 10-19:SIG-3).
  */
-import { accountAbi, universalRouterAbi } from "@skate/sdk";
-import { encodeErrorResult, type Hex } from "viem";
+import { accountAbi, universalRouterAbi, v4QuoterAbi } from "@skate/sdk";
+import {
+  BaseError,
+  ContractFunctionExecutionError,
+  ContractFunctionRevertedError,
+  encodeErrorResult,
+  HttpRequestError,
+  parseAbi,
+  type Hex,
+} from "viem";
 import { describe, expect, it } from "vitest";
 import { friendlyError } from "./errors";
 
@@ -108,5 +116,41 @@ describe("moves between markets (v12)", () => {
     const { PriceDeviationError } = await import("@skate/sdk");
     const e = Object.create(PriceDeviationError.prototype) as Error;
     expect(friendlyError(e, { symbol: "NVDA", move: true })).toBe("Pool price is too far from the oracle. Pay down from your wallet, or wait.");
+  });
+});
+
+describe("quotes say what the pool can fill, never the revert", () => {
+  const quoter = "0x0000000000000000000000000000000000000002";
+  const pool = { currency0: quoter, currency1: quoter, fee: 0, tickSpacing: 1, hooks: quoter } as const;
+  const params = { poolKey: pool, zeroForOne: true, exactAmount: 1n, hookData: "0x" } as const;
+  /** A quote as simulateContract throws it: the revert inside the call's execution error. */
+  const quoteError = (data: Hex | undefined, cause?: BaseError) =>
+    new ContractFunctionExecutionError(
+      cause ?? new ContractFunctionRevertedError({ abi: v4QuoterAbi, data, functionName: "quoteExactOutputSingle" }),
+      { abi: v4QuoterAbi, functionName: "quoteExactOutputSingle", args: [params], contractAddress: quoter },
+    );
+  const quoterErrors = parseAbi(["error UnexpectedRevertBytes(bytes revertData)", "error NotEnoughLiquidity(bytes32 poolId)"]);
+
+  it("a size the pool can't fill (V4Quoter's UnexpectedRevertBytes, 0x6190b2b0)", () => {
+    const data = encodeErrorResult({ abi: quoterErrors, errorName: "UnexpectedRevertBytes", args: ["0x7c9c6e8f"] });
+    expect(data.startsWith("0x6190b2b0")).toBe(true);
+    const e = quoteError(data);
+    // What reached the form before.
+    expect(e.shortMessage).toContain("0x6190b2b0");
+    expect(friendlyError(e, { symbol: "MSTR" })).toBe("Pool can't fill this size. Try a smaller amount.");
+    const short = encodeErrorResult({ abi: quoterErrors, errorName: "NotEnoughLiquidity", args: [`0x${"11".repeat(32)}`] });
+    expect(friendlyError(quoteError(short))).toBe("Pool can't fill this size. Try a smaller amount.");
+  });
+
+  it("any other quote failure is a plain sentence too", () => {
+    for (const e of [quoteError("0xdeadbeef"), quoteError(undefined), quoteError(undefined, new BaseError("something odd"))]) {
+      const m = friendlyError(e);
+      expect(m).toBe("Couldn't get a quote for this size. Try a smaller amount.");
+      expect(m).not.toMatch(/0x|quoteExact|revert/i);
+    }
+  });
+
+  it("a quote the network dropped still says so", () => {
+    expect(friendlyError(quoteError(undefined, new HttpRequestError({ url: "https://rpc.example" })))).toBe("Network didn't respond. Try again.");
   });
 });
