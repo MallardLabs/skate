@@ -139,7 +139,7 @@ function OrderCard({ o, now, onCollapse, onDismiss }: { o: IslandOrder; now: num
           type="button"
           onClick={onCollapse}
           aria-label="Fold the island"
-          className="grid size-8 place-items-center rounded-full text-[#B4B4BC] transition-colors hover:bg-white/10"
+          className="hit pointer-coarse:relative grid size-8 place-items-center rounded-full text-[#B4B4BC] transition-colors hover:bg-white/10"
         >
           <ChevronDown width={20} height={20} aria-hidden />
         </button>

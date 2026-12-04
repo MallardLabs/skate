@@ -56,7 +56,7 @@ function NavPill({ id, className, ref, introAt }: { id: string; className?: stri
                 to={n.to}
                 aria-current={active ? "page" : undefined}
                 className={cn(
-                  "relative flex h-9 items-center rounded-full px-4 text-sm font-semibold transition-colors md:px-5",
+                  "hit-y relative flex h-9 items-center rounded-full px-4 text-sm font-semibold transition-colors md:px-5",
                   active ? "text-void" : "text-ink-2 hover:text-ink",
                 )}
               >
@@ -172,7 +172,7 @@ function WalletButton() {
         if (!account || !chain)
           return (
             <>
-              <button type="button" onClick={openConnect} className={buttonClass("primary", "md", "h-11 px-5")}>
+              <button type="button" onClick={openConnect} className={buttonClass("primary", "md", "h-11 px-4 sm:px-5")}>
                 Connect
               </button>
               <MoreMenu />
@@ -224,7 +224,7 @@ function WalletButton() {
                     setCopied(true);
                     setTimeout(() => setCopied(false), 1500);
                   }}
-                  className="rounded-md p-1 text-ink-2 transition-colors hover:text-ink"
+                  className="hit pointer-coarse:relative rounded-md p-1 text-ink-2 transition-colors hover:text-ink"
                 >
                   {copied ? <Check width={15} height={15} aria-hidden className="text-up" /> : <Copy width={15} height={15} aria-hidden />}
                 </button>
@@ -314,12 +314,13 @@ export function Header() {
         scrolled ? "border-line bg-void/70 backdrop-blur-xl" : "border-transparent",
       )}
     >
-      <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-3 px-4 sm:h-20 sm:px-8 md:grid md:grid-cols-[1fr_auto_1fr]">
+      <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-2 px-3 sm:h-20 sm:gap-3 sm:px-8 md:grid md:grid-cols-[1fr_auto_1fr]">
         <Link ref={logo} to="/" aria-label="skate9 home" className="justify-self-start rounded-md">
-          <Logo />
+          {/* The narrowest phones (320 px) keep the mark only, so every control still fits. */}
+          <Logo wordClassName="max-[359px]:hidden" />
         </Link>
         <NavPill ref={nav} id="top" className="hidden md:block" introAt={T.navPill.start} />
-        <div ref={actions} className="flex items-center justify-self-end gap-1.5 sm:gap-2">
+        <div ref={actions} className="flex items-center justify-self-end gap-1 sm:gap-2">
           {/* On the wrong network the header is just "Switch network" and •••, so it fits a phone. */}
           <NetworkSwitch />
           {/* Liquidation alerts watch the wallet on both testnets; the mainnet view holds no positions. */}
@@ -340,12 +341,14 @@ export function MobileTabBar() {
   return (
     <div
       ref={bar}
-      className="fixed inset-x-0 bottom-0 z-tabbar flex justify-center md:hidden"
+      data-tabbar
+      // Only the pill takes taps: the strip around it is see-through, so it mustn't swallow them either.
+      className="pointer-events-none fixed inset-x-0 bottom-0 z-tabbar flex justify-center md:hidden"
       style={{ paddingBottom: "max(16px, env(safe-area-inset-bottom))" }}
     >
       <NavPill
         id="bottom"
-        className="rounded-full bg-tabbar shadow-tabbar"
+        className="pointer-events-auto rounded-full bg-tabbar shadow-tabbar"
         introAt={T.navPill.start + T.navPill.tabbar}
       />
     </div>

@@ -15,6 +15,7 @@ import { useAccount, useSwitchChain } from "wagmi";
 import { cn } from "../lib/cn";
 import { openConnect } from "../lib/connect";
 import { tabbables, trapTab } from "../lib/focusTrap";
+import { useClearOfTabBar } from "../lib/tabBar";
 
 /* ---------- Surfaces ---------- */
 
@@ -83,7 +84,7 @@ export function IconButton({
       aria-label={label}
       {...rest}
       className={cn(
-        "flex size-10 shrink-0 items-center justify-center rounded-full text-ink transition-colors hover:bg-raised active:scale-95",
+        "hit pointer-coarse:relative flex size-10 shrink-0 items-center justify-center rounded-full text-ink transition-colors hover:bg-raised active:scale-95",
         active && "bg-chip",
         className,
       )}
@@ -116,6 +117,8 @@ export function ActionButton({
 }) {
   const { isConnected, chainId: walletChain } = useAccount();
   const { switchChain, isPending } = useSwitchChain();
+  const button = useRef<HTMLButtonElement>(null);
+  useClearOfTabBar(button);
   const cls = buttonClass(variant, "lg", cn("w-full", className));
   const text = (t: string) => (
     <AnimatePresence mode="popLayout" initial={false}>
@@ -126,19 +129,24 @@ export function ActionButton({
   );
   if (!isConnected)
     return (
-      <button type="button" className={buttonClass("primary", "lg", cn("w-full", className))} onClick={openConnect}>
+      <button ref={button} type="button" className={buttonClass("primary", "lg", cn("w-full", className))} onClick={openConnect}>
         {text("Connect wallet")}
       </button>
     );
   if (walletChain !== chainId)
     return (
-      <button type="button" className={buttonClass("primary", "lg", cn("w-full", className))} onClick={() => switchChain({ chainId: chainId as never })}>
+      <button
+        ref={button}
+        type="button"
+        className={buttonClass("primary", "lg", cn("w-full", className))}
+        onClick={() => switchChain({ chainId: chainId as never })}
+      >
         {isPending && <Spinner />}
         {text("Switch network")}
       </button>
     );
   return (
-    <button type="button" className={cls} disabled={!!disabledReason || running} onClick={onClick}>
+    <button ref={button} type="button" className={cls} disabled={!!disabledReason || running} onClick={onClick}>
       {running && <Spinner />}
       {text(running ? "Confirm in wallet" : (disabledReason ?? label))}
     </button>
@@ -234,7 +242,7 @@ export function Toggle({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(
-        "relative h-[22px] w-[38px] shrink-0 rounded-full transition-colors duration-200 disabled:opacity-45",
+        "hit relative h-[22px] w-[38px] shrink-0 rounded-full transition-colors duration-200 disabled:opacity-45",
         checked ? "bg-ink" : "bg-chip",
       )}
     >
@@ -287,7 +295,7 @@ export function Segmented<T extends string | number>({
           <label
             key={String(o.value)}
             className={cn(
-              "relative flex items-center justify-center rounded-full text-center font-semibold whitespace-nowrap select-none",
+              "hit-y relative flex items-center justify-center rounded-full text-center font-semibold whitespace-nowrap select-none pointer-coarse:min-w-10",
               size === "md" ? "h-8 px-4 text-[13px]" : "h-7 px-3 text-xs",
               stretch && "flex-1",
               "has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ink",
@@ -467,7 +475,7 @@ export function InfoTip({ label, children, align = "center" }: { label: string; 
         type="button"
         aria-label={label}
         aria-describedby={id}
-        className="rounded-full text-ink-3 outline-none hover:text-ink-2 focus-visible:text-ink-2 focus-visible:outline-2 focus-visible:outline-ink"
+        className="hit pointer-coarse:relative rounded-full text-ink-3 outline-none hover:text-ink-2 focus-visible:text-ink-2 focus-visible:outline-2 focus-visible:outline-ink"
       >
         <Info width={13} height={13} aria-hidden />
       </button>

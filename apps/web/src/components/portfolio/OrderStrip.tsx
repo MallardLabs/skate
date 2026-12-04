@@ -41,7 +41,7 @@ function Strip({ o }: { o: IslandOrder }) {
         type="button"
         onClick={() => void cancel()}
         disabled={state === "wallet" || state === "pending"}
-        className="h-7 shrink-0 rounded-full border border-line-strong px-3 text-xs font-semibold transition-colors hover:bg-chip disabled:opacity-60"
+        className="hit-y pointer-coarse:relative h-7 shrink-0 rounded-full border border-line-strong px-3 text-xs font-semibold transition-colors hover:bg-chip disabled:opacity-60"
       >
         {state === "wallet" ? "Confirm" : state === "pending" ? "Cancelling…" : "Cancel"}
       </button>

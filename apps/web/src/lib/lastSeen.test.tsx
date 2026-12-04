@@ -49,7 +49,7 @@ describe("last-seen values are shape-checked (2026-10-29 final F-08)", () => {
 describe("the Trade headline renders whatever the remembered reels hold (2026-10-29 final F-08)", () => {
   const good: HeroItem[] = [{ symbol: "NVDA", lev: 3, save: 0.29 }];
   const hero = (items: unknown, earn: unknown = null) =>
-    renderToStaticMarkup(<Hero items={items as HeroItem[]} locked={undefined} symbol="NVDA" reserve={false} earn={earn as null} />);
+    renderToStaticMarkup(<Hero items={items as HeroItem[]} locked={undefined} symbol="NVDA" reserve={false} earn={earn as null} earnRow={false} />);
 
   it("shows good reels", () => {
     expect(hero(good)).toContain("Save 29% on a 3× NVDA long");

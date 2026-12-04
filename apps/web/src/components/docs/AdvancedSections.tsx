@@ -117,7 +117,11 @@ function CopyButton({ value, label }: { value: string; label: string }) {
         setCopied(true);
         setTimeout(() => setCopied(false), 1500);
       }}
-      className="-m-1 shrink-0 rounded-md p-1 text-ink-3 transition-colors hover:text-ink"
+      className={cn(
+        "pointer-coarse:relative -m-1 shrink-0 rounded-md p-1 text-ink-3 transition-colors hover:text-ink",
+        // Touch: a 40×40 hit area grown right and down, clear of the address link beside it and the line of text above.
+        "pointer-coarse:after:absolute pointer-coarse:after:top-[-2px] pointer-coarse:after:bottom-[-16px] pointer-coarse:after:right-[-18px] pointer-coarse:after:left-0 pointer-coarse:after:content-['']",
+      )}
     >
       {copied ? <Check width={14} height={14} aria-hidden className="text-up" /> : <Copy width={14} height={14} aria-hidden />}
     </button>

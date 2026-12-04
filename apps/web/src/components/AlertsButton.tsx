@@ -308,7 +308,7 @@ function ChipButton({ busy, onClick, children }: { busy: boolean; onClick: () =>
     <button
       type="button"
       onClick={onClick}
-      className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-line-strong bg-chip px-3 text-xs font-semibold transition-colors hover:bg-chip-hover"
+      className="hit-y pointer-coarse:relative flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-line-strong bg-chip px-3 text-xs font-semibold transition-colors hover:bg-chip-hover"
     >
       {busy && <Spinner className="size-3" />}
       {children}

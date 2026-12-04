@@ -267,7 +267,7 @@ export const PositionRow = memo(function PositionRow({
             e.stopPropagation();
             toggle();
           }}
-          className="flex size-8 shrink-0 items-center justify-center justify-self-end rounded-full text-ink-3 transition-colors hover:bg-raised hover:text-ink disabled:cursor-default disabled:opacity-40"
+          className="hit pointer-coarse:relative flex size-8 shrink-0 items-center justify-center justify-self-end rounded-full text-ink-3 transition-colors hover:bg-raised hover:text-ink disabled:cursor-default disabled:opacity-40"
         >
           <ChevronDown width={16} height={16} aria-hidden className={cn("transition-transform duration-200", open && "rotate-180")} />
         </button>

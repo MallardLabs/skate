@@ -39,11 +39,11 @@ export function MatchboxCredit({ className }: { className?: string }) {
   );
 }
 
-export function Logo({ className }: { className?: string }) {
+export function Logo({ className, wordClassName }: { className?: string; wordClassName?: string }) {
   return (
     <span className={cn("inline-flex items-center gap-2.5 text-ink", className)}>
       <Mark />
-      <span className="display text-[21px] tracking-[-0.025em]">skate9</span>
+      <span className={cn("display text-[21px] tracking-[-0.025em]", wordClassName)}>skate9</span>
     </span>
   );
 }

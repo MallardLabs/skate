@@ -216,6 +216,31 @@
   text-shadow: var(--glow-text-up);
 }
 
+/*
+ * Touch: a hit area of at least 40×40 around a smaller control, drawn by nothing, so it looks the same. `hit-y` grows
+ * only the height, for controls side by side (segments, tabs) whose hit areas mustn't overlap. The control needs a
+ * position (relative or absolute).
+ */
+@utility hit {
+  @media (pointer: coarse) {
+    &::after {
+      content: "";
+      position: absolute;
+      inset: min(0px, calc(50% - 20px));
+    }
+  }
+}
+
+@utility hit-y {
+  @media (pointer: coarse) {
+    &::after {
+      content: "";
+      position: absolute;
+      inset: min(0px, calc(50% - 20px)) 0;
+    }
+  }
+}
+
 /* ---------- Theme switch ---------- */
 
 /* lib/theme.ts crossfades the whole page (View Transitions) and holds every other transition still meanwhile. */

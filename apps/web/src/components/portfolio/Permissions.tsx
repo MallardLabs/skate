@@ -91,7 +91,7 @@ function OfferRow({ offer }: { offer: PermissionOffer }) {
         type="button"
         onClick={turnOff}
         disabled={!!active}
-        className="h-7 shrink-0 rounded-full bg-ink px-3 text-xs font-semibold text-void transition-colors hover:bg-ink/90 disabled:opacity-60"
+        className="hit-y pointer-coarse:relative h-7 shrink-0 rounded-full bg-ink px-3 text-xs font-semibold text-void transition-colors hover:bg-ink/90 disabled:opacity-60"
       >
         {label}
       </button>

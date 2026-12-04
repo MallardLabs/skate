@@ -7,6 +7,13 @@ import { chainName, viewChainId } from "../lib/wagmi";
 import { buttonClass, MenuItem, Popover } from "./ui";
 
 const LABEL: Record<ViewNetwork, string> = { testnet: "Testnet", base: "Base Sepolia", mainnet: "Mainnet" };
+const ICON: Record<ViewNetwork, typeof Eye> = { testnet: FlaskConical, base: Layers, mainnet: Eye };
+/** Below these widths the header's network button is its icon alone, so the header fits the phone. */
+const NARROW: Record<ViewNetwork, { label: string; icon: string; button: string }> = {
+  testnet: { label: "max-[379px]:hidden", icon: "min-[380px]:hidden", button: "max-[379px]:w-11 max-[379px]:justify-center max-[379px]:px-0" },
+  mainnet: { label: "max-[379px]:hidden", icon: "min-[380px]:hidden", button: "max-[379px]:w-11 max-[379px]:justify-center max-[379px]:px-0" },
+  base: { label: "max-[419px]:hidden", icon: "min-[420px]:hidden", button: "max-[419px]:w-11 max-[419px]:justify-center max-[419px]:px-0" },
+};
 
 /**
  * Picks the network the app shows: Robinhood Chain testnet or Base Sepolia (a mirror of Base mainnet's stock markets),
@@ -30,12 +37,13 @@ export function NetworkSwitch() {
     const target = viewChainId(n);
     if (n !== "mainnet" && isConnected && walletChainId !== target) switchChain({ chainId: target as never });
   };
-  const item = (n: ViewNetwork, icon: typeof Eye, label: string, sub?: string) => (
-    <MenuItem icon={icon} onClick={() => pick(n)} trail={net === n && <Check width={15} height={15} aria-hidden />}>
+  const item = (n: ViewNetwork, label: string, sub?: string) => (
+    <MenuItem icon={ICON[n]} onClick={() => pick(n)} trail={net === n && <Check width={15} height={15} aria-hidden />}>
       {label} {sub && <span className="text-ink-3">{sub}</span>}
     </MenuItem>
   );
   const custom = customRpc(viewChainId(net));
+  const Icon = ICON[net];
   return (
     <div className="relative">
       <button
@@ -44,18 +52,22 @@ export function NetworkSwitch() {
         aria-expanded={open}
         aria-label={`Network: ${LABEL[net]}`}
         onClick={() => (open ? close() : setOpen(true))}
-        className="flex h-11 items-center gap-1 rounded-full px-2 text-sm font-semibold text-ink-2 transition-colors hover:bg-raised hover:text-ink sm:px-3"
+        className={cn(
+          "flex h-11 items-center gap-1 rounded-full px-2 text-sm font-semibold whitespace-nowrap text-ink-2 transition-colors hover:bg-raised hover:text-ink sm:px-3",
+          NARROW[net].button,
+        )}
       >
-        {LABEL[net]}
+        <Icon width={18} height={18} aria-hidden className={NARROW[net].icon} />
+        <span className={NARROW[net].label}>{LABEL[net]}</span>
         <ChevronDown width={15} height={15} aria-hidden className={cn("hidden transition-transform duration-200 sm:block", open && "rotate-180")} />
       </button>
       <Popover open={open} onClose={close} className="w-[268px] max-sm:fixed max-sm:inset-x-3 max-sm:top-[72px] max-sm:w-auto">
         <p className="px-3 pt-2 pb-1 text-xs font-medium text-ink-3">Robinhood Chain</p>
-        {item("testnet", FlaskConical, "Testnet")}
-        {item("mainnet", Eye, "Mainnet", "view only")}
+        {item("testnet", "Testnet")}
+        {item("mainnet", "Mainnet", "view only")}
         <div className="my-1 h-px bg-line" />
         <p className="px-3 pt-2 pb-1 text-xs font-medium text-ink-3">Base</p>
-        {item("base", Layers, "Sepolia", "mirrors mainnet")}
+        {item("base", "Sepolia", "mirrors mainnet")}
         <div className="my-1 h-px bg-line" />
         {editing ? (
           <RpcForm chainId={viewChainId(net)} current={custom} />
@@ -115,7 +127,7 @@ function RpcForm({ chainId, current }: { chainId: number; current: string | null
         }}
         aria-invalid={error !== null}
         aria-describedby={`${id}-hint`}
-        className="mt-1.5 h-9 w-full rounded-xl border border-line bg-raised px-3 text-sm text-ink outline-none placeholder:text-ink-3 focus:border-line-strong"
+        className="mt-1.5 h-9 w-full rounded-xl border border-line bg-raised px-3 text-sm text-ink outline-none placeholder:text-ink-3 focus:border-line-strong pointer-coarse:text-base"
       />
       <p id={`${id}-hint`} role={error ? "alert" : undefined} className={cn("mt-1.5 text-xs", error ? "text-down" : "text-ink-3")}>
         {error ?? (checking ? "Checking the RPC…" : "Saving reloads skate9.")}
