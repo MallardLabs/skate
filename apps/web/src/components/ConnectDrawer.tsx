@@ -7,6 +7,7 @@ import { useAccount, useConnect } from "wagmi";
 import { closeConnect, connectError, useConnectOpen, useWalletList, type WalletEntry } from "../lib/connect";
 import { cn } from "../lib/cn";
 import { useViewNetwork } from "../lib/network";
+import { trapTab } from "../lib/focusTrap";
 import { lockScroll } from "../lib/scrollLock";
 import { viewChainId } from "../lib/wagmi";
 import { Mark } from "./brand";
@@ -60,6 +61,8 @@ export function ConnectDrawer() {
     panel.current?.focus();
     const unlock = lockScroll();
     const onKey = (e: KeyboardEvent) => {
+      // aria-modal: Tab and Shift+Tab stay in the drawer until it closes.
+      if (e.key === "Tab") return trapTab(e, panel.current);
       if (e.key !== "Escape") return;
       if (view.kind === "connecting") reset();
       else close();

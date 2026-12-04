@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { ArrowRight, Check, ChevronDown, Wallet } from "lucide-react";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { formatUnits } from "viem";
 import { cn } from "../../lib/cn";
 import { cleanDecimal, fmtToken, fmtUsd } from "../../lib/format";
@@ -26,6 +26,8 @@ export function DepositTile({ t }: { t: Trade }) {
   const errId = useId();
   const input = useRef<HTMLInputElement>(null);
   const caret = useRef<number | null>(null);
+  // The selection just before each edit, so a refused keystroke can put it back.
+  const before = useRef<[number, number] | null>(null);
   const display = group(t.amount);
   const isUsd = token.symbol === t.market.loan.symbol;
 
@@ -39,6 +41,17 @@ export function DepositTile({ t }: { t: Trade }) {
     for (let seen = 0; pos < display.length && seen < want; pos++) if (display[pos] !== ",") seen++;
     el.setSelectionRange(pos, pos);
   }, [display]);
+
+  // The native event (React's onBeforeInput misses some edits): it fires before every change to the text.
+  useEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    const onBefore = () => {
+      before.current = [el.selectionStart ?? el.value.length, el.selectionEnd ?? el.value.length];
+    };
+    el.addEventListener("beforeinput", onBefore);
+    return () => el.removeEventListener("beforeinput", onBefore);
+  }, []);
 
   const size = display.length > 13 ? "text-[22px]" : display.length > 9 ? "text-[28px]" : "text-[36px]";
 
@@ -59,8 +72,14 @@ export function DepositTile({ t }: { t: Trade }) {
           onChange={(e) => {
             const raw = e.target.value;
             const v = cleanDecimal(raw);
-            if (v === "" && raw.trim() !== "") return;
-            if ((v.split(".")[1]?.length ?? 0) > token.decimals) return;
+            if ((v === "" && raw.trim() !== "") || (v.split(".")[1]?.length ?? 0) > token.decimals) {
+              // Refused: React puts the old value back, which drops the selection. Put it back too, so a keystroke
+              // after select-all still replaces the text.
+              const el = e.target;
+              const sel = before.current;
+              if (sel) queueMicrotask(() => document.activeElement === el && el.setSelectionRange(sel[0], sel[1]));
+              return;
+            }
             caret.current = raw.slice(0, e.target.selectionStart ?? raw.length).replace(/,/g, "").length;
             t.setAmount(v);
           }}

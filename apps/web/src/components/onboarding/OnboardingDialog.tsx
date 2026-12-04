@@ -5,6 +5,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { useAccount } from "wagmi";
 import { cn } from "../../lib/cn";
 import { openConnect } from "../../lib/connect";
+import { trapTab } from "../../lib/focusTrap";
 import { closeOnboarding } from "../../lib/onboarding";
 import { lockScroll } from "../../lib/scrollLock";
 import { Logo, MatchboxCredit } from "../brand";
@@ -99,12 +100,6 @@ function Tour() {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const unlock = lockScroll();
     const raf = requestAnimationFrame(() => dialog.current?.focus({ preventScroll: true }));
-    const focusables = () =>
-      [
-        ...(dialog.current?.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ) ?? []),
-      ].filter((el) => !el.closest("[inert]"));
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
       if (e.key === "Escape") {
@@ -113,22 +108,7 @@ function Tour() {
         return;
       }
       if (e.key === "Tab") {
-        const f = focusables();
-        const first = f[0];
-        const last = f[f.length - 1];
-        if (!first || !last) {
-          e.preventDefault();
-          return;
-        }
-        const active = document.activeElement;
-        const inside = !!active && !!dialog.current?.contains(active) && active !== dialog.current;
-        if (e.shiftKey && (!inside || active === first)) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && (!inside || active === last)) {
-          e.preventDefault();
-          first.focus();
-        }
+        trapTab(e, dialog.current);
         return;
       }
       if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;

@@ -41,6 +41,47 @@ function findRevertData(e: unknown): Hex | undefined {
   return undefined;
 }
 
+/**
+ * Uniswap v4's V4Quoter refusals. It quotes by running the swap and reverting, so a swap the pool can't fill comes back
+ * wrapped in UnexpectedRevertBytes (or as NotEnoughLiquidity).
+ */
+const quoterErrorAbi = parseAbi(["error UnexpectedRevertBytes(bytes revertData)", "error NotEnoughLiquidity(bytes32 poolId)"]);
+
+const POOL_SHORT = "Pool can't fill this size. Try a smaller amount.";
+const NO_QUOTE = "Couldn't get a quote for this size. Try a smaller amount.";
+
+/**
+ * A failed quote (a V4Quoter or mirror router `quote…` call, nothing sent), and the revert it carries if it reverted.
+ * By name rather than class, so a second copy of viem still matches.
+ */
+function quoteFailure(e: unknown): { reverted: boolean; raw?: Hex } | null {
+  let quote = false;
+  let reverted = false;
+  let raw: Hex | undefined;
+  let cur: unknown = e;
+  for (let i = 0; i < 12 && cur; i++) {
+    const c = cur as { name?: unknown; functionName?: unknown; raw?: unknown; cause?: unknown };
+    if (c.name === "ContractFunctionExecutionError" && typeof c.functionName === "string" && c.functionName.startsWith("quote")) quote = true;
+    if (c.name === "ContractFunctionRevertedError") {
+      reverted = true;
+      if (typeof c.raw === "string") raw = c.raw as Hex;
+    }
+    cur = c.cause;
+  }
+  return quote ? { reverted, raw } : null;
+}
+
+/** A reverted quote in words: never the ABI's names or the raw selector. */
+function quoteMessage(raw: Hex | undefined): string {
+  if (!raw) return NO_QUOTE;
+  try {
+    decodeErrorResult({ abi: quoterErrorAbi, data: raw });
+    return POOL_SHORT;
+  } catch {
+    return NO_QUOTE;
+  }
+}
+
 /** Morpho's own revert strings for a move: its flash loan pays from the USDG it holds idle, and the permission. */
 function moveMessage(m: string): string | null {
   if (m.includes("transfer reverted")) return MORPHO_SHORT;
@@ -217,6 +258,10 @@ export function friendlyError(e: unknown, ctx: ErrorContext = {}): string {
   if (e instanceof VaultLiquidityError) return VAULT_SHORT;
   if (e instanceof StalePriceError) return e.message;
 
+  // A quote is only ever the pool's answer: it says whether the pool can fill the size, in words.
+  const quote = quoteFailure(e);
+  if (quote?.reverted) return quoteMessage(quote.raw);
+
   const data = findRevertData(e);
   if (data) {
     try {
@@ -255,6 +300,7 @@ export function friendlyError(e: unknown, ctx: ErrorContext = {}): string {
   if (text.includes("failed to fetch") || text.includes("timed out") || text.includes("http request failed")) {
     return "Network didn't respond. Try again.";
   }
+  if (quote) return NO_QUOTE;
   // Some reverts carry no reason at all; never return an empty message.
   const raw = (e instanceof BaseError ? e.shortMessage : e instanceof Error ? e.message : "").trim();
   return raw || "Something went wrong. Try again.";

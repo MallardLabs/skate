@@ -132,7 +132,8 @@ function TradeMarket({ market, markets, onSelect }: { market: SkateMarket; marke
               <PositionPanel
                 snap={t.snap!}
                 plan={plan}
-                current={t.planCurrent}
+                // A plan that borrows more than the market has can't be opened: dimmed like one still on its way.
+                current={t.planCurrent && !t.liquidityShort}
                 lev={t.lev}
                 liqPrice={t.planCurrent ? plan.preview.metrics.liquidationPrice : t.liqPriceEstimate}
                 equityUsd={t.equityUsd}

@@ -14,6 +14,7 @@ import {
 import { useAccount, useSwitchChain } from "wagmi";
 import { cn } from "../lib/cn";
 import { openConnect } from "../lib/connect";
+import { tabbables, trapTab } from "../lib/focusTrap";
 
 /* ---------- Surfaces ---------- */
 
@@ -642,23 +643,10 @@ export function Dialog({
   useEffect(() => {
     if (!open) return;
     const opener = document.activeElement as HTMLElement | null;
-    const focusables = () =>
-      [...(panel.current?.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])') ?? [])];
-    requestAnimationFrame(() => (focusables()[0] ?? panel.current)?.focus());
+    requestAnimationFrame(() => (tabbables(panel.current)[0] ?? panel.current)?.focus());
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") return onClose();
-      if (e.key !== "Tab") return;
-      const f = focusables();
-      if (!f.length) return;
-      const first = f[0]!;
-      const last = f[f.length - 1]!;
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
+      trapTab(e, panel.current);
     };
     document.addEventListener("keydown", onKey);
     return () => {
