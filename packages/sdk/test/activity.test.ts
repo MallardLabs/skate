@@ -449,13 +449,23 @@ describe("readActivity", () => {
     expect(items.at(-1)!.timestamp).toBe(1_700_000_000 + Number(B + 1_000n));
   });
 
-  // Robinhood Chain's RPC sends each log's block time with it: no block to read then.
+  // An RPC that sends each log's block time with it: no block to read then.
   it("takes a block's time from its logs where the RPC sends it", async () => {
     const logs = open(ACCOUNT, 1, B + 1_000n).map((l) => ({ ...l, blockTimestamp: 1_800_000_000n }));
     const { client, stats } = fakeClient(logs);
     const items = await readActivity(client, d, USER, { account: ACCOUNT });
     expect(stats.getBlock).toBe(0);
     expect(items[0]!.timestamp).toBe(1_800_000_000);
+  });
+
+  // Robinhood Chain's RPC sends the field as zero. Taken as a time it dated every entry 1970 (Activity filed today's
+  // under "Earlier" with no time, and a new loop read as held for 20,791 days), so the block is read instead.
+  it("reads the block when a log's time comes as zero", async () => {
+    const logs = open(ACCOUNT, 1, B + 1_000n).map((l) => ({ ...l, blockTimestamp: 0n }));
+    const { client, stats } = fakeClient(logs);
+    const items = await readActivity(client, d, USER, { account: ACCOUNT });
+    expect(stats.getBlock).toBeGreaterThan(0);
+    expect(items[0]!.timestamp).toBe(1_700_000_000 + Number(B + 1_000n));
   });
 
   // The app re-reads activity every 30 s: a later read asks only for the blocks since the last one, less a margin a

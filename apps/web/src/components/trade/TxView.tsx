@@ -4,7 +4,7 @@ import { ArrowLeft, Check } from "lucide-react";
 import { m } from "motion/react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { fmtLev, fmtPrice, fmtToken, fmtUsd } from "../../lib/format";
+import { fmtLev, fmtPrice, fmtTokenSized, fmtUsd } from "../../lib/format";
 import type { TxStep } from "../../lib/tx";
 import type { ShareData } from "../ShareSheet";
 import { ProgressRing, TxSteps } from "../TxProgress";
@@ -51,7 +51,7 @@ export function TxView({
   }, [done, failed]);
 
   const lev = fmtLevShort(info.lev);
-  const amount = `${fmtToken(info.collateral, info.decimals, 2)} ${info.symbol}`;
+  const amount = `${fmtTokenSized(info.collateral, info.decimals)} ${info.symbol}`;
 
   if (done && info.chunks) {
     // A chunk order: the first chunk is in and the rest fill in the background. The card sinks toward the island

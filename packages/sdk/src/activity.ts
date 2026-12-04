@@ -578,8 +578,9 @@ export async function readActivity(
     items = foldChunks(items, accounts.flatMap((a, k) => toChunkEvents(a, own[k]!)).sort(byPosition));
   }
   const times = cacheFor(client).times;
-  // Most RPCs send each log's block time with it; a block whose log came without one is read.
-  for (const l of raw) if (typeof l.blockTimestamp === "bigint") times.set(l.blockNumber, Number(l.blockTimestamp));
+  // Some RPCs send each log's block time with it; a block whose log came without one is read. Robinhood Chain's sends
+  // the field as zero (read 2026-12-04), which is no time: taken as one, every entry dated from 1970.
+  for (const l of raw) if (typeof l.blockTimestamp === "bigint" && l.blockTimestamp > 0n) times.set(l.blockNumber, Number(l.blockTimestamp));
   const missing = [...new Set(items.map((i) => i.blockNumber))].filter((n) => !times.has(n));
   await Promise.all(missing.map(async (n) => times.set(n, Number((await client.getBlock({ blockNumber: n })).timestamp))));
   for (const i of items) i.timestamp = times.get(i.blockNumber);
