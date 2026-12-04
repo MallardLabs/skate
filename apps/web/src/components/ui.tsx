@@ -475,7 +475,7 @@ export function InfoTip({ label, children, align = "center" }: { label: string; 
         type="button"
         aria-label={label}
         aria-describedby={id}
-        className="hit pointer-coarse:relative rounded-full text-ink-3 outline-none hover:text-ink-2 focus-visible:text-ink-2 focus-visible:outline-2 focus-visible:outline-ink"
+        className="hit pointer-coarse:relative rounded-full text-ink-3 hover:text-ink-2 focus-visible:text-ink-2"
       >
         <Info width={13} height={13} aria-hidden />
       </button>

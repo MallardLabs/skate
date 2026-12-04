@@ -158,6 +158,8 @@ export function LeverageRuler({
         style={{ left: -12, width: "calc(100% + 24px)" }}
         min={lo}
         max={hi}
+        // The scale starts at 1× so the needle lines up with the ticks; the least it takes is `min`.
+        aria-valuemin={min}
         step={0.05}
         value={value}
         disabled={disabled}

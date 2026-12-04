@@ -2,7 +2,7 @@ import { marketKey, type SkateMarket } from "@skate/sdk";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { CircleAlert } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { EarnHero } from "../components/earn/EarnHero";
 import { EarnPanel } from "../components/earn/EarnPanel";
 import { EarnWidget } from "../components/earn/EarnWidget";
@@ -49,11 +49,18 @@ function Earn() {
     [deployment, snaps.data],
   );
   const market = pickMarket(markets, wanted);
+  // `m` that names no strategy here (a stock, a typo, an old link): the table, at its own address.
+  const w = wanted?.toLowerCase();
+  const known = !!market && !!w && (marketKey(market).toLowerCase() === w || market.symbol.toLowerCase() === w);
+  const stray = !!wanted && !known && !!snaps.data && net !== "mainnet";
+  useEffect(() => {
+    if (stray) void navigate({ search: {}, replace: true });
+  }, [stray, navigate]);
   const select = useCallback((key: string) => void navigate({ search: { m: key } }), [navigate]);
 
   if (net === "mainnet") return <MainnetEarn />;
   if (!market) return <NoMarkets status={status} chainId={chainId} product={deployment ? "Earn" : "skate9"} />;
-  if (!wanted) return <EarnIndex strategies={strategies.rows} loading={strategies.loading} failed={snaps.isError && !snaps.data} />;
+  if (!wanted || stray) return <EarnIndex strategies={strategies.rows} loading={strategies.loading} failed={snaps.isError && !snaps.data} />;
   return <EarnMarket market={market} markets={markets} strategies={strategies.rows} onSelect={select} />;
 }
 
