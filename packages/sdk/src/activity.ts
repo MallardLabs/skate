@@ -477,9 +477,6 @@ export async function readActivity(
       ...(found ? found.map((a) => a.address).filter((a) => emits(a, MOVES_FROM_VERSION)) : (d.accounts?.version ?? 0) > MOVES_FROM_VERSION ? named : []),
     ].map(lower),
   );
-  /** Each account's own logs, from the queries asked of it. */
-  const ofAccount = (a: Address, logs: ScannedLog[][]) =>
-    accountQueries.flatMap((q, k) => (lower(q.address) === lower(a) ? logs[k]! : []));
   // skate9's fee recipient on the versions of the accounts read: an account's borrows to it are fees (before v7).
   const factories = [
     ...(opts.account && d.accounts ? [d.accounts.factory] : []),
@@ -524,6 +521,9 @@ export async function readActivity(
       ...(movers.has(lower(a)) ? [{ address: a, event: accountEv("MarketMigrated"), from }] : []),
     ];
   });
+  /** Each account's own logs, from the queries asked of it. */
+  const ofAccount = (a: Address, logs: ScannedLog[][]) =>
+    accountQueries.flatMap((q, k) => (lower(q.address) === lower(a) ? logs[k]! : []));
   // The rest at once: the Morpho events and the accounts' own, so a later read can ask for each event just once.
   const scanned = await scanLogs(client, [...morphoQueries, ...accountQueries], fromBlock, toBlock, opts.store);
   const raw = [...first.flat(), ...scanned.slice(0, morphoQueries.length).flat()] as unknown as (RawLog & { args: Args })[];
