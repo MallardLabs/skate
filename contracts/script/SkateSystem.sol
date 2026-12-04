@@ -220,19 +220,21 @@ abstract contract SkateSystem is NyseCalendar {
         return isYield(symbol) ? EARN_FEE_BPS : LONG_FEE_BPS;
     }
 
-    /// @notice Earn's yield-bearing dollars, looped against USDG: Spark's spUSDG, and Maple's syrupUSDG (retired from
-    /// Earn, see isRetired).
+    /// @notice Earn's yield-bearing dollars, looped against USDG: Spark's spUSDG, Maple's syrupUSDG, Midas's mGLO and
+    /// Ethena's sUSDe.
     function isYield(string memory symbol) internal pure returns (bool) {
         bytes32 s = keccak256(bytes(symbol));
-        return s == keccak256("spUSDG") || s == keccak256("syrupUSDG");
+        return s == keccak256("spUSDG") || s == keccak256("syrupUSDG") || s == keccak256("mGLO")
+            || s == keccak256("sUSDe");
     }
 
-    /// @notice Markets being closed to new positions: today syrupUSDG, which spUSDG replaced on Earn. Delisting is its
-    /// own step (retireMarkets, AddMarkets with RETIRE=true): a delisted market's positions can still be reduced and
-    /// closed, but an account refuses to move one in, so a new account version lists it like any other until its
-    /// owners have moved their positions over.
-    function isRetired(string memory symbol) internal pure returns (bool) {
-        return keccak256(bytes(symbol)) == keccak256("syrupUSDG");
+    /// @notice Markets being closed to new positions: none today. syrupUSDG was one from 2026-10 (spUSDG replaced it on
+    /// Earn) until 2026-12-04, when Earn began offering several strategies and it came back (ListAccountMarkets lists
+    /// it again). Delisting is its own step (retireMarkets, AddMarkets with RETIRE=true): a delisted market's
+    /// positions can still be reduced and closed, but an account refuses to move one in, so a new account version
+    /// lists it like any other until its owners have moved their positions over.
+    function isRetired(string memory) internal pure returns (bool) {
+        return false;
     }
 
     /// @notice Gentle trims: start 3 LTV points before Morpho's liquidation line, repay 5% of the debt per step there
@@ -474,25 +476,37 @@ abstract contract SkateSystem is NyseCalendar {
         });
     }
 
+    /// @notice USDe per sUSDe on Ethereum (sUSDe.convertToAssets(1e18)) on 2026-12-04.
+    uint256 internal constant SUSDE_RATE_DEFAULT = 1_261_586_162_044_478_148;
+
     /// @notice Spark's savings rate on spUSDG (Robinhood Chain mainnet `vsr`, 2026-10-19): 3.80% a year.
     uint256 internal constant SPUSDG_VSR = 1_000_000_001_182_641_576_793_209_935;
 
     /// @notice Markets added after launch: script/AddMarkets.s.sol adds them to the live testnet, and a fresh
     /// DeploySkate deploys them with the rest. Both are yield-bearing dollars looped against USDG at 91.5% LLTV with
-    /// 6 decimals, each copying its mainnet Morpho market and priced at NAV (USDG = 1, no quote feed), never at a DEX
-    /// discount.
+    /// each priced at NAV (USDG = 1, no quote feed), never at a DEX discount. syrupUSDG, spUSDG and mGLO copy their
+    /// mainnet Morpho markets; sUSDe has none there.
     ///  - syrupUSDG, Maple's (mainnet market 0x919a…61c7): an 18-decimal "syrupUSDG / USDG Exchange Rate" feed the
     ///    keeper copies from Chainlink's mainnet feed; SYRUPUSDG_RATE sets the start value (default: the mainnet answer
     ///    on 2026-10-12). Its pool copies mainnet's deepest syrupUSDG/USDG pool (v4, 0.08%, tick spacing 5), whose
-    ///    concentrated liquidity moves the price ~0.06% per $100k: full range needs ~350M USDG a side to match. Retired
-    ///    from Earn (isRetired).
+    ///    concentrated liquidity moves the price ~0.06% per $100k: full range needs ~350M USDG a side to match.
     ///  - spUSDG, Spark Savings USDG (mainnet market 0x0309…4114), Earn's market: a mock SparkVault V2 at Spark's
     ///    savings rate (SPUSDG_VSR; an env var of that name overrides it), priced by the vault itself (the oracle's
     ///    BASE_VAULT, sampling 1e8 shares, no feeds) as mainnet's oracle 0xe694…1574 is. Mainnet has no spUSDG pool
     ///    liquidity, so neither does the testnet: loops deposit into and redeem from the vault through the vault
     ///    router.
+    ///  - mGLO, Midas Fasanara Global Open (mainnet market 0x93ed…8cdb, 18 decimals): mainnet prices it with an
+    ///    8-decimal "mGLO/USD PriceLowered" feed that publishes the fund's NAV about once a month. The account
+    ///    factory's guard takes a price at most MAX_PRICE_AGE (5 days) old, so the testnet feed starts from mainnet's
+    ///    answer (MGLO_PRICE; default: the round of 2026-11-25) and the keeper publishes a round a day, grown at the
+    ///    rate of mainnet's last rounds. Mainnet has no mGLO pool of any depth; the testnet's copies syrupUSDG's.
+    ///  - sUSDe, Ethena's staked USDe (18 decimals): testnet only. Robinhood Chain's Ethena market is plain USDe,
+    ///    which earns nothing to loop. An 18-decimal "sUSDe / USDG Exchange Rate" feed starts from Ethereum's
+    ///    sUSDe.convertToAssets (SUSDE_RATE; default: 2026-12-04's) and the keeper grows it a round a day at Ethena's
+    ///    published staking yield. Parameters as syrupUSDG's.
     function addedCollaterals() internal view returns (CollateralConfig[] memory cs) {
-        cs = new CollateralConfig[](2);
+        // spUSDG last: the vault market, which a fresh deployment's vault router comes with.
+        cs = new CollateralConfig[](4);
         cs[0] = CollateralConfig({
             name: "Syrup USDG (skate9 testnet)",
             symbol: "syrupUSDG",
@@ -510,6 +524,38 @@ abstract contract SkateSystem is NyseCalendar {
             vaultVsr: 0
         });
         cs[1] = CollateralConfig({
+            name: "Midas Fasanara Global Open (skate9 testnet)",
+            symbol: "mGLO",
+            decimals: 18,
+            faucetAmount: 10_000e18,
+            feedDescription: "mGLO/USD PriceLowered",
+            feedDecimals: 8,
+            feedInUsdg: true,
+            initialPrice: _envPrice("MGLO_PRICE", 99_685_639),
+            lltv: 0.915e18,
+            seedLiquidity: 10_000_000e6,
+            poolFee: 800,
+            tickSpacing: 5,
+            poolDepth: 350_000_000e6,
+            vaultVsr: 0
+        });
+        cs[2] = CollateralConfig({
+            name: "Staked USDe (skate9 testnet)",
+            symbol: "sUSDe",
+            decimals: 18,
+            faucetAmount: 10_000e18,
+            feedDescription: "sUSDe / USDG Exchange Rate",
+            feedDecimals: 18,
+            feedInUsdg: true,
+            initialPrice: _envPrice("SUSDE_RATE", SUSDE_RATE_DEFAULT),
+            lltv: 0.915e18,
+            seedLiquidity: 10_000_000e6,
+            poolFee: 800,
+            tickSpacing: 5,
+            poolDepth: 350_000_000e6,
+            vaultVsr: 0
+        });
+        cs[3] = CollateralConfig({
             name: "Spark Savings USDG (skate9 testnet)",
             symbol: "spUSDG",
             decimals: 6,

@@ -4,6 +4,7 @@ import {
   DEFAULT_SYRUP_APY,
   FEED_KEYS,
   feedMarketOpen,
+  ACCRUED_FEEDS,
   MAINNET_FEEDS,
   marketMaker,
   syrupApy,
@@ -285,12 +286,15 @@ describe('config', () => {
       CBBTC: null,
       SYRUPUSDG: '0x3bEdEA9CE3ead0Db4EA60dC497568DEdDe85dBa3',
       USDG: null,
+      MGLO: null,
+      SUSDE: null,
     });
   });
 
-  it('mirrors a mainnet feed for every key; syrupUSDG copies the exchange rate the mainnet market prices with', () => {
-    expect(FEED_KEYS).toEqual(['NVDA', 'MSTR', 'CBBTC', 'SYRUPUSDG', 'USDG']);
-    expect(FEED_KEYS.every((k) => MAINNET_FEEDS[k])).toBe(true);
+  it('mirrors a mainnet feed for every key but the two the keeper accrues; syrupUSDG copies the exchange rate the mainnet market prices with', () => {
+    expect(FEED_KEYS).toEqual(['NVDA', 'MSTR', 'CBBTC', 'SYRUPUSDG', 'USDG', 'MGLO', 'SUSDE']);
+    expect(ACCRUED_FEEDS).toEqual(['MGLO', 'SUSDE']);
+    expect(FEED_KEYS.every((k) => !!MAINNET_FEEDS[k] !== ACCRUED_FEEDS.includes(k))).toBe(true);
     expect(new Set(Object.values(MAINNET_FEEDS)).size).toBe(5);
     expect(MAINNET_FEEDS.SYRUPUSDG).toBe('0x3bEdEA9CE3ead0Db4EA60dC497568DEdDe85dBa3');
   });
@@ -351,7 +355,7 @@ describe('runKeeper', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const s = await runKeeper({ KEEPER_PK: '0x' + '11'.repeat(32), FEED_NVDA: '' });
-    expect(s.results.map((r) => r.action)).toEqual(Array(5).fill('skipped'));
+    expect(s.results.map((r) => r.action)).toEqual(Array(7).fill('skipped'));
     expect(s.keeper).toMatch(/^0x[0-9a-fA-F]{40}$/);
     expect(fetchSpy).not.toHaveBeenCalled();
     vi.restoreAllMocks();

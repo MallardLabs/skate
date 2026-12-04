@@ -95,6 +95,38 @@
       "symbol": "cbBTC",
       "vault": false
     },
+    "mGLO": {
+      "collateralDecimals": 18,
+      "collateralToken": "0x6A3568aB308f0CF6ba07D606Ed59940dEB943bAa",
+      "feed": "0xDdDfa46933DdA5d98a67f0b2E043F19FB6AE8A1F",
+      "id": "0x50cef95db2e51e85b9a25bb3205fab142da19859cdcb6f1c5b997dae8f5694be",
+      "key": "mGLO",
+      "lltv": 915000000000000000,
+      "oracle": "0x24E52129d93800efB0AEBBA31c1ece2724a5AE89",
+      "poolFee": 800,
+      "poolHooks": "0x0000000000000000000000000000000000000000",
+      "poolIndex": 6,
+      "poolTickSpacing": 5,
+      "preLiquidation": "0x8286ED6f2Cf6b98140B4b267b7B0c3f80DdC1582",
+      "symbol": "mGLO",
+      "vault": false
+    },
+    "sUSDe": {
+      "collateralDecimals": 18,
+      "collateralToken": "0x09DDd73894d60160c5cf4fAc54cb894a1EEE9FE3",
+      "feed": "0x0C19c49a72a6cFB802cCB86e3CF4f28B8E1C09fF",
+      "id": "0x922b6bf5a227496c8effe63f7b542cb87ddf7063bb2a1ae3d08dd8e9f8d31ce9",
+      "key": "sUSDe",
+      "lltv": 915000000000000000,
+      "oracle": "0xbAb50F6EAd868adD76d42392fDF8Db0535845Ef1",
+      "poolFee": 800,
+      "poolHooks": "0x0000000000000000000000000000000000000000",
+      "poolIndex": 7,
+      "poolTickSpacing": 5,
+      "preLiquidation": "0x31Db15eb7bFc36197a17F1310ee25af882969fce",
+      "symbol": "sUSDe",
+      "vault": false
+    },
     "spUSDG": {
       "collateralDecimals": 6,
       "collateralToken": "0x0648D9f42D8DCA4EB3B1f9404Dda30B3Cd0Dfd71",

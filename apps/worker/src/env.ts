@@ -25,6 +25,8 @@ export interface Env {
   FEED_CBBTC?: string;
   FEED_SYRUPUSDG?: string;
   FEED_USDG?: string;
+  FEED_MGLO?: string;
+  FEED_SUSDE?: string;
   /**
    * syrupUSDG's yield (decimal APY, e.g. "0.05"). Only used when the mainnet exchange rate can't be read: the keeper then
    * grows the testnet syrupUSDG feed at this rate so it keeps accruing. Defaults to DEFAULT_SYRUP_APY.
@@ -32,6 +34,10 @@ export interface Env {
   SYRUP_APY?: string;
   /** spUSDG's yield (decimal APY) for /v1/yields when the mainnet vault can't be read. Defaults to 0.038. */
   SPUSDG_APY?: string;
+  /** mGLO's and sUSDe's yields (decimal APY) when their live rate can't be read: /v1/yields reports them, and the
+   * keeper grows their testnet feeds at them. Default to DEFAULT_MGLO_APY and DEFAULT_SUSDE_APY. */
+  MGLO_APY?: string;
+  SUSDE_APY?: string;
   /**
    * Rate keeper: target borrow APY per market key (the SDK's marketKey, the symbol for every market from before v12),
    * as JSON, e.g. {"cbBTC":0.049,"NVDA":0.063}. Markets without an entry are left alone; empty/unset = rate keeper off.

@@ -55,15 +55,24 @@
     // from Spark's mainnet vault (the vault's address comes from @skate/sdk).
     "FEED_SYRUPUSDG": "0xbF5EdffEb91547be8A55bfa21296bf7E6B8e11C2",
     "FEED_USDG": "0xFae9CB07598c5693fb73940AD0A7aDC23F6e6c92",
+    // mGLO ("mGLO/USD PriceLowered", 8 decimals) and sUSDe ("sUSDe / USDG Exchange Rate", 18 decimals), added by
+    // AddMarkets on 2026-12-04. Neither copies a mainnet round: the keeper publishes one a day, grown at the token's
+    // live yield (ACCRUED_FEEDS in src/keeper/config.ts).
+    "FEED_MGLO": "0xDdDfa46933DdA5d98a67f0b2E043F19FB6AE8A1F",
+    "FEED_SUSDE": "0x0C19c49a72a6cFB802cCB86e3CF4f28B8E1C09fF",
     // Native APYs (docs/rates.md), used only if the mainnet rate can't be read: the keeper then accrues the syrupUSDG
     // feed itself, and /v1/yields reports them.
     "SYRUP_APY": "0.05",
     "SPUSDG_APY": "0.038",
+    // mGLO's and sUSDe's, when the mainnet NAV feed or Ethena's API can't be read (2026-12-04).
+    "MGLO_APY": "0.069",
+    "SUSDE_APY": "0.049",
     // Rate keeper targets: borrow APY per market key (the SDK's marketKey: the symbol for every market from before v12,
     // so "NVDA" is the 77% market only, never NVDA-galaxy or NVDA-thesis), from docs/rates.md (mainnet 30-day averages,
     // 2026-10-12; spUSDG 2026-10-19). Empty = off.
     // It holds until SetupRateKeeper has given the keeper its position (see README).
-    "RATE_TARGETS": "{\"cbBTC\":0.049,\"NVDA\":0.063,\"MSTR\":0.075,\"syrupUSDG\":0.042,\"spUSDG\":0.031}",
+    // mGLO: its mainnet market's borrow APY on 2026-12-04 (5.5%). sUSDe has no mainnet market: the USDe/USDG market's (4.3%).
+    "RATE_TARGETS": "{\"cbBTC\":0.049,\"NVDA\":0.063,\"MSTR\":0.075,\"syrupUSDG\":0.042,\"spUSDG\":0.031,\"mGLO\":0.055,\"sUSDe\":0.043}",
     // Rate keeper mirrors (v12): testnet market key → Robinhood Chain mainnet Morpho market id. The keeper's own position
     // copies that market's supply and borrow (src/rates/mirror.ts), read where two MAINNET_RPC_URL entries agree, so
     // AdaptiveCurveIrm's rate follows mainnet's utilization; testers' positions come on top. A market the SDK's testnet

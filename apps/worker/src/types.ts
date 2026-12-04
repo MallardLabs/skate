@@ -52,9 +52,11 @@ export interface AssetYield {
   /**
    * 'mainnet-feed-30d': growth of the mainnet exchange-rate feed over its last 30 daily rounds (syrupUSDG: Chainlink's
    * syrupUSDG / USDG on Robinhood Chain). 'mainnet-vault-rate': the mainnet vault's savings rate now (spUSDG: Spark's
-   * vsr). 'fallback': that read failed, so this is the worker's SYRUP_APY / SPUSDG_APY.
+   * vsr). 'mainnet-feed-rounds': growth of a mainnet price feed over its last few rounds (mGLO: Midas's monthly NAV
+   * feed). 'issuer-api': the issuer's own published rate (sUSDe: Ethena's 30-day average). 'fallback': that read
+   * failed, so this is the worker's SYRUP_APY / SPUSDG_APY / MGLO_APY / SUSDE_APY.
    */
-  source: 'mainnet-feed-30d' | 'mainnet-vault-rate' | 'fallback';
+  source: 'mainnet-feed-30d' | 'mainnet-vault-rate' | 'mainnet-feed-rounds' | 'issuer-api' | 'fallback';
   /** Unix seconds: the feed's latest round or the mainnet block read, or now for a fallback. */
   asOf: number;
 }
@@ -83,8 +85,11 @@ export interface MarketRates {
   swapFeeBps: number;
 }
 
-/** Testnet mock feeds the keeper writes: the stocks (24/5), then cbBTC, syrupUSDG and USDG (24/7). */
-export type FeedKey = 'NVDA' | 'MSTR' | 'CBBTC' | 'SYRUPUSDG' | 'USDG';
+/**
+ * Testnet mock feeds the keeper writes: the stocks (24/5), then cbBTC, syrupUSDG and USDG (24/7), which copy mainnet
+ * rounds, and mGLO and sUSDe (24/7), which the keeper accrues itself (ACCRUED_FEEDS).
+ */
+export type FeedKey = 'NVDA' | 'MSTR' | 'CBBTC' | 'SYRUPUSDG' | 'USDG' | 'MGLO' | 'SUSDE';
 
 export interface FeedReading {
   address: string;

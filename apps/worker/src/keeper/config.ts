@@ -27,13 +27,37 @@ export const MAINNET_FEEDS: Partial<Record<FeedKey, Address>> = {
   USDG: '0x61B7e5650328764B076A108EFF5fa7282a1B9aD2', // USDG / USD
 };
 
-/** Trading hours per feed: stock feeds follow the 24/5 session; cbBTC, syrupUSDG and USDG trade 24/7. */
+/**
+ * Feeds with no mainnet round to copy every day, which the keeper accrues itself: a round a heartbeat, the last one
+ * grown at the token's live yield (yields.ts), so the account factory's price guard (at most 5 days old) keeps passing.
+ *  - MGLO, Midas Fasanara Global Open: mainnet's "mGLO/USD PriceLowered" feed publishes the fund's NAV about once a
+ *    month (seven rounds from 2026-06-24 to 2026-11-25), far past that guard, so the testnet feed starts from its
+ *    answer and grows at the rate of its last rounds.
+ *  - SUSDE, Ethena's staked USDe: no market or feed on Robinhood Chain (mainnet's is plain USDe, which earns nothing
+ *    to loop). A testnet-only strategy: USDG per sUSDe, grown at Ethena's published staking yield.
+ */
+export const ACCRUED_FEEDS: readonly FeedKey[] = ['MGLO', 'SUSDE'];
+
+/**
+ * Robinhood Chain mainnet's "mGLO/USD PriceLowered" feed (8 decimals), which the mainnet mGLO/USDG Morpho market
+ * 0x93ed…8cdb prices with. Checked on-chain (description, decimals, rounds) on 2026-12-04. Read for mGLO's yield only.
+ */
+export const MAINNET_MGLO_FEED: Address = '0x713bA6049D09AB6E82A3d96a31e89B284F69C2f0';
+
+/** mGLO's yield when the mainnet feed can't be read: 6.9%, its growth from 2026-09-25 to 2026-11-25. */
+export const DEFAULT_MGLO_APY = 0.069;
+/** sUSDe's yield when Ethena's API can't be read: 4.9%, its 30-day average on 2026-12-02. */
+export const DEFAULT_SUSDE_APY = 0.049;
+
+/** Trading hours per feed: stock feeds follow the 24/5 session; the rest trade 24/7. */
 export const FEED_HOURS: Record<FeedKey, '24/5' | '24/7'> = {
   NVDA: '24/5',
   MSTR: '24/5',
   CBBTC: '24/7',
   SYRUPUSDG: '24/7',
   USDG: '24/7',
+  MGLO: '24/7',
+  SUSDE: '24/7',
 };
 
 /**
@@ -74,6 +98,10 @@ function apyVar(v: string | undefined, fallback: number): number {
   const n = s ? Number(s) : NaN;
   return Number.isFinite(n) && n >= 0 && n < 1 ? n : fallback;
 }
+
+/** MGLO_APY and SUSDE_APY as decimal APYs, falling back to their defaults when unset or outside [0, 1). */
+export const mgloApy = (env: Env): number => apyVar(env.MGLO_APY, DEFAULT_MGLO_APY);
+export const susdeApy = (env: Env): number => apyVar(env.SUSDE_APY, DEFAULT_SUSDE_APY);
 
 /** SYRUP_APY as a decimal APY, falling back to DEFAULT_SYRUP_APY when unset or outside [0, 1). */
 export const syrupApy = (env: Env): number => apyVar(env.SYRUP_APY, DEFAULT_SYRUP_APY);

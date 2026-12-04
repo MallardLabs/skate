@@ -117,6 +117,20 @@ export const rawDeployments: RawDeployment[] = [
         "preLiquidation": "0x3A9F8773F7913A7c49653a40C5d90761234355bE"
       },
       {
+        "symbol": "mGLO",
+        "id": "0x50cef95db2e51e85b9a25bb3205fab142da19859cdcb6f1c5b997dae8f5694be",
+        "collateralToken": "0x6A3568aB308f0CF6ba07D606Ed59940dEB943bAa",
+        "collateralDecimals": 18,
+        "feed": "0xDdDfa46933DdA5d98a67f0b2E043F19FB6AE8A1F",
+        "oracle": "0x24E52129d93800efB0AEBBA31c1ece2724a5AE89",
+        "lltv": "915000000000000000",
+        "poolFee": 800,
+        "poolTickSpacing": 5,
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false,
+        "preLiquidation": "0x8286ED6f2Cf6b98140B4b267b7B0c3f80DdC1582"
+      },
+      {
         "symbol": "MSTR",
         "id": "0xb39d2180caf933c622e950766760ee7b39780afce4cb5dd72df101ebb6dfe355",
         "collateralToken": "0xec1520cc07538e4F99e522649e4864E099081294",
@@ -175,6 +189,20 @@ export const rawDeployments: RawDeployment[] = [
         "poolHooks": "0x0000000000000000000000000000000000000000",
         "vault": false,
         "preLiquidation": "0x04349161680F03A8cd7c74D3062F5368f863B16F"
+      },
+      {
+        "symbol": "sUSDe",
+        "id": "0x922b6bf5a227496c8effe63f7b542cb87ddf7063bb2a1ae3d08dd8e9f8d31ce9",
+        "collateralToken": "0x09DDd73894d60160c5cf4fAc54cb894a1EEE9FE3",
+        "collateralDecimals": 18,
+        "feed": "0x0C19c49a72a6cFB802cCB86e3CF4f28B8E1C09fF",
+        "oracle": "0xbAb50F6EAd868adD76d42392fDF8Db0535845Ef1",
+        "lltv": "915000000000000000",
+        "poolFee": 800,
+        "poolTickSpacing": 5,
+        "poolHooks": "0x0000000000000000000000000000000000000000",
+        "vault": false,
+        "preLiquidation": "0x31Db15eb7bFc36197a17F1310ee25af882969fce"
       }
     ]
   },
