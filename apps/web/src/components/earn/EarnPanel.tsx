@@ -1,13 +1,16 @@
-import { toHuman, type IncreasePlan, type MarketSnapshot } from "@skate/sdk";
+import { marketKey, toHuman, type IncreasePlan, type MarketSnapshot } from "@skate/sdk";
 import { cn } from "../../lib/cn";
 import { breakEvenBorrow, netApy } from "../../lib/earn";
 import { fmtPct, fmtToken, fmtUsd } from "../../lib/format";
+import type { compareAt } from "../../lib/strategies";
 import { signedPct } from "../portfolio/fmt";
 import { fmtLevShort, fmtPctTrim } from "../trade/lib";
 import { HairRow } from "../Figures";
 import { AnimatedNumber, FeesLabel } from "../ui";
 import { fmtApy, fmtRate } from "./fmt";
 import { NetApyChart } from "./NetApyChart";
+
+type Compared = ReturnType<typeof compareAt>[number];
 
 /**
  * What the loop would earn: net APY against the borrow rate, the position's risk and fees, and the gain over simply
@@ -21,6 +24,7 @@ export function EarnPanel({
   lltv,
   yieldApy,
   tradeFeeBps,
+  others,
   className,
 }: {
   snap: MarketSnapshot;
@@ -31,6 +35,8 @@ export function EarnPanel({
   yieldApy: number;
   /** skate9's fee on each trade for whoever takes this one, in bps (0: none). */
   tradeFeeBps: number;
+  /** Every open strategy's net APY at this leverage within its own cap (compareAt), this one included. */
+  others?: Compared[];
   className?: string;
 }) {
   const met = plan.preview.metrics;
@@ -81,6 +87,11 @@ export function EarnPanel({
       <div className="mt-4">
         <VsHolding symbol={snap.market.symbol} loop={net} hold={yieldApy} />
       </div>
+      {others && others.length > 1 && (
+        <div className="mt-5">
+          <VsStrategies rows={others} current={marketKey(snap.market)} lev={lev} />
+        </div>
+      )}
     </aside>
   );
 }
@@ -113,6 +124,41 @@ function VsHolding({ symbol, loop, hold }: { symbol: string; loop: number; hold:
           </dd>
           <dd className="num w-[60px] shrink-0 text-right font-semibold text-ink-2">{fmtApy(hold)}</dd>
         </div>
+      </dl>
+    </section>
+  );
+}
+
+/** This strategy's net APY against the others', each at the user's leverage within its own cap, as bars. */
+function VsStrategies({ rows, current, lev }: { rows: Compared[]; current: string; lev: number }) {
+  const scale = Math.max(...rows.map((r) => r.apy), 0.01) * 1.08;
+  const w = (x: number) => `${Math.max((Math.max(x, 0) / scale) * 100, 1.5)}%`;
+  return (
+    <section aria-label="Compared with the other strategies">
+      <h3 className="text-xs font-medium text-ink-3">vs. other strategies</h3>
+      <dl className="mt-2.5 flex flex-col gap-2.5 text-[13px]">
+        {rows.map((r) => {
+          const here = r.key === current;
+          // A strategy whose cap is under this leverage is quoted at its cap.
+          const capped = r.lev < lev - 1e-9;
+          return (
+            <div key={r.key} className="flex items-center gap-3">
+              <dt className={cn("w-[76px] shrink-0 truncate", here ? "font-semibold" : "font-medium text-ink-2")}>{r.symbol}</dt>
+              <dd className="relative h-2 flex-1 rounded-full" aria-hidden>
+                <span
+                  className={cn("absolute inset-y-0 left-0 rounded-full transition-[width] duration-300", here ? "bg-ink" : "bg-ink/20")}
+                  style={{ width: w(r.apy) }}
+                />
+              </dd>
+              <dd className={cn("num shrink-0 text-right font-semibold", here ? "" : "text-ink-2")}>
+                {capped && <span className="mr-1.5 text-xs font-medium text-ink-3">at {fmtLevShort(r.lev)}</span>}
+                <span className="inline-block w-[52px]">
+                  <AnimatedNumber value={r.apy} format={fmtApy} />
+                </span>
+              </dd>
+            </div>
+          );
+        })}
       </dl>
     </section>
   );

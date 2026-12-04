@@ -563,6 +563,8 @@ const TOKEN_ICONS: Record<string, string> = {
   WETH: "/tokens/WETH.png",
   spUSDG: "/tokens/spUSDG.svg",
   syrupUSDG: "/tokens/syrupUSDG.png",
+  mGLO: "/tokens/mGLO.png",
+  sUSDe: "/tokens/sUSDe.png",
   deSPXA: "/tokens/deSPXA.png",
 };
 

@@ -1,24 +1,32 @@
 import { marketKey, type SkateMarket } from "@skate/sdk";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { CircleAlert } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useCallback, useMemo, useState } from "react";
 import { EarnHero } from "../components/earn/EarnHero";
 import { EarnPanel } from "../components/earn/EarnPanel";
 import { EarnWidget } from "../components/earn/EarnWidget";
+import { StrategyChips, StrategyRail } from "../components/earn/StrategyRail";
+import { StrategyTable } from "../components/earn/StrategyTable";
+import { useStrategies } from "../components/earn/useStrategies";
 import { MainnetEarn } from "../components/mainnet/MainnetViews";
 import { NoMarkets } from "../components/NoMarkets";
 import { useMedia } from "../components/trade/lib";
 import type { WidgetView } from "../components/trade/TradeWidget";
+import { EarnLine } from "../components/trade/Hero";
 import { useTrade } from "../components/trade/useTrade";
+import { fmtApy } from "../components/earn/fmt";
+import { Notice } from "../components/ui";
 import { earnRefLeverage, netApy } from "../lib/earn";
 import { isFiniteNumber, useLastSeen } from "../lib/lastSeen";
 import { useMarketRates } from "../lib/marketRates";
 import { useViewNetwork } from "../lib/network";
 import { isOpenForNew, isYieldMarket, pickMarket, sortMarkets, useNetwork, useSnapshots } from "../lib/skate";
+import { bestStrategy, compareAt, type Strategy } from "../lib/strategies";
 import { useTitle } from "../lib/useTitle";
 import { useNativeYields } from "../lib/yields";
 
-/** Earn: loop a yield-bearing dollar. `m` is the selected yield market's symbol. */
+/** Earn: loop a yield-bearing dollar. Without `m`, the table of strategies; with it, that strategy's card (`m` a market key). */
 export const Route = createFileRoute("/earn")({
   validateSearch: (s: Record<string, unknown>): { m?: string } => (typeof s.m === "string" && s.m ? { m: s.m } : {}),
   component: Earn,
@@ -31,8 +39,8 @@ function Earn() {
   const { deployment, chainId, status } = useNetwork();
   const net = useViewNetwork();
   const snaps = useSnapshots();
-  // A retired or delisted market (syrupUSDG, which spUSDG replaced) takes no new loops; open ones are managed from
-  // Portfolio.
+  const strategies = useStrategies();
+  // A retired or delisted market takes no new loops; open ones are managed from Portfolio.
   const markets = useMemo(
     () =>
       deployment
@@ -45,7 +53,35 @@ function Earn() {
 
   if (net === "mainnet") return <MainnetEarn />;
   if (!market) return <NoMarkets status={status} chainId={chainId} product={deployment ? "Earn" : "skate9"} />;
-  return <EarnMarket market={market} markets={markets} onSelect={select} />;
+  if (!wanted) return <EarnIndex strategies={strategies.rows} loading={strategies.loading} failed={snaps.isError && !snaps.data} />;
+  return <EarnMarket market={market} markets={markets} strategies={strategies.rows} onSelect={select} />;
+}
+
+/** "Earn up to 9.6% on USDG" over the table: the best open strategy at its reference leverage. */
+function EarnIndex({ strategies, loading, failed }: { strategies: Strategy[]; loading: boolean; failed: boolean }) {
+  const { chainId } = useNetwork();
+  const best = bestStrategy(strategies);
+  // The headline renders with the page from the last best seen, then rolls to the live one.
+  const seen = useLastSeen(`earn-best:${chainId}`, best?.apy ?? undefined, true, isFiniteNumber);
+  const apy = best?.apy ?? seen ?? null;
+  return (
+    <div className="flex flex-col items-center gap-6 pt-1 sm:gap-9">
+      <section aria-labelledby="earn-h" className="flex w-full flex-col items-center text-center sm:pt-4">
+        <h1 id="earn-h" className="sr-only">
+          {apy !== null && apy > 0 ? `Earn up to ${fmtApy(apy)} on USDG` : "Earn"}
+        </h1>
+        {apy !== null && apy > 0 ? (
+          <AnimatePresence initial={false}>
+            <EarnLine apy={apy} upTo />
+          </AnimatePresence>
+        ) : (
+          <div aria-hidden className="h-[106px] sm:h-[72px]" />
+        )}
+      </section>
+      {failed && <Notice tone="danger" icon={CircleAlert} lead="Couldn't reach the network. Retrying." className="w-full max-w-[1000px]" />}
+      <StrategyTable rows={strategies} loading={loading} />
+    </div>
+  );
 }
 
 const panelMotion = {
@@ -54,7 +90,17 @@ const panelMotion = {
 };
 const spring = { type: "spring", stiffness: 380, damping: 38 } as const;
 
-function EarnMarket({ market, markets, onSelect }: { market: SkateMarket; markets: SkateMarket[]; onSelect: (s: string) => void }) {
+function EarnMarket({
+  market,
+  markets,
+  strategies,
+  onSelect,
+}: {
+  market: SkateMarket;
+  markets: SkateMarket[];
+  strategies: Strategy[];
+  onSelect: (s: string) => void;
+}) {
   const t = useTrade(market);
   const snaps = useSnapshots();
   const { chainId } = useNetwork();
@@ -79,26 +125,39 @@ function EarnMarket({ market, markets, onSelect }: { market: SkateMarket; market
   // The loop's panel slides out beside the card as soon as there is a plan (an amount), and leaves with it.
   const showPanel = view === "form" && !!plan && !!t.snap;
   const motion = desktop ? panelMotion.desktop : panelMotion.mobile;
+  const key = marketKey(market);
+  const others = useMemo(() => compareAt(strategies, t.lev), [strategies, t.lev]);
 
   return (
     <div className="flex flex-col items-center gap-5 pt-1 sm:gap-6">
       <EarnHero symbol={market.symbol} apy={heroApy} lev={heroLev} reserve={heroApy === null && snaps.isPending} />
-      <div className="relative flex w-full flex-col items-center gap-4 lg:flex-row lg:items-start lg:justify-center">
-        <m.div layout="position" layoutDependency={showPanel} transition={spring} className="w-full max-w-[440px] lg:w-[440px] lg:shrink-0">
-          <EarnWidget
-            t={t}
-            view={view}
-            onView={setView}
-            markets={markets} snaps={snaps.data} yields={yields} onSelectMarket={onSelect} />
-        </m.div>
-        <AnimatePresence mode="popLayout">
-          {showPanel && (
-            <m.div key="panel" {...motion} transition={spring} className="w-full max-w-[440px] lg:w-[420px] lg:shrink-0">
-              <EarnPanel snap={t.snap!} plan={plan} current={t.planCurrent} lev={t.lev} lltv={t.lltv} yieldApy={native.apy} tradeFeeBps={t.tradeFeeBps}
-              />
-            </m.div>
-          )}
-        </AnimatePresence>
+      {!desktop && <StrategyChips rows={strategies} current={key} />}
+      <div className="relative flex w-full flex-col items-center gap-4 lg:flex-row lg:items-start lg:justify-center lg:gap-5">
+        {/* The rail replaces the card's market picker on desktop. */}
+        {desktop && (
+          <m.div layout="position" layoutDependency={showPanel} transition={spring} className="w-[240px] shrink-0 xl:w-[280px]">
+            <StrategyRail rows={strategies} current={key} />
+          </m.div>
+        )}
+        <div className="flex w-full min-w-0 flex-col items-center gap-4 lg:w-auto lg:flex-row lg:flex-wrap lg:items-start lg:justify-center lg:gap-5">
+          <m.div layout="position" layoutDependency={showPanel} transition={spring} className="w-full max-w-[440px] lg:w-[440px] lg:shrink-0">
+            <EarnWidget
+              t={t}
+              view={view}
+              onView={setView}
+              picker={!desktop}
+              markets={markets} snaps={snaps.data} yields={yields} onSelectMarket={onSelect} />
+          </m.div>
+          <AnimatePresence mode="popLayout">
+            {showPanel && (
+              <m.div key="panel" {...motion} transition={spring} className="w-full max-w-[440px] lg:w-[420px] lg:shrink-0">
+                <EarnPanel snap={t.snap!} plan={plan} current={t.planCurrent} lev={t.lev} lltv={t.lltv} yieldApy={native.apy} tradeFeeBps={t.tradeFeeBps}
+                  others={others}
+                />
+              </m.div>
+            )}
+          </AnimatePresence>
+        </div>
       </div>
     </div>
   );
