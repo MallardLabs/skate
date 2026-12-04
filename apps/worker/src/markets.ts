@@ -10,6 +10,7 @@ import { publicTransport } from './http';
 import { shortError } from './keeper/chain';
 import { DEFAULT_TESTNET_RPC } from './keeper/config';
 import { IRM } from './rates/decide';
+import { keeperStore } from './state';
 import type { MarketRates, MarketRatesResponse } from './types';
 
 const CHAIN_ID = robinhoodTestnet.id;
@@ -20,6 +21,18 @@ export const MARKETS_TTL_S = 15;
 export const MARKETS_STALE_S = 45;
 /** When no market could be read, page views answer from that failure this long instead of reading again. */
 export const MARKETS_FAIL_S = 15;
+
+/**
+ * The last rates read are kept (KV, when bound) this long as a fallback. From some Cloudflare locations the public RPCs
+ * refuse the read outright (429, seen 2026-12-04 after the read was already down to two markets at a time), and a
+ * location's edge cache starts empty. Borrow rates drift slowly and the app only uses these until its own reads land,
+ * so rates a few minutes old beat none.
+ */
+export const MARKETS_LAST_GOOD_S = 10 * 60;
+/** The fallback is written at most this often per isolate. */
+const SAVE_EVERY_MS = 60_000;
+const LAST_KEY = `markets:last:v1:${CHAIN_ID}`;
+let savedAt = 0;
 
 /** How many markets are read at once (see readMarketRates). */
 const READS_AT_ONCE = 2;
@@ -34,12 +47,33 @@ const MAX_FEE_BPS = 100;
 
 /** GET /v1/markets. Throws only when no market could be read, and keeps that failure MARKETS_FAIL_S. */
 export function getMarketRates(env: Env, ctx?: WaitUntil): Promise<MarketRatesResponse> {
-  return cached(`markets:v1:${CHAIN_ID}`, MARKETS_TTL_S, () => readMarketRates(env), {
+  return cached(`markets:v1:${CHAIN_ID}`, MARKETS_TTL_S, () => readOrLastGood(env, ctx), {
     edge: true,
     ctx,
     staleSeconds: MARKETS_STALE_S,
     failSeconds: MARKETS_FAIL_S,
   });
+}
+
+/** A fresh read, kept as the fallback; when it fails, the last one kept, if recent enough. Without KV: the read alone. */
+async function readOrLastGood(env: Env, ctx?: WaitUntil): Promise<MarketRatesResponse> {
+  const store = keeperStore(env);
+  try {
+    const fresh = await readMarketRates(env);
+    if (store.durable && Date.now() - savedAt > SAVE_EVERY_MS) {
+      savedAt = Date.now();
+      const save = store.put(LAST_KEY, fresh, MARKETS_LAST_GOOD_S).catch((e) => console.warn('[markets] fallback not saved:', shortError(e)));
+      if (ctx) ctx.waitUntil(save);
+      else await save;
+    }
+    return fresh;
+  } catch (err) {
+    const last = store.durable ? await store.get<MarketRatesResponse>(LAST_KEY).catch(() => null) : null;
+    const usable = last && last.chainId === CHAIN_ID && Number.isFinite(last.updatedAt) && Date.now() - last.updatedAt < MARKETS_LAST_GOOD_S * 1000;
+    if (!usable) throw err;
+    console.warn('[markets] read failed, serving the last rates kept:', shortError(err));
+    return last;
+  }
 }
 
 async function readMarketRates(env: Env): Promise<MarketRatesResponse> {

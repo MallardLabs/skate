@@ -14,7 +14,7 @@ vi.mock('@skate/sdk', async (importOriginal) => ({
   },
 }));
 
-const { getMarketRates, MARKETS_FAIL_S } = await import('../src/markets');
+const { getMarketRates, MARKETS_FAIL_S, MARKETS_LAST_GOOD_S } = await import('../src/markets');
 const { default: worker } = await import('../src/index');
 
 // By key: markets on one collateral (NVDA, NVDA-galaxy, NVDA-thesis) are each their own entry.
@@ -61,6 +61,28 @@ describe('GET /v1/markets', () => {
     expect(r.markets.MSTR).toBeUndefined();
     expect(Object.keys(r.markets)).toHaveLength(KEYS.length - 1);
     expect(warn).toHaveBeenCalledWith('[markets] MSTR: read failed:', 'MSTR: RPC Request failed');
+  });
+
+  it('serves the last rates kept when no market can be read, until they are too old', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const kv = new Map<string, string>();
+    const KEEPER = { get: async (k: string) => kv.get(k) ?? null, put: async (k: string, v: string) => void kv.set(k, v), delete: async (k: string) => void kv.delete(k) };
+    const env = { ...ENV, KEEPER } as unknown as typeof ENV;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const first = await getMarketRates(env);
+    expect(kv.size).toBe(1);
+
+    // Every read fails (the RPC refuses this location): the rates kept a minute ago are served, not an error.
+    for (const m of getDeployment(46630).markets) reads.fail.add(m.symbol);
+    clearMemoryCache();
+    clock.mockReturnValue(now + 60_000);
+    expect(await getMarketRates(env)).toEqual(first);
+
+    // Past MARKETS_LAST_GOOD_S they are no longer worth showing.
+    clearMemoryCache();
+    clock.mockReturnValue(now + (MARKETS_LAST_GOOD_S + 1) * 1000);
+    await expect(getMarketRates(env)).rejects.toThrow('no testnet market could be read');
   });
 
   it('throws when no market could be read, and remembers that for a few seconds only', async () => {
