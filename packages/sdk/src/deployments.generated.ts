@@ -162,17 +162,17 @@ export const rawDeployments: RawDeployment[] = [
         "symbol": "NVDA",
         "key": "NVDA-galaxy",
         "curator": "Galaxy",
-        "id": "0x312430dcbb509e4fa7d3f4acab06c1c550e48fbfffddc58c48e96fe2fd0201b3",
+        "id": "0x7d8f95065c9535a6c7424fcda42a562a443123d0073e61b2aacb76c138756977",
         "collateralToken": "0x8C4D50Df7F7c98F0c0222688A962D06F76539959",
         "collateralDecimals": 18,
         "feed": "0xf5EBF95beB1797Ab0Ff573B81bE16F3d777E71AC",
-        "oracle": "0xC3d43Cc03ac7638c1787042db84eD68b11099D2C",
+        "oracle": "0x7d7C0A66745516A0e0042E4F7a5dF52498aD78bE",
         "lltv": "625000000000000000",
         "poolFee": 500,
         "poolTickSpacing": 10,
         "poolHooks": "0x0000000000000000000000000000000000000000",
         "vault": false,
-        "preLiquidation": "0xdbEfAdB6342b1b2C3DAc3E35c1E21C0D1623b473"
+        "preLiquidation": "0x58B0b9A1015FFdD00Ca0975B30EaEe1190EF8949"
       },
       {
         "symbol": "NVDA",

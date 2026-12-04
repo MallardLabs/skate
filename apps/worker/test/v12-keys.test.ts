@@ -60,12 +60,13 @@ function curated(): FakeState {
 }
 
 describe('the curated deployment', () => {
-  it('has three markets on NVDA, one feed and one oracle between them, told apart by key', () => {
+  it('has three markets on NVDA, one feed between them, told apart by key', () => {
     const d = curatedDeployment();
     const nvda = d.markets.filter((m) => m.symbol === 'NVDA');
     expect(nvda.map(marketKey)).toEqual(['NVDA', 'NVDA-galaxy', 'NVDA-thesis']);
     expect(new Set(nvda.map((m) => m.collateral.feed)).size).toBe(1);
-    expect(new Set(nvda.map((m) => m.params.oracle)).size).toBe(1);
+    // Galaxy's market was renewed on 2026-12-04 with its own oracle contract on the same feed (RenewMarket).
+    expect(new Set(nvda.map((m) => m.params.oracle)).size).toBe(2);
   });
 });
 
