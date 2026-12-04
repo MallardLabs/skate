@@ -436,8 +436,8 @@ describe("one market that can't be read or priced doesn't hide the others (2026-
     const reads = await readMarkets(fakeChain({ oracleReverts: ["NVDA"], rpcFails: ["MSTR"] }).client, d);
     expect(reads.unpriced.NVDA).toMatchObject({ priceUnavailable: true, oraclePrice: null, priceError: "oracleReverted" });
     expect(reads.priced.NVDA).toBeUndefined();
-    // Every market on NVDA's oracle (the curators' NVDA markets share it) has no price; the rest are priced.
-    const onOracle = d.markets.filter((m) => m.params.oracle === nvda.params.oracle).map((m) => marketKey(m));
+    // Every NVDA market's oracle reads the one feed, so none has a price; the rest are priced.
+    const onOracle = d.markets.filter((m) => m.symbol === nvda.symbol).map((m) => marketKey(m));
     expect(Object.keys(reads.unpriced).sort()).toEqual([...onOracle].sort());
     expect(reads.failed).toEqual(["MSTR"]);
     expect(reads.priced.cbBTC!.oraclePrice).toBeGreaterThan(0n);
