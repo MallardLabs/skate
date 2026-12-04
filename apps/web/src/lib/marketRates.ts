@@ -18,6 +18,16 @@ async function fetchMarketRates(signal: AbortSignal): Promise<Record<string, Rat
   );
 }
 
+/** The rates as a query: main.tsx starts it with the page, like the funding feed. */
+export const marketRatesQuery = {
+  queryKey: ["market-rates", FUNDING_API_URL] as const,
+  queryFn: ({ signal }: { signal: AbortSignal }) => fetchMarketRates(signal),
+  staleTime: 15_000,
+};
+
+/** Only Robinhood Chain testnet has them (and never the dev fixture). */
+export const marketRatesWanted = (chainId: number) => !FUNDING_FIXTURE && chainId === robinhoodTestnet.id;
+
 /**
  * Testnet borrow rates from the worker's edge cache (at most a minute old), by market symbol: the same numbers the
  * snapshots read, in one fast request instead of three chained RPC calls. Only a head start for the headlines, until
@@ -25,12 +35,6 @@ async function fetchMarketRates(signal: AbortSignal): Promise<Record<string, Rat
  */
 export function useMarketRates(): Record<string, RateInputs> | undefined {
   const { chainId } = useNetwork();
-  const q = useQuery({
-    queryKey: ["market-rates", FUNDING_API_URL],
-    enabled: !FUNDING_FIXTURE && chainId === robinhoodTestnet.id,
-    queryFn: ({ signal }) => fetchMarketRates(signal),
-    staleTime: 15_000,
-    retry: 0,
-  });
+  const q = useQuery({ ...marketRatesQuery, enabled: marketRatesWanted(chainId), retry: 0 });
   return chainId === robinhoodTestnet.id ? q.data : undefined;
 }

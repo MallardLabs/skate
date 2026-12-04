@@ -1,10 +1,11 @@
-import type { FundingResponse, Venue, VenueFunding } from "@skate/sdk";
-import { useQuery } from "@tanstack/react-query";
+import type { FundingResponse, SkateDeployment, Venue, VenueFunding } from "@skate/sdk";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { FUNDING_API_URL, FUNDING_FIXTURE } from "./env";
 import { safeHref } from "./safeHref";
 import { FUNDING_ASSET, useNetwork } from "./skate";
 
-export async function fetchFunding(assets: string[], signal: AbortSignal): Promise<FundingResponse> {
+/** The worker's funding feed alone: one fast request. The venues it couldn't reach are still marked failed. */
+export async function fetchWorkerFunding(assets: string[], signal: AbortSignal): Promise<FundingResponse> {
   if (FUNDING_FIXTURE) return fundingFixture();
   const get = (list: string[]) =>
     fetch(`${FUNDING_API_URL}/v1/funding?assets=${list.join(",")}`, {
@@ -21,7 +22,13 @@ export async function fetchFunding(assets: string[], signal: AbortSignal): Promi
   if (!res.ok) throw new Error(`Funding feed returned HTTP ${res.status}`);
   const body = (await res.json()) as FundingResponse;
   if (!body || typeof body !== "object" || !body.assets) throw new Error("Funding feed returned an unexpected shape");
-  return safeLinks(await fillBlockedVenues(body));
+  return safeLinks(body);
+}
+
+/** The worker's feed with the venues it couldn't reach fetched from here: every venue, in one answer. */
+export async function fetchFunding(assets: string[], signal: AbortSignal): Promise<FundingResponse> {
+  const body = await fetchWorkerFunding(assets, signal);
+  return FUNDING_FIXTURE ? body : safeLinks(await fillBlockedVenues(body));
 }
 
 /** Venue links render as hrefs: anything but http(s) becomes "" (no link). */
@@ -40,10 +47,13 @@ function safeLinks(body: FundingResponse): FundingResponse {
  * one of them as failed, fetch it directly from here with the worker's own venue adapters. Lazy-loaded so the adapters
  * only ship to the browser when needed.
  */
-async function fillBlockedVenues(body: FundingResponse): Promise<FundingResponse> {
-  const blocked = Object.entries(body.assets).flatMap(([asset, rows]) =>
+const blockedVenues = (body: FundingResponse) =>
+  Object.entries(body.assets).flatMap(([asset, rows]) =>
     rows.filter((r) => r.error && (r.venue === "binance" || r.venue === "bitget")).map((r) => [asset, r.venue] as const),
   );
+
+async function fillBlockedVenues(body: FundingResponse): Promise<FundingResponse> {
+  const blocked = blockedVenues(body);
   if (!blocked.length) return body;
   const { fetchVenueFundingDirect } = await import("@skate/worker/client");
   const filled = await Promise.all(
@@ -64,18 +74,44 @@ async function fillBlockedVenues(body: FundingResponse): Promise<FundingResponse
   return { ...body, assets };
 }
 
-/** Live perp funding for every listed market. Errors are expected (worker offline) and rendered as "unavailable". */
-export function useFunding() {
-  const { deployment } = useNetwork();
+/** The perp assets a deployment's markets compare against (the app's three before one is known). */
+export function fundingAssets(deployment: SkateDeployment | undefined): string[] {
   const assets = [...new Set((deployment?.markets ?? []).map((m) => FUNDING_ASSET[m.symbol]).filter((a): a is string => !!a))].sort();
   if (!assets.length) assets.push("BTC", "MSTR", "NVDA");
-  return useQuery({
-    queryKey: ["funding", FUNDING_FIXTURE ? "fixture" : FUNDING_API_URL, assets.join(",")],
-    queryFn: ({ signal }) => fetchFunding(assets, signal),
-    staleTime: 60_000,
-    refetchInterval: 120_000,
-    retry: 1,
+  return assets;
+}
+
+const fundingSource = FUNDING_FIXTURE ? "fixture" : FUNDING_API_URL;
+
+/** The worker's feed as a query: main.tsx starts it with the page, so it is usually back before the trade page mounts. */
+export const fundingQuery = (assets: string[]) => ({
+  queryKey: ["funding", fundingSource, assets.join(",")] as const,
+  queryFn: ({ signal }: { signal: AbortSignal }) => fetchWorkerFunding(assets, signal),
+  staleTime: 60_000,
+});
+
+/**
+ * Live perp funding for every listed market. Errors are expected (worker offline) and rendered as "unavailable".
+ *
+ * Two steps, so nothing waits on the slowest venue: the worker's feed shows as soon as it answers, then the venues
+ * that refuse the worker (Binance, Bitget) are fetched from the browser and the numbers settle. Through a refetch the
+ * last full answer stays up until the next one is whole.
+ */
+export function useFunding() {
+  const { deployment } = useNetwork();
+  const assets = fundingAssets(deployment);
+  const feed = useQuery({ ...fundingQuery(assets), refetchInterval: 120_000, retry: 1 });
+  const partial = feed.data;
+  const full = useQuery({
+    queryKey: ["funding-full", fundingSource, assets.join(","), feed.dataUpdatedAt],
+    enabled: !!partial && blockedVenues(partial).length > 0,
+    queryFn: async () => safeLinks(await fillBlockedVenues(partial!)),
+    staleTime: Infinity,
+    retry: 0,
+    // The last whole answer for these same assets (never another network's).
+    placeholderData: (prev, last) => (last?.queryKey[2] === assets.join(",") ? keepPreviousData(prev) : undefined),
   });
+  return full.data ? ({ ...feed, data: full.data } as typeof feed) : feed;
 }
 
 /** Venues with a usable rate for the holding period, best (cheapest for longs) first. */
