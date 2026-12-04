@@ -99,7 +99,8 @@ function Row({ s }: { s: Strategy }) {
         <span className="hidden w-24 text-right lg:block">
           <ApyCell s={s} apy={apy} />
         </span>
-        <dl className="grid grid-cols-4 gap-2 pl-[52px] text-right lg:contents">
+        {/* Two by two on narrow phones: four across cuts the labels short. */}
+        <dl className="grid grid-cols-2 gap-x-2 gap-y-2.5 pl-[52px] text-right min-[400px]:grid-cols-4 lg:contents">
           <Fig k="Native yield">{val(s.native === null ? null : fmtApy(s.native))}</Fig>
           <Fig k="Borrow">{val(s.borrowApy === null ? null : fmtApy(s.borrowApy))}</Fig>
           <Fig k="Liquidation" wide sub={s.priceUsd === null ? undefined : `from ${fmtPrice(s.priceUsd, 4)}`}>
