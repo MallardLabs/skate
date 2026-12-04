@@ -1,4 +1,3 @@
-import { ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "../lib/cn";
 
@@ -45,23 +44,5 @@ export function HairRow({
         {sub && <span className="ml-1.5 font-medium text-ink-3">{sub}</span>}
       </dd>
     </div>
-  );
-}
-
-/** The card's Details row: opens the side panel, with the fees on the right. */
-export function DetailsRow({ open, fees, onClick }: { open: boolean; fees: ReactNode; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      aria-expanded={open}
-      onClick={onClick}
-      className="-mx-1 flex items-center justify-between rounded-xl px-2 pt-3.5 pb-2.5 text-sm font-medium text-ink-2 transition-colors hover:text-ink"
-    >
-      <span>{open ? "Hide details" : "Details"}</span>
-      <span className="num flex items-center gap-1.5">
-        Fees {fees}
-        <ChevronRight width={16} height={16} aria-hidden className={cn("transition-transform duration-200", open && "rotate-180")} />
-      </span>
-    </button>
   );
 }

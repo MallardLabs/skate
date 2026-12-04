@@ -4,7 +4,6 @@ import { breakEvenBorrow, netApy } from "../../lib/earn";
 import { fmtPct, fmtToken, fmtUsd } from "../../lib/format";
 import { signedPct } from "../portfolio/fmt";
 import { fmtLevShort, fmtPctTrim } from "../trade/lib";
-import { X } from "lucide-react";
 import { HairRow } from "../Figures";
 import { AnimatedNumber, FeesLabel } from "../ui";
 import { fmtApy, fmtRate } from "./fmt";
@@ -22,7 +21,6 @@ export function EarnPanel({
   lltv,
   yieldApy,
   tradeFeeBps,
-  onClose,
   className,
 }: {
   snap: MarketSnapshot;
@@ -33,8 +31,6 @@ export function EarnPanel({
   yieldApy: number;
   /** skate9's fee on each trade for whoever takes this one, in bps (0: none). */
   tradeFeeBps: number;
-  /** Close the panel (the card's Details row opens it). */
-  onClose?: () => void;
   className?: string;
 }) {
   const met = plan.preview.metrics;
@@ -53,16 +49,6 @@ export function EarnPanel({
     <aside aria-label="Loop preview" className={cn("rounded-card border border-line bg-panel px-[22px] py-5 shadow-card", className)}>
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-[15px] font-semibold">Net APY</h2>
-        {onClose && (
-          <button
-            type="button"
-            aria-label="Hide details"
-            onClick={onClose}
-            className="-m-1.5 flex size-8 items-center justify-center rounded-full text-ink-2 transition-colors hover:bg-raised hover:text-ink"
-          >
-            <X width={18} height={18} aria-hidden />
-          </button>
-        )}
       </div>
       <NetApyChart className="mt-3" yieldApy={yieldApy} borrowApy={snap.borrowApy} lev={lev} />
       {/* Hairline rows (App v2): the card already shows net APY, liquidation and health. */}

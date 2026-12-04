@@ -14,8 +14,6 @@ export function EarnWidget({
   t,
   view,
   onView,
-  details,
-  onDetails,
   markets,
   snaps,
   yields,
@@ -24,8 +22,6 @@ export function EarnWidget({
   t: Trade;
   view: WidgetView;
   onView: (v: WidgetView) => void;
-  details: boolean;
-  onDetails: () => void;
   markets: SkateMarket[];
   snaps: Record<string, MarketSnapshot> | undefined;
   yields: (symbol: string) => NativeYield;
@@ -107,8 +103,6 @@ export function EarnWidget({
         t={t}
         yieldApy={apy}
         pillRef={pill}
-        details={details}
-        onDetails={onDetails}
         onPick={() => onView("picker")}
         onReview={() => onView("review")}
         onShowTx={() => onView("tx")}

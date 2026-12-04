@@ -1,5 +1,5 @@
 import { toHuman, type IncreasePlan, type MarketSnapshot } from "@skate/sdk";
-import { ArrowUpRight, ChevronDown, X } from "lucide-react";
+import { ArrowUpRight, ChevronDown } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useId, useState, type ReactNode } from "react";
 import { cn } from "../../lib/cn";
@@ -28,8 +28,6 @@ export function PositionPanel(p: {
   cmp: CostCompare | null;
   /** Where trims would start, when this market has them (TrimsRow). */
   trims?: ReactNode;
-  /** Close the panel (the card's Details row opens it). */
-  onClose?: () => void;
   costOpen: boolean;
   onCostOpen: (open: boolean) => void;
   className?: string;
@@ -53,16 +51,6 @@ export function PositionPanel(p: {
     >
       <div className="flex items-center justify-between">
         <h2 className="text-[15px] font-semibold">Payoff</h2>
-        {p.onClose && (
-          <button
-            type="button"
-            aria-label="Hide details"
-            onClick={p.onClose}
-            className="-m-1.5 flex size-8 items-center justify-center rounded-full text-ink-2 transition-colors hover:bg-raised hover:text-ink"
-          >
-            <X width={18} height={18} aria-hidden />
-          </button>
-        )}
       </div>
       <PayoffChart
         className="mt-3"

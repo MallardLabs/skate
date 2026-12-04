@@ -62,8 +62,6 @@ function TradeMarket({ market, markets, onSelect }: { market: SkateMarket; marke
   const desktop = useMedia("(min-width: 1024px)");
   const [view, setView] = useState<WidgetView>("form");
   const [costOpen, setCostOpen] = useState(false);
-  // The payoff panel opens on demand from the card's Details row (App v2), not with every plan.
-  const [details, setDetails] = useState(false);
 
   const rows = funding.data?.assets[FUNDING_ASSET[market.symbol] ?? ""];
   const lev = t.settled.lev;
@@ -98,7 +96,8 @@ function TradeMarket({ market, markets, onSelect }: { market: SkateMarket; marke
   );
 
   const plan = t.plan;
-  const showPanel = view === "form" && details && !!plan && !!t.snap;
+  // The payoff panel slides out beside the card as soon as there is a plan (an amount), and leaves with it.
+  const showPanel = view === "form" && !!plan && !!t.snap;
   const motion = desktop ? panelMotion.desktop : panelMotion.mobile;
   const ghost = t.existingMetrics && Number.isFinite(t.existingMetrics.leverage) ? t.existingMetrics.leverage : undefined;
 
@@ -116,8 +115,6 @@ function TradeMarket({ market, markets, onSelect }: { market: SkateMarket; marke
             t={t}
             view={view}
             onView={setView}
-            details={details}
-            onDetails={() => setDetails((d) => !d)}
             markets={markets}
             snaps={snaps.data}
             funding={funding.data?.assets}
@@ -148,7 +145,6 @@ function TradeMarket({ market, markets, onSelect }: { market: SkateMarket; marke
                     <TrimsRow snap={t.snap!} liq={plan.preview.metrics.liquidationPrice} lltv={t.lltv} />
                   ) : undefined
                 }
-                onClose={() => setDetails(false)}
                 costOpen={costOpen}
                 onCostOpen={setCostOpen}
               />
