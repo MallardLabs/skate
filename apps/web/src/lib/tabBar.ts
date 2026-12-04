@@ -14,9 +14,10 @@ export const TABBAR_GAP = 12;
  * Phones: when something the user did makes the card grow (an amount typed, the plan arriving), its main button must
  * not come to rest half under the tab bar, where a tap meant for it switches tabs. If it does, the page scrolls just
  * enough to bring it clear. A button wholly below the fold is left for the user to scroll to; the page's bottom
- * padding lets it clear the bar.
+ * padding lets it clear the bar. `onMount`: the button arrived with a view the user just opened (Review): the tap that
+ * opened it armed the previous view's button, which went with it, so this one starts armed.
  */
-export function useClearOfTabBar(ref: RefObject<HTMLElement | null>) {
+export function useClearOfTabBar(ref: RefObject<HTMLElement | null>, onMount = false) {
   useEffect(() => {
     const area = ref.current?.closest("main");
     if (!area) return;
@@ -45,6 +46,10 @@ export function useClearOfTabBar(ref: RefObject<HTMLElement | null>) {
       timer = window.setTimeout(settle, 380);
     });
     ro.observe(area);
+    if (onMount) {
+      arm();
+      timer = window.setTimeout(settle, 380);
+    }
     area.addEventListener("input", arm);
     area.addEventListener("click", arm);
     window.addEventListener("touchmove", disarm, { passive: true });
@@ -57,5 +62,5 @@ export function useClearOfTabBar(ref: RefObject<HTMLElement | null>) {
       window.removeEventListener("touchmove", disarm);
       window.removeEventListener("wheel", disarm);
     };
-  }, [ref]);
+  }, [ref, onMount]);
 }

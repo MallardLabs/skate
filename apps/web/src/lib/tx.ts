@@ -1,5 +1,5 @@
 import { authorizationTypedData, morphoAbi, skateFaucetAbi, tokenAbi, type SignedAuthorization, type SkateDeployment, type TxRequest } from "@skate/sdk";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { BaseError, ExecutionRevertedError, maxUint256, parseSignature, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { useConfig, type Config } from "wagmi";
 import {
@@ -12,6 +12,7 @@ import {
 } from "wagmi/actions";
 import { friendlyError, SIGN_AGAIN, type ErrorContext } from "./errors";
 import { shortAddr } from "./format";
+import { addPending, removePending, setLive } from "./pendingTx";
 import { useRefreshSkate } from "./skate";
 
 export type StepStatus = "todo" | "wallet" | "pending" | "done" | "error";
@@ -75,6 +76,8 @@ export interface TxJob {
    */
   build: (authorization?: SignedAuthorization, move?: [SignedAuthorization, SignedAuthorization]) => TxRequest | Promise<TxRequest>;
   submitLabel: string;
+  /** What the job does in a few words (e.g. "Open 2× cbBTC"), remembered while one of its transactions is pending. */
+  title?: string;
   /**
    * Runs once the main transaction's receipt says success. Anything that records the action locally belongs here, so
    * a rejection or a revert leaves the old record alone.
@@ -189,7 +192,13 @@ export async function runJob(
   job: TxJob,
   io: TxIo,
   patch: (id: TxStep["id"], p: Partial<TxStep>) => void,
-  hooks: { onPending?: () => void } = {},
+  hooks: {
+    onPending?: () => void;
+    /** A transaction of step `id` was sent. */
+    onSent?: (id: TxStep["id"], hash: Hash) => void;
+    /** `hash` has a receipt, its own or a replacement's: it's no longer pending. */
+    onSettled?: (hash: Hash) => void;
+  } = {},
 ): Promise<Hash | null> {
   let current: TxStep["id"] = job.approve
     ? "approve"
@@ -219,6 +228,7 @@ export async function runJob(
         await io.sleep(Math.min(2_000 * 2 ** attempt, 15_000));
         continue;
       }
+      hooks.onSettled?.(hash);
       assertNotReplaced(r.replaced?.reason);
       const landed = r.replaced?.hash ?? hash;
       if (r.status === "success") return landed;
@@ -271,6 +281,7 @@ export async function runJob(
       patch("approve", { status: "wallet" });
       sameAccount();
       const hash = await io.approve(job.approve.token, job.approve.spender, job.approve.unlimited ? maxUint256 : job.approve.amount);
+      hooks.onSent?.("approve", hash);
       patch("approve", { status: "pending", hash });
       patch("approve", { status: "done", slow: false, hash: await confirm("approve", hash) });
     }
@@ -282,6 +293,7 @@ export async function runJob(
         const gas = await estimateTxGas(job.client, job.user, tx);
         sameAccount();
         const hash = await io.send(tx, gas);
+        hooks.onSent?.("prepare", hash);
         patch("prepare", { status: "pending", hash });
         patch("prepare", { hash: await confirm("prepare", hash) });
       }
@@ -312,6 +324,7 @@ export async function runJob(
       const gas = await estimateTxGas(job.client, job.user, sweep);
       sameAccount();
       const hash = await io.send(sweep, gas);
+      hooks.onSent?.("sweep", hash);
       patch("sweep", { status: "pending", hash });
       patch("sweep", { status: "done", slow: false, hash: await confirm("sweep", hash) });
     }
@@ -333,6 +346,7 @@ export async function runJob(
     }
     sameAccount();
     const sent = await io.send(tx, gas);
+    hooks.onSent?.("submit", sent);
     patch("submit", { status: "pending", hash: sent });
     const hash = await confirm("submit", sent);
     patch("submit", { status: "done", slow: false, hash });
@@ -398,6 +412,12 @@ export function useTxRunner(onSuccess?: () => void) {
   const [steps, setSteps] = useState<TxStep[] | null>(null);
   const [running, setRunning] = useState(false);
   const busy = useRef(false);
+  // Sent and shown here: the island leaves them to this view until it goes away.
+  const shown = useRef(new Set<Hash>());
+  useEffect(() => {
+    const own = shown.current;
+    return () => own.forEach((h) => setLive(h, false));
+  }, []);
 
   const patch = useCallback((id: TxStep["id"], p: Partial<TxStep>) => setSteps((s) => (s ? patchSteps(s, id, p) : null)), []);
 
@@ -411,7 +431,19 @@ export function useTxRunner(onSuccess?: () => void) {
       setRunning(true);
       setSteps(planSteps(job));
       try {
-        const hash = await runJob(job, makeIo(config, job.chainId, job.client, job.user), patch, { onPending: () => void refresh() });
+        const hash = await runJob(job, makeIo(config, job.chainId, job.client, job.user), patch, {
+          onPending: () => void refresh(),
+          onSent: (id, sent) => {
+            addPending({ chainId: job.chainId, user: job.user, hash: sent, label: job.title ?? job.submitLabel, rest: id !== "submit" });
+            shown.current.add(sent);
+            setLive(sent, true);
+          },
+          onSettled: (sent) => {
+            removePending(job.chainId, job.user, sent);
+            shown.current.delete(sent);
+            setLive(sent, false);
+          },
+        });
         if (hash) onSuccess?.();
         return hash;
       } finally {

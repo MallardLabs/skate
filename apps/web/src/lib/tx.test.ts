@@ -83,7 +83,7 @@ function job(client: unknown, over: Partial<TxJob> = {}): TxJob {
 }
 
 /** Runs a job and records every state each step went through. */
-async function run(j: TxJob, io: TxIo, hooks: { onPending?: () => void } = {}) {
+async function run(j: TxJob, io: TxIo, hooks: Parameters<typeof runJob>[3] = {}) {
   let steps: TxStep[] = planSteps(j);
   const seen: TxStep[][] = [];
   const patch = (id: TxStep["id"], p: Partial<TxStep>) => {
@@ -463,5 +463,26 @@ describe("a whole close clears the swap router first when something is parked th
     expect(patchSteps(next, "sweep", { status: "done" })[1]).toMatchObject({ id: "sweep", status: "done", label: "Clear the swap route" });
     // A patch with no label for a step that isn't there changes nothing.
     expect(patchSteps(steps, "sweep", { status: "done" })).toEqual(steps);
+  });
+});
+
+describe("each sent transaction is reported, so a reload can still show it pending", () => {
+  it("reports every send with its step, and settles it only once a receipt comes back", async () => {
+    const { client, io } = setup({ receipts: [new WaitForTransactionReceiptTimeoutError({ hash: HASH }), "success", "success"] });
+    const approve = { token: d.usdg, symbol: "USDG", amount: 1n, unlimited: false, spender: account };
+    const log: string[] = [];
+    await run(job(client, { approve }), io, {
+      onSent: (id) => log.push(`sent ${id}`),
+      onSettled: () => log.push("settled"),
+      onPending: () => log.push("slow"),
+    });
+    expect(log).toEqual(["sent approve", "slow", "settled", "sent submit", "settled"]);
+  });
+
+  it("settles a reverted one too", async () => {
+    const { client, io } = setup({ receipts: ["reverted"] });
+    let settled = 0;
+    await run(job(client), io, { onSettled: () => settled++ });
+    expect(settled).toBe(1);
   });
 });

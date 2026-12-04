@@ -35,6 +35,9 @@ vi.mock("../../lib/orders", async (actual) => ({
   useCancelOrder: () => ({ state: "idle", error: null, cancel: async () => {} }),
 }));
 
+// Transactions a reload left pending read the wallet and the chain: not what these tests are about.
+vi.mock("./PendingTxs", () => ({ PendingTxs: () => null }));
+
 const { ChunkIsland } = await import("./ChunkIsland");
 
 afterEach(() => {

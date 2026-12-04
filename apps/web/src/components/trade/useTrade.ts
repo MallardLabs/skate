@@ -57,6 +57,7 @@ import {
 import { useTxRunner } from "../../lib/tx";
 import { saveOrderMeta, useHasLiveOrder, useSessionCalendar, type OrderMeta } from "../../lib/orders";
 import { useDebounced } from "../../lib/useDebounced";
+import { fmtLevShort } from "./lib";
 
 const ZERO: UserPosition = { collateral: 0n, borrowShares: 0n, debt: 0n };
 
@@ -480,6 +481,9 @@ export function useTrade(market: SkateMarket) {
           : undefined,
       authorizeNonce: authorizeNonceFor(h, w),
       submitLabel: loop ? (existingMetrics ? "Add to loop" : "Open loop") : existingMetrics ? "Increase position" : "Open position",
+      title: existingMetrics
+        ? `Increase ${market.symbol} to ${fmtLevShort(lev)}`
+        : `${loop ? "Loop" : "Open"} ${fmtLevShort(lev)} ${market.symbol}`,
       errorContext: { symbol: market.symbol, chunks: chunked },
       onConfirmed: () => {
         if (meta) saveOrderMeta(h.address, market.id, meta);

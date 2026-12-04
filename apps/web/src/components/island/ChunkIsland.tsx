@@ -7,12 +7,14 @@ import { fmtUsd } from "../../lib/format";
 import { useViewNetwork } from "../../lib/network";
 import { clock, useCancelOrder, useNowS, useOrders, type IslandOrder } from "../../lib/orders";
 import { AssetMark } from "../ui";
+import { PendingTxs } from "./PendingTxs";
 
 /**
  * The island: chunk orders fill in the background, so after signing the order shrinks into a black capsule at the
  * bottom of the screen and the widget is free again. A ring around the token shows progress. Tap it and it morphs
  * into a small card (springs, like the iPhone's Dynamic Island); tap again and it folds back. Done fades away on its
- * own; stopped (or ended, how unknown) stays until tapped. Older accounts' orders that can't be read say so.
+ * own; stopped (or ended, how unknown) stays until tapped. Older accounts' orders that can't be read say so. Above it,
+ * any transaction a reload left pending (PendingTxs).
  */
 
 /** Island colors are fixed: it's black in light and dark mode alike, like the hardware it borrows from. */
@@ -210,10 +212,11 @@ function Island() {
   return (
     <div
       // Phones: above the floating tab bar. Desktop: near the bottom edge.
-      className="pointer-events-none fixed inset-x-0 z-[35] flex justify-center px-3 [--island-offset:58px] md:[--island-offset:8px]"
+      className="pointer-events-none fixed inset-x-0 z-[35] flex flex-col items-center gap-2 px-3 [--island-offset:58px] md:[--island-offset:8px]"
       style={{ bottom: "calc(max(16px, env(safe-area-inset-bottom)) + var(--island-offset))" }}
     >
       <LayoutGroup>
+        <PendingTxs />
         <AnimatePresence>
           {(orders.length > 0 || unread) && (
             <m.div
