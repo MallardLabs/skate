@@ -387,14 +387,14 @@ export function KeeperBounds() {
 export function TargetCards({ markets }: { markets: SkateMarket[] }) {
   return (
     <ul className="grid gap-3 sm:grid-cols-2">
-      {/* The keeper's targets are its own markets', one per asset: a curator's market beside one has none. */}
-      {markets.filter((mk) => !mk.curator).map((mk, i) => {
+      {/* By market key: a market the keeper has no target for is left out. */}
+      {markets.map((mk, i) => {
         const why = WHY[mk.symbol];
-        const target = RATE_TARGETS[mk.symbol];
+        const target = RATE_TARGETS[marketKey(mk)];
         if (!why || target === undefined) return null;
         return (
           <m.li
-            key={mk.symbol}
+            key={marketKey(mk)}
             {...rise}
             transition={{ ...rise.transition, delay: (i % 2) * 0.05 }}
             className="flex flex-col gap-2.5 rounded-tile border border-line bg-panel p-[18px]"

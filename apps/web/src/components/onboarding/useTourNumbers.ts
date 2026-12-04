@@ -2,7 +2,7 @@ import { leverageLimits, marketKey } from "@skate/sdk";
 import { useMemo } from "react";
 import { useFunding } from "../../lib/funding";
 import { FALLBACK_LLTV_WAD, liquidationDrop, tourLeverage, tourMarket } from "../../lib/onboarding";
-import { FUNDING_ASSET, useNetwork, useSnapshots } from "../../lib/skate";
+import { FUNDING_ASSET, openMarkets, useNetwork, useSnapshots } from "../../lib/skate";
 import { costCompare } from "../trade/lib";
 
 /** What the mockups show when there's no chain or funding data. */
@@ -32,7 +32,7 @@ export function useTourNumbers(): TourNumbers {
   const { deployment } = useNetwork();
   const snaps = useSnapshots();
   const funding = useFunding();
-  const market = tourMarket(deployment?.markets);
+  const market = tourMarket(deployment && openMarkets(deployment));
   const symbol = market?.symbol ?? "NVDA";
   const snap = snaps.data?.[market ? marketKey(market) : symbol];
   const rows = funding.data?.assets[FUNDING_ASSET[symbol] ?? ""];

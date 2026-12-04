@@ -1,7 +1,7 @@
 import { leverageLimits, perpCost, VENUES, type SkateDeployment, type VenueFunding } from "@skate/sdk";
 import { compareVenues, defaultFees, loopCostWithFee, referenceLeverage } from "../../lib/compare";
 import { usableVenues } from "../../lib/funding";
-import { isYieldMarket } from "../../lib/skate";
+import { isYieldMarket, openMarkets } from "../../lib/skate";
 
 /** Holding periods the simulator offers. */
 export const HOLDS = [
@@ -35,13 +35,12 @@ export interface SimMarket {
 }
 
 /**
- * The deployment's long markets, one per asset (yield loops, the dev-only LAB market and curators' markets on an asset
- * skate9 lists already left out), or the testnet set when nothing is deployed.
+ * The deployment's long markets, one per asset (yield loops, the dev-only LAB market and closed markets left out), or the testnet set when nothing is deployed.
  */
 export function simMarkets(deployment: SkateDeployment | undefined): SimMarket[] {
   const raw = deployment
-    ? deployment.markets
-        .filter((m) => m.symbol !== "LAB" && !isYieldMarket(m.symbol) && !m.curator)
+    ? openMarkets(deployment)
+        .filter((m, i, all) => m.symbol !== "LAB" && !isYieldMarket(m.symbol) && all.findIndex((x) => x.symbol === m.symbol) === i)
         .map((m) => ({ symbol: m.symbol, lltv: m.params.lltv }))
     : FALLBACK_MARKETS;
   return raw.map(({ symbol, lltv }) => {

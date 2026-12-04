@@ -21,7 +21,7 @@ import {
 } from "../components/docs/AdvancedSections";
 import { Section } from "../components/docs/DocsSections";
 import { cn } from "../lib/cn";
-import { MAX_EQUITY_LOSS_BPS, sortMarkets, useNetwork, useSnapshots } from "../lib/skate";
+import { MAX_EQUITY_LOSS_BPS, openMarkets, sortMarkets, useNetwork, useSnapshots } from "../lib/skate";
 import { useTitle } from "../lib/useTitle";
 import { chains } from "../lib/wagmi";
 
@@ -68,7 +68,7 @@ function Advanced() {
   const snaps = useSnapshots();
   const rates = useRateStatus();
   const explorer = chains.find((c) => c.id === chainId)?.blockExplorers?.default.url ?? null;
-  const markets = deployment ? sortMarkets(deployment.markets) : [];
+  const markets = deployment ? sortMarkets(openMarkets(deployment)) : [];
 
   // Honour a #section in the URL on first load.
   useEffect(() => {

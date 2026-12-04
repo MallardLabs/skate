@@ -29,8 +29,11 @@ export function TradeForm({
   onPick,
   onReview,
   onShowTx,
+  shared = false,
 }: {
   t: Trade;
+  /** Another listed market lends against this asset too, so the pill names the curator. */
+  shared?: boolean;
   pillRef: Ref<HTMLButtonElement>;
   /** The payoff panel beside (or under) the card is open. */
   onPick: () => void;
@@ -60,7 +63,7 @@ export function TradeForm({
           className="flex h-10 min-w-0 items-center gap-2.5 rounded-full border border-line bg-raised py-[5px] pr-3.5 pl-[5px] transition-colors hover:bg-chip"
         >
           <AssetMark symbol={sym} size={30} />
-          <span className="truncate text-base font-semibold">{marketLabel(t.market)}</span>
+          <span className="truncate text-base font-semibold">{shared ? marketLabel(t.market) : sym}</span>
           {t.snap ? (
             <span className="num text-sm font-medium text-ink-2">{fmtPrice(t.snap.priceUsd)}</span>
           ) : (

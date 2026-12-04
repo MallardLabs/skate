@@ -87,7 +87,8 @@ export const robinhoodMainnetView: MainnetView = {
       },
       collateral: { address: "0xd0601CE157Db5bdC3162BbaC2a2C8aF5320D9EEC", symbol: "NVDA", decimals: 18 },
       loan,
-      leverageable: true,
+      // The vault lends here, but Trade doesn't offer it: NVDA longs preview on Galaxy's market.
+      leverageable: false,
       matures: null,
     },
     {

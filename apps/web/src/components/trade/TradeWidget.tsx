@@ -119,6 +119,7 @@ export function TradeWidget({
         onPick={() => onView("picker")}
         onReview={() => onView("review")}
         onShowTx={() => onView("tx")}
+        shared={markets.some((x) => x.id !== t.market.id && x.symbol === t.market.symbol)}
       />
     );
 

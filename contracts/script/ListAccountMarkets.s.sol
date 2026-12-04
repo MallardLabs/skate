@@ -21,7 +21,7 @@ contract ListAccountMarkets is Script, SkateSystem {
         for (uint256 i; i < d.markets.length; ++i) {
             MarketDeployment memory m = d.markets[i];
             string memory symbol = m.token.symbol();
-            if (f.isListed(m.id) || isRetired(symbol)) continue;
+            if (f.isListed(m.id) || isRetired(symbol) || isClosed(m)) continue;
             uint16 fee = accountFeeBps(symbol);
             if (f.feeBps(m.id) != fee && !force) {
                 console2.log(symbol, "fee not in force yet; left unlisted");

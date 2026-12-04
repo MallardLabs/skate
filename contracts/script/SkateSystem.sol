@@ -237,6 +237,15 @@ abstract contract SkateSystem is NyseCalendar {
         return false;
     }
 
+    /// @notice Markets closed to new positions by key, where a symbol can't name them: on Robinhood testnet, NVDA's 77%
+    /// market and Thesis's (delisted 2026-12-04; Galaxy's is the NVDA market, as on mainnet). ListAccountMarkets
+    /// leaves them unlisted.
+    function isClosed(MarketDeployment memory m) internal view returns (bool) {
+        if (block.chainid != 46630) return false;
+        bytes32 k = keccak256(bytes(bytes(m.key).length > 0 ? m.key : m.token.symbol()));
+        return k == keccak256("NVDA") || k == keccak256("NVDA-thesis");
+    }
+
     /// @notice Gentle trims: start 3 LTV points before Morpho's liquidation line, repay 5% of the debt per step there
     /// rising to 20% at the line, and pay the trimmer 1% rising to 2% (Morpho's own liquidation bonus is 2.6–12.7%).
     function trimParams(MarketParams memory mp) internal pure returns (PreLiquidationParams memory) {
