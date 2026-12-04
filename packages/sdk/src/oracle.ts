@@ -1,6 +1,7 @@
 import { getAbiItem, parseAbi, type Address, type PublicClient } from "viem";
 import { chainlinkOracleAbi, feedAbi, oracleAbi } from "./abis";
 import { chainProfile } from "./chains";
+import { limitLogs } from "./logs";
 
 /**
  * Historical Morpho oracle prices without archive state (Robinhood Chain's public RPC keeps only ~10 minutes of it).
@@ -148,7 +149,7 @@ async function firstRoundBlock(client: PublicClient, aggregator: Address, fromBl
   const { logRange } = chainProfile(client.chain?.id);
   for (let to = await client.getBlockNumber(); to >= fromBlock; to -= logRange) {
     const from = to - logRange + 1n > fromBlock ? to - logRange + 1n : fromBlock;
-    const logs = await client.getLogs({ address: aggregator, event, args: { roundId: 1n }, fromBlock: from, toBlock: to });
+    const logs = await limitLogs(client, () => client.getLogs({ address: aggregator, event, args: { roundId: 1n }, fromBlock: from, toBlock: to }));
     if (logs.length) return logs.reduce((m, l) => (l.blockNumber < m ? l.blockNumber : m), logs[0]!.blockNumber);
   }
   return fromBlock;
@@ -183,7 +184,7 @@ export async function readFeedAnswers(
     const logs = (
       await Promise.all(
         live.map(async (s) => {
-          const got = await client.getLogs({ address: s.address, event, fromBlock: from, toBlock: to });
+          const got = await limitLogs(client, () => client.getLogs({ address: s.address, event, fromBlock: from, toBlock: to }));
           return s.until === undefined ? got : got.filter((l) => l.blockNumber < s.until!);
         }),
       )
