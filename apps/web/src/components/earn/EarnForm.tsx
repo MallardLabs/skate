@@ -32,8 +32,8 @@ export function EarnForm({
   t: Trade;
   yieldApy: number;
   pillRef: Ref<HTMLButtonElement>;
-  /** The loop's side panel is open. */
-  onPick: () => void;
+  /** Opens the market picker; without it (desktop, where the strategy rail is) the market shows without one. */
+  onPick?: () => void;
   onReview: () => void;
   onShowTx: () => void;
 }) {
@@ -44,27 +44,32 @@ export function EarnForm({
   const liquidityUsd = t.snap ? usd(t.snap.liquidity) : 0;
   // This market alone may have no price, or a read that failed (2026-10-29 final F-01).
   const read = marketReadNotice(t.market, useMarketReads().data);
+  const pill = (
+    <>
+      <AssetMark symbol={sym} size={30} />
+      <span className="truncate text-base font-semibold">{marketLabel(t.market)}</span>
+      {t.snap ? <span className="num text-sm font-medium text-ink-2">{fmtPrice(t.snap.priceUsd, 4)}</span> : <Skeleton className="h-4 w-14" />}
+    </>
+  );
 
   return (
     <div className="flex flex-col gap-2">
       <h2 className="sr-only">Open a yield loop</h2>
       <div className="flex items-center justify-between gap-3 pb-2">
-        <button
-          ref={pillRef}
-          type="button"
-          onClick={onPick}
-          className="flex h-10 min-w-0 items-center gap-2.5 rounded-full border border-line bg-raised py-[5px] pr-3.5 pl-[5px] transition-colors hover:bg-chip"
-        >
-          <AssetMark symbol={sym} size={30} />
-          <span className="truncate text-base font-semibold">{marketLabel(t.market)}</span>
-          {t.snap ? (
-            <span className="num text-sm font-medium text-ink-2">{fmtPrice(t.snap.priceUsd, 4)}</span>
-          ) : (
-            <Skeleton className="h-4 w-14" />
-          )}
-          <ChevronDown width={16} height={16} aria-hidden className="shrink-0 text-ink-2" />
-          <span className="sr-only">, change market</span>
-        </button>
+        {onPick ? (
+          <button
+            ref={pillRef}
+            type="button"
+            onClick={onPick}
+            className="flex h-10 min-w-0 items-center gap-2.5 rounded-full border border-line bg-raised py-[5px] pr-3.5 pl-[5px] transition-colors hover:bg-chip"
+          >
+            {pill}
+            <ChevronDown width={16} height={16} aria-hidden className="shrink-0 text-ink-2" />
+            <span className="sr-only">, change market</span>
+          </button>
+        ) : (
+          <div className="flex h-10 min-w-0 items-center gap-2.5 rounded-full border border-line bg-raised py-[5px] pr-3.5 pl-[5px]">{pill}</div>
+        )}
         <TradeSettings t={t} />
       </div>
 

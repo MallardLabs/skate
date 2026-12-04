@@ -11,11 +11,13 @@ import { Route as EarnRoute } from "./earn";
 import { Route as TradeRoute } from "./index";
 
 /** What the headlines were handed. */
-const seen = vi.hoisted(() => ({ hero: [] as { items: unknown; earn: unknown }[], earnApy: [] as unknown[] }));
+const seen = vi.hoisted(() => ({ hero: [] as { items: unknown; earn: unknown }[], earnApy: [] as unknown[], earnBest: [] as unknown[] }));
+// The page's search: Earn's table without `m`, a strategy's card with it.
+const search = vi.hoisted(() => ({ value: {} as Record<string, string> }));
 
 vi.mock("@tanstack/react-router", async (actual) => ({
   ...(await actual<typeof import("@tanstack/react-router")>()),
-  createFileRoute: () => (options: object) => ({ options, useSearch: () => ({}), useNavigate: () => () => {} }),
+  createFileRoute: () => (options: object) => ({ options, useSearch: () => search.value, useNavigate: () => () => {} }),
   useNavigate: () => () => {},
 }));
 vi.mock("../lib/skate", async (actual) => {
@@ -38,6 +40,9 @@ vi.mock("../lib/yields", async (actual) => ({
   useNativeYields: () => () => ({ apy: 0.04, loading: true }),
 }));
 vi.mock("../components/earn/useEarnHeadline", () => ({ useEarnHeadline: () => null }));
+vi.mock("../components/earn/useStrategies", () => ({ useStrategies: () => ({ rows: [], loading: true }) }));
+vi.mock("../components/earn/StrategyTable", () => ({ StrategyTable: () => null }));
+vi.mock("../components/earn/StrategyRail", () => ({ StrategyRail: () => null, StrategyChips: () => null }));
 vi.mock("../components/trade/useTrade", async (actual) => ({
   ...(await actual<typeof import("../components/trade/useTrade")>()),
   useTrade: () => ({ amountRaw: 0n, settled: { lev: 3 }, lev: 3, limits: { recommendedMax: 5 }, snap: undefined, plan: undefined }),
@@ -50,6 +55,10 @@ vi.mock("../components/trade/Hero", async (actual) => ({
   ...(await actual<typeof import("../components/trade/Hero")>()),
   Hero: (p: { items: unknown; earn: unknown }) => {
     seen.hero.push({ items: p.items, earn: p.earn });
+    return null;
+  },
+  EarnLine: (p: { apy: unknown }) => {
+    seen.earnBest.push(p.apy);
     return null;
   },
 }));
@@ -72,6 +81,8 @@ afterEach(() => {
   stored.clear();
   seen.hero = [];
   seen.earnApy = [];
+  seen.earnBest = [];
+  search.value = {};
 });
 afterAll(() => void (g.localStorage = before));
 
@@ -102,14 +113,30 @@ describe("Trade's headline (N-6)", () => {
 
 describe("Earn's headline (N-6)", () => {
   it("drops a remembered rate that isn't a number", () => {
+    search.value = { m: "spUSDG" };
     remember("earn-apy:46630:spUSDG", "8%");
     page(EarnRoute);
     expect(seen.earnApy).toEqual([null]);
   });
 
   it("keeps a good one", () => {
+    search.value = { m: "spUSDG" };
     remember("earn-apy:46630:spUSDG", 0.082);
     page(EarnRoute);
     expect(seen.earnApy).toEqual([0.082]);
+  });
+});
+
+describe("Earn's table headline (N-6)", () => {
+  it("drops a remembered best rate that isn't a number", () => {
+    remember("earn-best:46630", "8%");
+    page(EarnRoute);
+    expect(seen.earnBest).toEqual([]);
+  });
+
+  it("keeps a good one", () => {
+    remember("earn-best:46630", 0.096);
+    page(EarnRoute);
+    expect(seen.earnBest).toEqual([0.096]);
   });
 });
