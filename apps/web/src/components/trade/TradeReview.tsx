@@ -2,7 +2,7 @@ import { toHuman } from "@skate/sdk";
 import { ArrowLeft } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { cn } from "../../lib/cn";
-import { fmtLev, fmtPct, fmtToken, fmtUsd } from "../../lib/format";
+import { fmtLev, fmtPct, fmtToken, fmtTokenSized, fmtUsd } from "../../lib/format";
 import { HairRow } from "../Figures";
 import { ActionButton } from "../ui";
 import { fmtLevShort } from "./lib";
@@ -36,7 +36,7 @@ export function TradeReview({
   const sym = t.market.symbol;
   const loan = t.market.loan;
   const borrowed = toHuman(g.borrow, loan.decimals);
-  const deposit = `${fmtToken(t.amountRaw, t.token?.decimals ?? loan.decimals, 2)} ${t.token?.symbol ?? loan.symbol}`;
+  const deposit = `${fmtTokenSized(t.amountRaw, t.token?.decimals ?? loan.decimals)} ${t.token?.symbol ?? loan.symbol}`;
   const c = t.chunk;
   const label = t.existingMetrics ? `Increase to ${fmtLev(t.lev)}` : loop ? `Loop ${fmtLevShort(t.lev)}` : `Open ${fmtLevShort(t.lev)} long`;
 
@@ -57,7 +57,7 @@ export function TradeReview({
       </div>
       <div aria-busy={!t.planCurrent} className={cn("px-1 pt-4 pb-5 transition-opacity duration-150", !t.planCurrent && "opacity-55")}>
         <p className="num text-[40px] leading-tight font-semibold tracking-[-0.03em]">
-          {fmtToken(g.long, t.market.collateral.decimals, 2)} {sym}
+          {fmtTokenSized(g.long, t.market.collateral.decimals)} {sym}
         </p>
         <p className="num mt-1.5 text-[15px] font-medium text-ink-2">
           {fmtUsd(g.longUsd, { cents: false })} {loop ? "position" : "long"} from {deposit}

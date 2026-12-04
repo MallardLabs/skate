@@ -46,6 +46,16 @@ export function fmtToken(amount: bigint, decimals: number, maxFrac = 4): string 
   return frac ? `${intPart}.${frac}` : intPart;
 }
 
+/**
+ * fmtToken that never rounds an amount to nothing: under one whole token it keeps two significant digits, so 0.0039
+ * cbBTC reads as that and not as "0" (a $200 long's size on the review screen).
+ */
+export function fmtTokenSized(amount: bigint, decimals: number, maxFrac = 2): string {
+  const f = formatUnits(amount, decimals).split(".")[1] ?? "";
+  const lead = f.search(/[1-9]/);
+  return fmtToken(amount, decimals, lead < 0 ? maxFrac : Math.max(maxFrac, lead + 2));
+}
+
 export function fmtDays(d: number | null): string {
   if (d === null || !Number.isFinite(d)) return "never";
   if (d < 1 / 24) return "immediately";

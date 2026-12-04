@@ -22,7 +22,7 @@ export interface ScannedLog {
   transactionHash: Hex;
   blockNumber: bigint;
   logIndex: number;
-  /** The block's time (unix seconds), where the RPC sends it with the log (Robinhood Chain's does). */
+  /** The block's time (unix seconds), where the RPC sends it with the log. Zero is no time (Robinhood Chain sends that). */
   blockTimestamp?: bigint | null;
 }
 
@@ -112,7 +112,7 @@ function saveScan(store: LogScanStore, chainId: number | undefined, key: string,
     t: l.transactionHash,
     b: String(l.blockNumber),
     i: l.logIndex,
-    ...(typeof l.blockTimestamp === "bigint" && { s: String(l.blockTimestamp) }),
+    ...(typeof l.blockTimestamp === "bigint" && l.blockTimestamp > 0n && { s: String(l.blockTimestamp) }),
   }));
   store.set(storeKey(chainId, key), JSON.stringify({ from: String(s.from), done: String(s.done), logs }));
 }
