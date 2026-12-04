@@ -9,6 +9,10 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { WagmiProvider } from "wagmi";
 import { BUILD_COMMIT } from "./lib/env";
+import { fundingAssets, fundingQuery } from "./lib/funding";
+import { marketRatesQuery, marketRatesWanted } from "./lib/marketRates";
+import { viewNetwork } from "./lib/network";
+import { viewDeployment } from "./lib/skate";
 import { reloadOnce, sessionStore } from "./lib/staleBuild";
 import "./lib/theme"; // follows the OS from the start, not just once the menu has been opened
 import { wagmiConfig } from "./lib/wagmi";
@@ -28,6 +32,15 @@ const queryClient = new QueryClient({
     queries: { staleTime: 10_000, refetchOnWindowFocus: false, retry: 2 },
   },
 });
+
+// The trade page's headline needs the worker's funding feed and borrow rates. Asked for here, with the page, they are
+// usually back before the route's own chunks have loaded, so a first visit's headline renders with the page instead
+// of a gap. Failures are left to the hooks that use them.
+if (window.location.pathname === "/") {
+  const { chainId, deployment } = viewDeployment(viewNetwork());
+  void queryClient.prefetchQuery(fundingQuery(fundingAssets(deployment)));
+  if (marketRatesWanted(chainId)) void queryClient.prefetchQuery(marketRatesQuery);
+}
 
 const router = createRouter({
   routeTree,

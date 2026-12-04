@@ -59,7 +59,7 @@ import {
   type SequencerState,
 } from "./hours";
 import { withLab } from "./lab";
-import { useViewNetwork } from "./network";
+import { useViewNetwork, type ViewNetwork } from "./network";
 import { viewChainId } from "./wagmi";
 
 /** The SDK deployments, plus the dev-only LAB market when ENABLE_LAB. */
@@ -232,6 +232,12 @@ export function useNetwork() {
         ? { kind: "ok", chainId, deployment }
         : { kind: "not-deployed", chainId };
   return { status, chainId, deployment, isConnected, address, walletChainId };
+}
+
+/** The chain and deployment a view reads, outside React: what useNetwork answers before a wallet is known. */
+export function viewDeployment(view: ViewNetwork): { chainId: number; deployment: SkateDeployment | undefined } {
+  const chainId = viewChainId(view === "mainnet" ? "testnet" : view);
+  return { chainId, deployment: appDeployments[chainId] };
 }
 
 export function useSkateClient(chainId: number) {

@@ -24,6 +24,9 @@ function read(): ViewNetwork {
 
 let current = read();
 
+/** The network shown right now, outside React (main.tsx's first requests). */
+export const viewNetwork = (): ViewNetwork => current;
+
 export function setViewNetwork(n: ViewNetwork) {
   current = n;
   try {

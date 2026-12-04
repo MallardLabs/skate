@@ -21,6 +21,9 @@ export const MARKETS_STALE_S = 45;
 /** When no market could be read, page views answer from that failure this long instead of reading again. */
 export const MARKETS_FAIL_S = 15;
 
+/** How many markets are read at once (see readMarketRates). */
+const READS_AT_ONCE = 2;
+
 /**
  * The most the testnet contracts can answer: AdaptiveCurveIrm's highest borrow rate (per second, 1e18), at its highest
  * rate at target and 100% utilization; and SkateAccountFactory's MAX_FEE_BPS. A market read past either is left out
@@ -47,7 +50,12 @@ async function readMarketRates(env: Env): Promise<MarketRatesResponse> {
     chain: robinhoodTestnet,
     transport: publicTransport(env.TESTNET_RPC_URL || DEFAULT_TESTNET_RPC, { batch: true }),
   }) as PublicClient;
-  const results = await Promise.allSettled(d.markets.map((m) => readMarketSnapshot(client, d, m)));
+  // Two markets at a time: the public RPC counts every call in a batch, and answers all seven markets at once with 429
+  // (read on 2026-12-04, when it failed every read here). Slower, but the edge cache serves page views meanwhile.
+  const results: PromiseSettledResult<Awaited<ReturnType<typeof readMarketSnapshot>>>[] = [];
+  for (let i = 0; i < d.markets.length; i += READS_AT_ONCE) {
+    results.push(...(await Promise.allSettled(d.markets.slice(i, i + READS_AT_ONCE).map((m) => readMarketSnapshot(client, d, m)))));
+  }
   const markets: Record<string, MarketRates> = {};
   results.forEach((r, i) => {
     // By key: markets that share a collateral (NVDA, NVDA-galaxy, NVDA-thesis) each have their own rate.
