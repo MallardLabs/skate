@@ -82,10 +82,34 @@ export interface PositionBasis {
 /** Every block a leg's cost basis needs a price at: each priced entry's, and each chunk fill's. */
 export const basisBlocks = (leg: readonly ActivityItem[]) => [...new Set(leg.filter(priced).flatMap((i) => partsOf(i).map((p) => p.blockNumber)))];
 
+const PRICE_PREFIX = "skate9:price:";
+
+/**
+ * A block's oracle price as an earlier visit read it (a block's price doesn't change). Anything on this origin can
+ * write localStorage: only a whole number comes back (2026-10-29 final F-08).
+ */
+export function storedPrice(key: string): bigint | undefined {
+  try {
+    const v = localStorage.getItem(PRICE_PREFIX + key);
+    return v && /^\d{1,78}$/.test(v) ? BigInt(v) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function storePrice(key: string, price: bigint) {
+  try {
+    localStorage.setItem(PRICE_PREFIX + key, price.toString());
+  } catch {
+    // Storage full or blocked: the price is still cached for this page.
+  }
+}
+
 /**
  * The oracle's price at each of `blocks` on `market`, each cached forever under its own chain/market/block key (shared
- * by P&L and Activity), so only blocks not seen before are read: with readOraclePrices, from the oracle's feed logs,
- * since the public RPC keeps only minutes of archive state. A block nothing can price is left out.
+ * by P&L and Activity, and kept across reloads), so only blocks not seen before are read: with readOraclePrices, from
+ * the oracle's feed logs, since the public RPC keeps only minutes of archive state. A block nothing can price is left
+ * out.
  */
 export async function pricesAt(
   qc: QueryClient,
@@ -96,8 +120,11 @@ export async function pricesAt(
   blocks: readonly bigint[],
 ): Promise<Map<bigint, bigint>> {
   const key = (b: bigint) => ["oracle-price", chainId, market.id, b.toString()];
-  const missing = blocks.filter((b) => qc.getQueryData(key(b)) === undefined);
+  const kept = (b: bigint) => `${chainId}:${market.id.toLowerCase()}:${b}`;
+  const stored = (b: bigint) => storedPrice(kept(b));
+  const missing = blocks.filter((b) => qc.getQueryData(key(b)) === undefined && stored(b) === undefined);
   const fresh = missing.length ? await readOraclePrices(client, market.params.oracle, missing, { fromBlock: BigInt(d.deployedAtBlock) }) : new Map<bigint, bigint>();
+  for (const [b, p] of fresh) storePrice(kept(b), p);
   const ps = await Promise.all(
     blocks.map((b) =>
       qc
@@ -106,7 +133,7 @@ export async function pricesAt(
           staleTime: Number.POSITIVE_INFINITY,
           gcTime: Number.POSITIVE_INFINITY,
           queryFn: () => {
-            const p = fresh.get(b);
+            const p = fresh.get(b) ?? stored(b);
             if (p === undefined) throw new Error(`No ${market.symbol} oracle price at block ${b}`);
             return p;
           },

@@ -81,6 +81,9 @@ const has = (p: { collateral: bigint; borrowShares: bigint }) => p.collateral > 
 
 type Read = { address: Address; abi: typeof morphoAbi | typeof accountFactoryAbi; functionName: string; args: readonly unknown[] };
 
+/** Accounts each client has found deployed (readHoldings). */
+const deployedByClient = new WeakMap<object, Set<string>>();
+
 /** Each read's result or failure: one multicall where the chain has Multicall3, else separate reads. */
 async function readAll(client: PublicClient, contracts: Read[]): Promise<{ ok: boolean; result?: unknown }[]> {
   if (client.chain?.contracts?.multicall3) {
@@ -97,8 +100,8 @@ async function readAll(client: PublicClient, contracts: Read[]): Promise<{ ok: b
 /**
  * Every holder's position in each market `snaps` covers, with the current holder's always there and every other
  * non-empty one beside it. One multicall for the positions and the older factories' fees, plus a code check for the
- * current account and any other account that holds something. A snapshot without a price works as well as a priced
- * one: only its market, totals and fee are read.
+ * current account and any other account that holds something, until the client has found it deployed. A snapshot
+ * without a price works as well as a priced one: only its market, totals and fee are read.
  */
 export async function readHoldings<S extends AnyMarketSnapshot>(
   client: PublicClient,
@@ -122,9 +125,22 @@ export async function readHoldings<S extends AnyMarketSnapshot>(
   }
   const results = await readAll(client, reads);
 
+  // An account found deployed stays deployed: the positions refresh every few seconds, and asks only of the rest.
+  let found = deployedByClient.get(client);
+  if (!found) deployedByClient.set(client, (found = new Set()));
+  const known = found;
   const codes = new Map<Address, Promise<boolean>>();
   const deployed = (address: Address) => {
-    if (!codes.has(address)) codes.set(address, client.getCode({ address }).then((c) => !!c && c !== "0x"));
+    if (known.has(address.toLowerCase())) return Promise.resolve(true);
+    if (!codes.has(address))
+      codes.set(
+        address,
+        client.getCode({ address }).then((c) => {
+          const is = !!c && c !== "0x";
+          if (is) known.add(address.toLowerCase());
+          return is;
+        }),
+      );
     return codes.get(address)!;
   };
 

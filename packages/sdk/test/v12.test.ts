@@ -418,13 +418,16 @@ describe("a move between markets in the activity", () => {
         if (functionName === "PRE_LIQUIDATION_FACTORY") return ZERO;
         throw new Error(`unexpected read ${functionName}`);
       },
-      getLogs: async (q: { address: Address; event: { name: string }; args?: Record<string, unknown> }) => {
-        asked.push(q.event.name);
+      // A read this short asks with lists (scanLogs): any of the addresses, events and arg values.
+      getLogs: async (q: { address: Address | Address[]; event?: { name: string }; events?: { name: string }[]; args?: Record<string, unknown> }) => {
+        const events = q.events ?? [q.event!];
+        asked.push(...events.map((e) => e.name));
+        const anyOf = (want: unknown, got: unknown) => [want].flat().some((w) => String(w).toLowerCase() === String(got).toLowerCase());
         return logs.filter(
           (l) =>
-            l.address.toLowerCase() === q.address.toLowerCase() &&
-            l.eventName === q.event.name &&
-            Object.entries(q.args ?? {}).every(([k, v]) => String((l.args as Record<string, unknown>)[k]).toLowerCase() === String(v).toLowerCase()),
+            anyOf(q.address, l.address) &&
+            events.some((e) => e.name === l.eventName) &&
+            Object.entries(q.args ?? {}).every(([k, v]) => anyOf(v, (l.args as Record<string, unknown>)[k])),
         );
       },
     } as unknown as PublicClient;

@@ -241,10 +241,11 @@ describe("readActivity", () => {
     blockNumber: bigint;
     logIndex: number;
   }
-  /** An eth_getLogs filter: any of the addresses, and per indexed arg any of the values. */
+  /** An eth_getLogs filter: any of the addresses, any of the events, and per indexed arg any of the values. */
   interface LogQuery {
     address: Address | Address[];
-    event: { name: string };
+    event?: { name: string };
+    events?: { name: string }[];
     args?: Record<string, unknown>;
     fromBlock: bigint;
     toBlock: bigint;
@@ -277,14 +278,14 @@ describe("readActivity", () => {
         throw new Error(`unexpected read ${functionName}`);
       },
       getLogs: async (q: LogQuery) => {
-        const { address, event, args = {}, fromBlock, toBlock } = q;
+        const { address, event, events = [event!], args = {}, fromBlock, toBlock } = q;
         stats.getLogs++;
         asked.push(q);
-        if (Array.isArray(address) || Object.values(args).some(Array.isArray)) stats.lists++;
+        if (Array.isArray(address) || events.length > 1 || Object.values(args).some(Array.isArray)) stats.lists++;
         return logs.filter(
           (l) =>
             anyOf(address, l.address) &&
-            l.eventName === event.name &&
+            events.some((e) => e.name === l.eventName) &&
             l.blockNumber >= fromBlock &&
             l.blockNumber <= toBlock &&
             Object.entries(args).every(([k, v]) => anyOf(v, l.args[k])),
@@ -405,16 +406,31 @@ describe("readActivity", () => {
   // value per position"), and readActivity scans LOG_RANGE at a time.
   it("asks for one address and one value per indexed arg in each log query", async () => {
     const older = { ...d, olderAccounts: [olderVersion] } as SkateDeployment;
-    const { client, stats } = fakeClient([...open(OLDER, 1, B + 1_000n), ...move(OLDER, PREV, 2, B + 2_000n)]);
+    const { client, stats, chain } = fakeClient([...open(OLDER, 1, B + 1_000n), ...move(OLDER, PREV, 2, B + 2_000n)]);
+    chain.head = B + 300_000n;
     const items = await readActivity(client, older, USER, { account: ACCOUNT, earlierAccounts: true });
     expect(items.map((i) => [i.kind, i.holder, i.from])).toEqual([
       ["move", PREV, OLDER],
       ["open", OLDER, undefined],
     ]);
     expect(stats.lists).toBe(0);
-    // One range: 5 Morpho position events per holder (the wallet and 3 accounts) and SetAuthorization, then FeeCharged
-    // and the 3 chunk events per account, and the current account's moves.
-    expect(stats.getLogs).toBe(4 * 5 + 1 + 3 * 4 + moveQueries);
+    // One range: SupplyCollateral per holder (the wallet and 3 accounts) and SetAuthorization; then, for the two
+    // accounts that ever had collateral, the 4 other Morpho position events, FeeCharged and the 3 chunk events.
+    expect(stats.getLogs).toBe(4 + 1 + 2 * (4 + 4));
+  });
+
+  // Morpho withdraws, lends against, repays and liquidates only what a holder already has: nothing of its positions
+  // comes before its first collateral, so the rest is asked from there, and of a holder that never had any, not at all.
+  it("asks for a holder's other events only from its first collateral", async () => {
+    const { client, asked, chain } = fakeClient([...open(ACCOUNT, 1, B + 3n * LOG_RANGE + 1_000n)]);
+    chain.head = B + 3n * LOG_RANGE + 5_000n;
+    const items = await readActivity(client, d, USER, { account: ACCOUNT });
+    expect(items.map((i) => [i.kind, i.holder])).toEqual([["open", ACCOUNT]]);
+    const named = (n: string) => asked.filter((q) => q.event?.name === n);
+    expect(named("SupplyCollateral")).toHaveLength(2 * 4); // both holders, four LOG_RANGE windows
+    expect(named("Borrow").map((q) => [q.args, q.fromBlock])).toEqual([[{ onBehalf: ACCOUNT }, B + 3n * LOG_RANGE + 1_000n]]);
+    // Few enough blocks for lists: the account's own events in one query.
+    expect(asked.filter((q) => q.events).map((q) => [q.address, q.events!.length])).toEqual([[ACCOUNT, 4 + moveQueries]]);
   });
 
   it("asks for each block's timestamp once", async () => {
@@ -433,6 +449,15 @@ describe("readActivity", () => {
     expect(items.at(-1)!.timestamp).toBe(1_700_000_000 + Number(B + 1_000n));
   });
 
+  // Robinhood Chain's RPC sends each log's block time with it: no block to read then.
+  it("takes a block's time from its logs where the RPC sends it", async () => {
+    const logs = open(ACCOUNT, 1, B + 1_000n).map((l) => ({ ...l, blockTimestamp: 1_800_000_000n }));
+    const { client, stats } = fakeClient(logs);
+    const items = await readActivity(client, d, USER, { account: ACCOUNT });
+    expect(stats.getBlock).toBe(0);
+    expect(items[0]!.timestamp).toBe(1_800_000_000);
+  });
+
   // The app re-reads activity every 30 s: a later read asks only for the blocks since the last one, less a margin a
   // lagging node or a short reorg could still change.
   it("asks only for the blocks past the last read", async () => {
@@ -440,8 +465,9 @@ describe("readActivity", () => {
     const { client, chain, asked } = fakeClient(logs);
     chain.head = B + LOG_RANGE + 5_000n; // two LOG_RANGE windows
     await readActivity(client, d, USER, { account: ACCOUNT });
-    // The wallet's and the account's Morpho events, SetAuthorization, then FeeCharged, the 3 chunk events and moves.
-    const queries = 2 * 5 + 1 + 4 + moveQueries;
+    // SupplyCollateral for the wallet and the account, and SetAuthorization; then the account's 4 other Morpho events,
+    // FeeCharged, the 3 chunk events and moves: the wallet never had collateral.
+    const queries = 2 + 1 + 4 + 4 + moveQueries;
     expect(asked).toHaveLength(2 * queries);
     const first = chain.head;
     chain.head += 1_000n;
@@ -449,7 +475,11 @@ describe("readActivity", () => {
     logs.push(log(d.morpho, "SupplyCollateral", 3, first + 500n, { caller: ACCOUNT, onBehalf: ACCOUNT, assets: E18 }));
     asked.length = 0;
     const items = await readActivity(client, d, USER, { account: ACCOUNT });
-    expect(asked).toHaveLength(queries);
+    // Few enough blocks for lists: SupplyCollateral once for both holders, SetAuthorization, the account's other 4
+    // Morpho events, and its own events in one query.
+    expect(asked).toHaveLength(1 + 1 + 4 + 1);
+    expect(asked.filter((q) => q.event?.name === "SupplyCollateral").map((q) => q.args)).toEqual([{ onBehalf: [USER, ACCOUNT] }]);
+    expect(asked.filter((q) => q.events).map((q) => [q.address, q.events!.length])).toEqual([[ACCOUNT, 4 + moveQueries]]);
     expect(asked.filter((q) => q.fromBlock !== first - LOG_REORG_MARGIN + 1n || q.toBlock !== chain.head)).toEqual([]);
     expect(items.map((i) => i.kind)).toEqual(["deposit", "trim", "open"]);
   });

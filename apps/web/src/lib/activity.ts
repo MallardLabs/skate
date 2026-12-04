@@ -1,15 +1,46 @@
-import { collateralValue, readActivity, type ActivityItem, type SkateMarket } from "@skate/sdk";
+import { collateralValue, readActivity, type ActivityItem, type LogScanStore, type SkateMarket } from "@skate/sdk";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 import type { Address } from "viem";
 import { partsOf, pricesAt } from "./pnl";
 import { skateKeys, useHolder, useNetwork, useSkateClient } from "./skate";
 
+const SCAN_PREFIX = "skate9:logs:";
+
+/**
+ * Activity's log scans, kept across reloads so a visit asks only for the blocks since the last one. Anything on this
+ * origin can write localStorage: readActivity drops an entry that isn't a scan of its own query (2026-10-29 final F-08).
+ */
+export const scanStore: LogScanStore = {
+  get: (key) => {
+    try {
+      return localStorage.getItem(SCAN_PREFIX + key);
+    } catch {
+      return null;
+    }
+  },
+  set: (key, value) => {
+    try {
+      localStorage.setItem(SCAN_PREFIX + key, value);
+    } catch {
+      // Storage full or blocked: the scan is still kept for this page.
+    }
+  },
+  remove: (key) => {
+    try {
+      localStorage.removeItem(SCAN_PREFIX + key);
+    } catch {
+      // Blocked: nothing to remove.
+    }
+  },
+};
+
 /**
  * The connected user's Morpho history on the read chain, newest first: the wallet's own, its skate9 account's (once
  * deployed) and its accounts' on earlier versions (a moved position keeps its history, and an old account's own
  * position gets one). Several holders can hold one market: take each position's actions with positionLeg. Lives
- * under skateKeys.all, so it refreshes after every Skate transaction.
+ * under skateKeys.all, so it refreshes after every Skate transaction; each refresh asks only for the blocks since the
+ * last (scanStore keeps them across reloads).
  */
 export function useActivity() {
   const { chainId, deployment, address } = useNetwork();
@@ -20,7 +51,7 @@ export function useActivity() {
     queryKey: [...skateKeys.all(chainId), "activity", address, account],
     enabled: !!deployment && !!client && !!address && !!holder.data,
     refetchInterval: 30_000,
-    queryFn: () => readActivity(client!, deployment!, address as Address, { account, earlierAccounts: true }),
+    queryFn: () => readActivity(client!, deployment!, address as Address, { account, earlierAccounts: true, store: scanStore }),
   });
 }
 

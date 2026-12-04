@@ -8,6 +8,7 @@ export * from "./compare";
 export * from "./deployments";
 export * from "./feeRoutes";
 export * from "./holders";
+export * from "./logs";
 export * from "./mainnet";
 export * from "./math";
 export * from "./movePlan";

@@ -55,6 +55,11 @@ export const skateChains: Record<number, Chain> = {
 export interface ChainProfile {
   /** The widest eth_getLogs span the chain's default RPC answers. */
   logRange: bigint;
+  /**
+   * The widest span it answers for a query with a list (several addresses, or several values for one topic); 0 where
+   * that isn't known, so every query asks one value per position.
+   */
+  logListRange: bigint;
   /** Blocks under the head every log read asks for again (a lagging node, a short reorg): about five minutes. */
   logReorgMargin: bigint;
   /** About an hour of blocks: price history's first look-back window, so a feed updating every few minutes shows. */
@@ -75,13 +80,15 @@ export interface ChainProfile {
  */
 const ROBINHOOD: ChainProfile = {
   logRange: 10_000_000n,
+  // "Narrow the block range, or send one value per position" past this (read 2026-12-04).
+  logListRange: 100_000n,
   // Five minutes at ~0.11 s blocks (2,000 was 3.7). One log query spans 10M blocks, so the extra overlap costs none.
   logReorgMargin: 2_730n,
   blocksPerHour: 32_768n,
   feedStaleAfterS: 26 * 60 * 60,
 };
 /** Base (2 s blocks), through Tenderly's gateway: 150 blocks are five minutes. */
-const BASE: ChainProfile = { logRange: 1_000_000n, logReorgMargin: 150n, blocksPerHour: 1_800n, feedStaleAfterS: 6 * 60 * 60 };
+const BASE: ChainProfile = { logRange: 1_000_000n, logListRange: 0n, logReorgMargin: 150n, blocksPerHour: 1_800n, feedStaleAfterS: 6 * 60 * 60 };
 
 const PROFILES: Record<number, ChainProfile> = {
   [robinhoodTestnet.id]: ROBINHOOD,

@@ -109,6 +109,27 @@ describe("readHoldings", () => {
     expect(old.position.debt).toBeGreaterThan(0n);
   });
 
+  // The positions refresh every few seconds: an account found deployed stays deployed, so it isn't asked again; one
+  // not deployed yet is, until its first trade deploys it.
+  it("checks an account's code until it's found deployed", async () => {
+    let live = false;
+    const { client, calls } = stubClient({
+      getCode: ({ address }: { address: Address }) => (address === current && live ? "0x60" : "0x"),
+      feeBps: feeByFactory,
+      position: positions({}),
+    });
+    const codeChecks = () => calls.filter((c) => c.functionName === "getCode").length;
+    const [first] = await readHoldings(client, d, owner, snaps.slice(0, 1));
+    expect(first!.current.holder).toMatchObject({ deployed: false });
+    live = true;
+    const [second] = await readHoldings(client, d, owner, snaps.slice(0, 1));
+    expect(second!.current.holder).toMatchObject({ deployed: true });
+    const before = codeChecks();
+    const [third] = await readHoldings(client, d, owner, snaps.slice(0, 1));
+    expect(third!.current.holder).toMatchObject({ deployed: true });
+    expect(codeChecks()).toBe(before);
+  });
+
   it("shows positions stranded on an older version, with no trade fee to quote", async () => {
     const { client } = stubClient({
       getCode: () => "0x60",
