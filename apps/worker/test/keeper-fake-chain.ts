@@ -94,6 +94,9 @@ export const PRICES: Record<string, bigint> = {
   cbBTC: 120_000n * 10n ** 34n,
   spUSDG: 105n * 10n ** 34n,
   syrupUSDG: 110n * 10n ** 34n,
+  // 18-decimal tokens against USDG's 6: a price of 1 is 1e24.
+  mGLO: 997n * 10n ** 21n,
+  sUSDe: 1_260n * 10n ** 21n,
   MSTR: 400n * 10n ** 24n,
   NVDA: 180n * 10n ** 24n,
 };

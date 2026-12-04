@@ -6,7 +6,8 @@ import type { Env } from '../env';
 import type { FeedKey, KeeperAction, KeeperAlign, KeeperRunSummary } from '../types';
 import { keeperStore } from '../state';
 import { readFeeds, shortError, signingClient } from './chain';
-import { FEED_ABI, FEED_KEYS, MARKET_MAKER_ABI, marketMaker, syrupApy, testnetFeeds } from './config';
+import { accruedFeedApy } from '../yields';
+import { ACCRUED_FEEDS, FEED_ABI, FEED_KEYS, MARKET_MAKER_ABI, marketMaker, syrupApy, testnetFeeds } from './config';
 import { accruedRound, ANCHOR_WINDOW_S, decideUpdate, jumpBps, MAINNET_HEARTBEAT_S, MAX_AHEAD_S, MAX_WINDOW_MOVE_BPS, type RoundData } from './decide';
 import { alertOperator, type OpsAlert } from './ops';
 import { keeperSender, receiptWait, signAndSend, type Sender } from './send';
@@ -125,12 +126,21 @@ export async function runKeeper(env: Env, opts: { deadline?: number } = {}): Pro
       results.push({ feed: f.key, action: 'skipped', reason: `FEED_${f.key} not set` });
       continue;
     }
-    if (!f.mainnetAddress) {
+    const selfAccrued = ACCRUED_FEEDS.includes(f.key);
+    if (!f.mainnetAddress && !selfAccrued) {
       results.push({ feed: f.key, action: 'skipped', reason: 'no mainnet feed to mirror' });
       continue;
     }
     let source = f.mainnet;
     let accrued = false;
+    if (selfAccrued && f.testnet) {
+      // No mainnet round to copy each day: the keeper's own, the last one grown at the token's live yield.
+      const apy = await accruedFeedApy(env, f.key);
+      if (apy !== null) {
+        source = accruedRound(f.testnet, apy, blockTs, MAINNET_HEARTBEAT_S);
+        accrued = true;
+      }
+    }
     if (!source && f.testnet && f.key === 'SYRUPUSDG') {
       // Mainnet exchange rate unreadable: keep the yield accruing, a round a heartbeat as mainnet's own, rather than
       // let the feed go stale while mainnet's doesn't.

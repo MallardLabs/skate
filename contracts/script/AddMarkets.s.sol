@@ -4,7 +4,7 @@ pragma solidity 0.8.28;
 import {Script, console2} from "forge-std/Script.sol";
 import {SkateSystem} from "./SkateSystem.sol";
 
-/// @notice TESTNET ONLY. Adds the markets in `addedCollaterals` (syrupUSDG, spUSDG) to an existing post-Uniswap Skate
+/// @notice TESTNET ONLY. Adds the markets in `addedCollaterals` (syrupUSDG, spUSDG, mGLO, sUSDe) to an existing post-Uniswap Skate
 /// deployment, skipping any it already lists, and lists each on the account factory (fee, price guard, trims). A feed
 /// market gets a mock token, mock feed, Morpho oracle and market, and a seeded USDG pool on the market maker. A vault
 /// market (spUSDG) gets a mock Spark vault, a vault-priced oracle and market, and no pool: the vault router (deployed
@@ -12,12 +12,13 @@ import {SkateSystem} from "./SkateSystem.sol";
 /// and in the same broadcast the deployer borrows it to SEED_UTILIZATION_BPS (default 92%): an idle market's rate at
 /// target decays ~12.8%/day, while at 92% it climbs toward mainnet's until the rate keeper takes over. The keeper
 /// becomes an updater on the new feeds and a rate setter on the new vaults. With RETIRE=true it also delists retired
-/// markets (`isRetired`: syrupUSDG) on the account factory. Then it rewrites deployments/<chainId>.json with every
+/// markets (`isRetired`: none today) on the account factory. Then it rewrites deployments/<chainId>.json with every
 /// market and the vault router, keeping deployedAtBlock and deployer (and keeper, unless KEEPER is set).
 /// @dev Usage: forge script script/AddMarkets.s.sol --rpc-url $RH_TESTNET_RPC_URL --broadcast --account skate-deployer
 ///   --sender <deployer> [KEEPER=0x...]
 /// Optional env: KEEPER (the worker's keeper key; defaults to the file's `keeper`), SEED_UTILIZATION_BPS (default
-/// 9200), SYRUPUSDG_RATE (18-decimal start exchange rate), SPUSDG_VSR (the vault's rate, ray per second),
+/// 9200), SYRUPUSDG_RATE and SUSDE_RATE (18-decimal start exchange rates), MGLO_PRICE (8-decimal start price),
+/// SPUSDG_VSR (the vault's rate, ray per second),
 /// RETIRE=true to delist retired markets (once their positions have moved to the account version that stays).
 /// Must be broadcast by the deployer, who owns Morpho, USDG and the market maker. Then run the SDK's
 /// `pnpm sync-deployments`, set the worker's FEED_<SYMBOL> / VAULT_<SYMBOL> vars to the logged addresses, and run

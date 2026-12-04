@@ -7,7 +7,7 @@ import {SkateSystem} from "./SkateSystem.sol";
 /// @notice Deploys the Skate testnet system and, on a broadcast, writes addresses to deployments/<chainId>.json.
 /// @dev Usage:
 ///   forge script script/DeploySkate.s.sol --rpc-url robinhood_testnet --broadcast --private-key $DEPLOYER_PK
-/// Deploys the launch markets (cbBTC, NVDA, MSTR) and the added ones (`addedCollaterals`: syrupUSDG, spUSDG).
+/// Deploys the launch markets (cbBTC, NVDA, MSTR) and the added ones (`addedCollaterals`: syrupUSDG, spUSDG, mGLO, sUSDe).
 /// Optional env: KEEPER (the account factory's keeper and feed updater, defaults to deployer), BTC_USD / NVDA_USD /
 /// MSTR_USD (8-decimal prices),
 /// SYRUPUSDG_RATE / SPUSDG_RATE (18-decimal exchange rates in USDG), REPLACE=true to replace the chain's existing

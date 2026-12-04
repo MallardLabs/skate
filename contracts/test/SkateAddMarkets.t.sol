@@ -33,6 +33,8 @@ contract SkateAddMarketsTest is SkateTestBase {
     address internal keeper = makeAddr("keeper");
     uint256 internal launchMarkets;
     uint256 internal syrup;
+    uint256 internal mglo;
+    uint256 internal susde;
     uint256 internal sp;
     SkateMockSparkVault internal vault;
     SkateVaultRouter internal router;
@@ -48,13 +50,15 @@ contract SkateAddMarketsTest is SkateTestBase {
         launchMarkets = d.markets.length;
 
         Deployment memory dm = d;
-        assertEq(addMarkets(dm, address(this), keeper, addedCollaterals()), 2);
+        assertEq(addMarkets(dm, address(this), keeper, addedCollaterals()), 4);
         // A new market's fee, like every increase, applies FEE_DELAY after it is set (v9).
         vm.warp(vm.getBlockTimestamp() + d.accountFactory.FEE_DELAY());
         for (uint256 i = launchMarkets; i < dm.markets.length; ++i) d.markets.push(dm.markets[i]);
         d.vaultRouter = dm.vaultRouter;
         syrup = launchMarkets;
-        sp = launchMarkets + 1;
+        mglo = launchMarkets + 1;
+        susde = launchMarkets + 2;
+        sp = launchMarkets + 3;
         vault = SkateMockSparkVault(address(market(sp).token));
         router = d.vaultRouter;
         acct = d.accountFactory.accountOf(user);
@@ -68,7 +72,7 @@ contract SkateAddMarketsTest is SkateTestBase {
     /* ADDING */
 
     function test_addsSeededMarkets() public view {
-        assertEq(d.markets.length, launchMarkets + 2);
+        assertEq(d.markets.length, launchMarkets + 4);
         assertEq(market(syrup).token.symbol(), "syrupUSDG");
         assertEq(market(sp).token.symbol(), "spUSDG");
         for (uint256 i = syrup; i <= sp; ++i) {
@@ -141,23 +145,40 @@ contract SkateAddMarketsTest is SkateTestBase {
         f.checkRoute(address(router), address(0), true, address(vault), address(d.usdg));
     }
 
-    function test_retireMarkets_delistsSyrupUsdgOnly() public {
-        // Listed like any market until it is retired, so a new account version can still take its loops in.
-        SkateAccountFactory f = d.accountFactory;
-        assertTrue(f.isListed(market(syrup).id));
+    function test_retireMarkets_retiresNothingToday() public {
+        // syrupUSDG came back to Earn on 2026-12-04: no market is retired, so every one stays listed.
         Deployment memory dm = d;
-        assertEq(retireMarkets(dm), 1);
+        assertEq(retireMarkets(dm), 0);
+        for (uint256 i; i < d.markets.length; ++i) {
+            assertTrue(d.accountFactory.isListed(market(i).id));
+        }
+    }
 
-        // Then closed to new loops, its fee, guard and trims kept so open ones can still be reduced and closed.
-        assertFalse(f.isListed(market(syrup).id));
-        assertEq(f.feeBps(market(syrup).id), EARN_FEE_BPS, "fee kept");
-        assertEq(f.guardOf(market(syrup).id).poolId, PoolId.unwrap(PoolIdLibrary.toId(market(syrup).poolKey)));
-        assertNotEq(f.preLiquidationOf(market(syrup).id), address(0));
-        vm.expectRevert(SkateAccountFactory.MarketNotListed.selector);
-        f.checkOpen(market(syrup).params);
-        assertTrue(f.isListed(market(sp).id), "spUSDG untouched");
-        assertTrue(f.isListed(market(NVDA).id), "longs untouched");
-        assertEq(retireMarkets(dm), 0, "nothing left to retire");
+    /* mGLO AND sUSDe */
+
+    function test_newYieldMarkets_pricedAtTheirFeedsInUsdg() public view {
+        // mGLO: an 8-decimal USD price, taken as USDG. sUSDe: an 18-decimal exchange rate. Both tokens have 18 decimals
+        // and USDG 6, so Morpho's price scale is 1e36 × 1e6 / 1e18 = 1e24.
+        assertEq(market(mglo).token.symbol(), "mGLO");
+        assertEq(market(susde).token.symbol(), "sUSDe");
+        assertEq(IOracle(market(mglo).oracle).price(), uint256(99_685_639) * 1e16);
+        assertEq(IOracle(market(susde).oracle).price(), SUSDE_RATE_DEFAULT * 1e6);
+        assertEq(market(mglo).params.lltv, 0.915e18);
+        assertEq(market(susde).params.lltv, 0.915e18);
+    }
+
+    function test_newYieldMarkets_listedAtTheEarnFeeWithADailyGuard() public view {
+        for (uint256 i = mglo; i <= susde; ++i) {
+            MarketDeployment memory m = market(i);
+            SkateAccountFactory f = d.accountFactory;
+            assertTrue(f.isListed(m.id));
+            assertEq(f.feeBps(m.id), EARN_FEE_BPS);
+            assertEq(f.guardOf(m.id).maxAge[0], DAILY_PRICE_AGE);
+            assertEq(f.guardOf(m.id).maxPremiumBps, YIELD_PREMIUM_BPS);
+            assertEq(f.guardOf(m.id).poolId, PoolId.unwrap(PoolIdLibrary.toId(m.poolKey)));
+            assertTrue(m.feed.isUpdater(keeper), "the keeper accrues the feed");
+            f.checkOpen(m.params);
+        }
     }
 
     /* ORACLE */
@@ -293,7 +314,7 @@ contract SkateAddMarketsTest is SkateTestBase {
     }
 
     function test_syrupLoop8x_stillOpensAndClosesThroughItsPool() public {
-        // The retired market's bundles still work for wallets that hold it (the Bundler3 path).
+        // The Bundler3 path, for wallets that hold a position outside an account.
         vm.startPrank(user);
         market(syrup).token.faucet();
         market(syrup).token.approve(address(d.generalAdapter1), type(uint256).max);
@@ -311,6 +332,30 @@ contract SkateAddMarketsTest is SkateTestBase {
         d.bundler3.multicall(bundle);
         assertEq(pos(syrup, user).collateral, 0);
         assertEq(pos(syrup, user).borrowShares, 0);
+    }
+
+    function test_newYieldLoops8x_openAndCloseThroughTheirPools() public {
+        // mGLO and sUSDe have 18 decimals against USDG's 6: the same loop as syrupUSDG's, sized by price.
+        for (uint256 i = mglo; i <= susde; ++i) {
+            vm.startPrank(user);
+            market(i).token.faucet();
+            market(i).token.approve(address(d.generalAdapter1), type(uint256).max);
+            vm.stopPrank();
+            uint256 equity = 10_000e18;
+            openPosition(i, equity, 80_000);
+            Position memory p = pos(i, user);
+            // 8× the tokens put in, less the pool's fee on the 7× bought.
+            assertApproxEqRel(uint256(p.collateral), 8 * equity, 0.01e18);
+
+            uint256 debt = d.morpho.expectedBorrowAssets(market(i).params, user);
+            Call[] memory bundle = SkateBundles.deleverage(
+                ctx(i, user), p.borrowShares, type(uint256).max, SkateBundles.Bounds(debt, 0), false
+            );
+            vm.prank(user);
+            d.bundler3.multicall(bundle);
+            assertEq(pos(i, user).collateral, 0);
+            assertEq(pos(i, user).borrowShares, 0);
+        }
     }
 
     function test_poolDepth_100kMovesSyrupUnderTenthOfAPercent() public {

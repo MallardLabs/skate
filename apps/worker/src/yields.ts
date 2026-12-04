@@ -9,8 +9,8 @@ import { cached, type WaitUntil } from './cache';
 import type { Env } from './env';
 import { publicTransport } from './http';
 import { shortError } from './keeper/chain';
-import { DEFAULT_MAINNET_RPC, MAINNET_FEEDS, MAINNET_VAULTS, spusdgApy, syrupApy } from './keeper/config';
-import type { AssetYield, YieldsResponse } from './types';
+import { DEFAULT_MAINNET_RPC, MAINNET_FEEDS, MAINNET_MGLO_FEED, MAINNET_VAULTS, mgloApy, spusdgApy, susdeApy, syrupApy } from './keeper/config';
+import type { AssetYield, FeedKey, YieldsResponse } from './types';
 
 /** The feed publishes about once a day, so its trailing 30-day rate barely moves within an hour; Spark's rate changes
  * only by governance. */
@@ -105,10 +105,70 @@ async function readSyrupGrowth(env: Env): Promise<{ apy: number; asOf: number }>
   return { apy, asOf: Number(updatedAt) };
 }
 
-/** GET /v1/yields. Never throws: a failed read falls back to SPUSDG_APY / SYRUP_APY for YIELDS_FAIL_S. */
+/** Rounds to look back on mGLO's monthly NAV feed: two, so about two months. */
+const MGLO_WINDOW_ROUNDS = 2n;
+
+async function readMgloGrowth(env: Env): Promise<{ apy: number; asOf: number }> {
+  const client = mainnetReader(env);
+  const address = MAINNET_MGLO_FEED;
+  const [roundId, answer, , updatedAt] = await client.readContract({ address, abi: RATE_FEED_ABI, functionName: 'latestRoundData' });
+  const [, thenAnswer, , thenUpdatedAt] = await client.readContract({
+    address,
+    abi: RATE_FEED_ABI,
+    functionName: 'getRoundData',
+    args: [earlierRoundId(roundId, MGLO_WINDOW_ROUNDS)],
+  });
+  const apy = growthApy({ answer, updatedAt }, { answer: thenAnswer, updatedAt: thenUpdatedAt });
+  if (apy === null) throw new Error('not enough NAV history for a rate');
+  if (!(apy >= 0 && apy < MAX_APY)) throw new Error(`NAV growth is ${apy} a year`);
+  return { apy, asOf: Number(updatedAt) };
+}
+
+/** Ethena's published yields; `avg30dSusdeYield.value` is sUSDe's 30-day average, in percent. */
+export const ETHENA_YIELD_URL = 'https://ethena.fi/api/yields/protocol-and-staking-yield';
+
+async function readSusdeApy(): Promise<{ apy: number; asOf: number }> {
+  const res = await fetch(ETHENA_YIELD_URL, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(6_000) });
+  if (!res.ok) throw new Error(`Ethena's yield API returned HTTP ${res.status}`);
+  const body = (await res.json()) as { avg30dSusdeYield?: { value?: unknown } } | null;
+  const pct = body?.avg30dSusdeYield?.value;
+  if (typeof pct !== 'number' || !Number.isFinite(pct)) throw new Error("Ethena's yield API has no 30-day sUSDe yield");
+  const apy = pct / 100;
+  if (!(apy >= 0 && apy < MAX_APY)) throw new Error(`Ethena reports ${pct}% a year`);
+  return { apy, asOf: Math.floor(Date.now() / 1000) };
+}
+
+/** GET /v1/yields. Never throws: a failed read falls back to the asset's `*_APY` var for YIELDS_FAIL_S. */
 export async function getYields(env: Env, ctx?: WaitUntil): Promise<YieldsResponse> {
-  const [spUSDG, syrupUSDG] = await Promise.all([spusdgYield(env, ctx), syrupYield(env, ctx)]);
-  return { updatedAt: Date.now(), assets: { spUSDG, syrupUSDG } };
+  const [spUSDG, syrupUSDG, mGLO, sUSDe] = await Promise.all([spusdgYield(env, ctx), syrupYield(env, ctx), mgloYield(env, ctx), susdeYield(env, ctx)]);
+  return { updatedAt: Date.now(), assets: { spUSDG, syrupUSDG, mGLO, sUSDe } };
+}
+
+export async function mgloYield(env: Env, ctx?: WaitUntil): Promise<AssetYield> {
+  try {
+    const g = await cached('yields:mGLO:v1', YIELDS_TTL_S, () => readMgloGrowth(env), { ctx, failSeconds: YIELDS_FAIL_S });
+    return { apy: g.apy, source: 'mainnet-feed-rounds', asOf: g.asOf };
+  } catch (err) {
+    console.warn('[yields] mGLO: using MGLO_APY:', shortError(err));
+    return { apy: mgloApy(env), source: 'fallback', asOf: Math.floor(Date.now() / 1000) };
+  }
+}
+
+export async function susdeYield(env: Env, ctx?: WaitUntil): Promise<AssetYield> {
+  try {
+    const r = await cached('yields:sUSDe:v1', YIELDS_TTL_S, () => readSusdeApy(), { ctx, failSeconds: YIELDS_FAIL_S });
+    return { apy: r.apy, source: 'issuer-api', asOf: r.asOf };
+  } catch (err) {
+    console.warn('[yields] sUSDe: using SUSDE_APY:', shortError(err));
+    return { apy: susdeApy(env), source: 'fallback', asOf: Math.floor(Date.now() / 1000) };
+  }
+}
+
+/** The yield the keeper grows an accrued feed at (ACCRUED_FEEDS): the same figure /v1/yields reports. */
+export async function accruedFeedApy(env: Env, key: FeedKey): Promise<number | null> {
+  if (key === 'MGLO') return (await mgloYield(env)).apy;
+  if (key === 'SUSDE') return (await susdeYield(env)).apy;
+  return null;
 }
 
 async function spusdgYield(env: Env, ctx?: WaitUntil): Promise<AssetYield> {
