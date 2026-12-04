@@ -161,6 +161,17 @@ export const keyLabel = (d: Pick<SkateDeployment, "markets"> | undefined, key: s
   return m ? marketLabel(m) : key;
 };
 
+/**
+ * Markets closed to new positions, by chain and market key. Each is delisted on the account factory too (a snapshot's
+ * openCheck); listing them here keeps them out of Trade before a snapshot loads. Robinhood testnet's NVDA market is
+ * Galaxy's, as on mainnet: its 77% market and Thesis's closed on 2026-12-04. Open positions stay in Portfolio.
+ */
+const CLOSED_KEYS: Record<number, readonly string[]> = { 46630: ["NVDA", "NVDA-thesis"] };
+
+/** A deployment's markets that take new positions (CLOSED_KEYS left out). */
+export const openMarkets = <M extends Pick<SkateMarket, "key" | "symbol">>(d: { chainId: number; markets: readonly M[] }): M[] =>
+  d.markets.filter((x) => !CLOSED_KEYS[d.chainId]?.includes(marketKey(x)));
+
 /** Whether a market takes new positions: not retired here, nor delisted on the account factory (a loaded snapshot). */
 export const isOpenForNew = (symbol: string, snap?: MarketSnapshot) => !marketMeta(symbol).retired && snap?.openCheck !== "unlisted";
 

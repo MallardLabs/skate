@@ -72,12 +72,12 @@
     // 2026-10-12; spUSDG 2026-10-19). Empty = off.
     // It holds until SetupRateKeeper has given the keeper its position (see README).
     // mGLO: its mainnet market's borrow APY on 2026-12-04 (5.5%). sUSDe has no mainnet market: the USDe/USDG market's (4.3%).
-    "RATE_TARGETS": "{\"cbBTC\":0.049,\"NVDA\":0.063,\"MSTR\":0.075,\"syrupUSDG\":0.042,\"spUSDG\":0.031,\"mGLO\":0.055,\"sUSDe\":0.043}",
+    "RATE_TARGETS": "{\"cbBTC\":0.049,\"NVDA-galaxy\":0.063,\"MSTR\":0.075,\"syrupUSDG\":0.042,\"spUSDG\":0.031,\"mGLO\":0.055,\"sUSDe\":0.043}",
     // Rate keeper mirrors (v12): testnet market key → Robinhood Chain mainnet Morpho market id. The keeper's own position
     // copies that market's supply and borrow (src/rates/mirror.ts), read where two MAINNET_RPC_URL entries agree, so
     // AdaptiveCurveIrm's rate follows mainnet's utilization; testers' positions come on top. A market the SDK's testnet
     // deployment doesn't list yet is skipped. Galaxy's and Thesis's NVDA/USDG markets (packages/sdk/src/mainnet.ts).
-    "RATE_MIRRORS": "{\"NVDA-galaxy\":\"0xf5ff7d546af5e72f3912d2aa723088fd0bf66fddc158714995637714d9db6e4c\",\"NVDA-thesis\":\"0xaa5c15428a5532e10f6ef598ff1bfcaffe41f3c3b37247399adb35a1cb5702e2\"}",
+    "RATE_MIRRORS": "",
     // Optional, e.g. "0.92": hold utilization at least this high while a rate at target is well under its goal, so the
     // IRM converges in days instead of weeks, but borrowers pay ~1.6x the target meanwhile. Empty = APY on target now.
     "RATE_RAMP_UTILIZATION": "",

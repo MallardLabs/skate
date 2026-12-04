@@ -67,12 +67,14 @@ export function MarketPicker({
         const key = marketKey(mk);
         const snap = snaps?.[key];
         const meta = marketMeta(mk.symbol);
+        // Several markets on one asset are told apart by curator and LLTV; the only one reads as the asset.
+        const shared = markets.some((x) => x !== mk && x.symbol === mk.symbol);
         const s = snap ? marketSavings(mk, snap, funding?.[FUNDING_ASSET[mk.symbol] ?? ""]) : null;
         return {
           key,
           symbol: mk.symbol,
-          label: marketLabel(mk),
-          name: mk.curator ? lltvText(mk.params.lltv) : meta.name,
+          label: shared ? marketLabel(mk) : mk.symbol,
+          name: shared && mk.curator ? lltvText(mk.params.lltv) : meta.name,
           kind: meta.kind,
           index: !!meta.index,
           price: snap?.priceUsd ?? null,

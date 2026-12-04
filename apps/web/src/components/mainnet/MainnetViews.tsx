@@ -242,13 +242,13 @@ function useOverview() {
 const HERO_KEY = `hero:${robinhoodMainnetView.chainId}`;
 const NO_ITEMS: HeroItem[] = [];
 
-/** The market mainnet's Trade opens on: Thesis's NVDA, by key (Galaxy's NVDA market shares its symbol). */
-const TRADE_KEY = "NVDA-thesis";
+/** The market mainnet's Trade opens on: Galaxy's NVDA, by key (Thesis's NVDA market shares its symbol). */
+const TRADE_KEY = "NVDA-galaxy";
 
 /** A mainnet market's name: "NVDA Thesis", "NVDA Galaxy", or its short name without a curator. */
 const mainnetLabel = (m: MainnetMarket) => (m.curator ? `${m.symbol} ${m.curator}` : m.symbol);
 
-/** Trade on mainnet: an NVDA market (Thesis's first, or Galaxy's), previewed like a testnet long. */
+/** Trade on mainnet: Galaxy's NVDA market, previewed like a testnet long. */
 export function MainnetTrade() {
   const q = useOverview();
   const [key, setKey] = useState(TRADE_KEY);
@@ -334,7 +334,7 @@ function TradeView({
       <div className="flex items-center pb-2">
         <span className="flex h-10 min-w-0 items-center gap-2.5 rounded-full border border-line bg-raised py-[5px] pr-3.5 pl-[5px]">
           <AssetMark symbol={sym} size={30} />
-          <span className="truncate text-base font-semibold">{mainnetLabel(snap.market)}</span>
+          <span className="truncate text-base font-semibold">{choices.length > 1 ? mainnetLabel(snap.market) : sym}</span>
           <span className="num text-sm font-medium text-ink-2">{fmtPrice(snap.price)}</span>
         </span>
       </div>

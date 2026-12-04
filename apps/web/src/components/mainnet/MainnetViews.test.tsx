@@ -37,6 +37,9 @@ afterAll(() => void (g.localStorage = before));
 
 const [nvda, btc] = robinhoodMainnetView.markets as [(typeof robinhoodMainnetView.markets)[number], (typeof robinhoodMainnetView.markets)[number]];
 
+/** Galaxy's NVDA market: the one Trade previews. */
+const galaxy = robinhoodMainnetView.markets.find((m) => m.key === "NVDA-galaxy")!;
+
 const CURATOR = "0x6e80164ea60673D64d5d6228beb684a1274Bb017";
 
 const vault = (curatorName: string | null): MainnetVaultSnapshot =>
@@ -102,7 +105,7 @@ const overview = (o: Partial<MainnetOverview>): MainnetOverview => ({ markets: [
 
 describe("a mainnet market that couldn't be read says so (2026-10-29 final N-10, F-09)", () => {
   it("Trade says NVDA couldn't be read instead of loading forever", () => {
-    state.q = { data: overview({ unavailable: [{ market: nvda, reason: "execution reverted" }] }), isError: false };
+    state.q = { data: overview({ unavailable: [{ market: galaxy, reason: "execution reverted" }] }), isError: false };
     const html = text(renderToStaticMarkup(<MainnetTrade />));
     expect(html).toContain("Couldn't read NVDA");
     expect(html).not.toContain("aria-busy");
@@ -124,22 +127,20 @@ describe("a mainnet market that couldn't be read says so (2026-10-29 final N-10,
 });
 
 describe("Galaxy's and Thesis's NVDA markets, told apart by key (v12)", () => {
-  const galaxy = robinhoodMainnetView.markets.find((m) => m.key === "NVDA-galaxy")!;
   const galaxySnap: MainnetMarketSnapshot = { ...nvdaSnap, market: galaxy, lltv: 0.625, maxLeverage: 2.4 };
 
-  it("Trade opens on Thesis's market and offers Galaxy's beside it", () => {
+  it("Trade previews Galaxy's market as NVDA and doesn't offer Thesis's", () => {
     state.q = { data: overview({ markets: [nvdaSnap, galaxySnap] }), isError: false };
     const html = text(renderToStaticMarkup(<MainnetTrade />));
-    expect(html).toContain("NVDA Thesis");
-    expect(html).toContain("Thesis 38.5%");
-    expect(html).toContain("Galaxy 62.5%");
+    expect(html).toContain("Preview a leveraged long NVDA $180.00");
+    expect(html).toContain("2.3×");
+    expect(html).not.toContain("Thesis");
+    expect(html).not.toContain("Galaxy");
   });
 
-  it("Trade previews Galaxy's market when it's the only one read", () => {
-    state.q = { data: overview({ markets: [galaxySnap] }), isError: false };
-    const html = text(renderToStaticMarkup(<MainnetTrade />));
-    expect(html).toContain("NVDA Galaxy");
-    expect(html).not.toContain("Thesis 38.5%");
+  it("Trade doesn't fall back to Thesis's market when Galaxy's isn't read", () => {
+    state.q = { data: overview({ markets: [nvdaSnap] }), isError: false };
+    expect(text(renderToStaticMarkup(<MainnetTrade />))).not.toContain("Preview a leveraged long");
   });
 
   it("Portfolio names each NVDA position by its curator", () => {
@@ -164,7 +165,7 @@ describe("the remembered mainnet headline is shape-checked where it's read (2026
 
   it("with the market read, a bad entry isn't either", () => {
     tampered();
-    state.q = { data: overview({ markets: [nvdaSnap] }), isError: false };
+    state.q = { data: overview({ markets: [{ ...nvdaSnap, market: galaxy }] }), isError: false };
     renderToStaticMarkup(<MainnetTrade />);
     expect(state.hero).toEqual([[]]);
   });

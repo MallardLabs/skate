@@ -21,7 +21,7 @@ export const MAINNET_VAULTS: Record<string, { name: string; address: Address }> 
 };
 
 /** The worker's RATE_TARGETS (apps/worker/wrangler.jsonc), shown when the worker can't be reached. */
-export const RATE_TARGETS: Record<string, number> = { cbBTC: 0.049, NVDA: 0.063, MSTR: 0.075, syrupUSDG: 0.042, spUSDG: 0.031, mGLO: 0.055, sUSDe: 0.043 };
+export const RATE_TARGETS: Record<string, number> = { cbBTC: 0.049, "NVDA-galaxy": 0.063, MSTR: 0.075, syrupUSDG: 0.042, spUSDG: 0.031, mGLO: 0.055, sUSDe: 0.043 };
 
 /** Addresses the SDK deployment doesn't carry, read from the deployment file itself so they can't drift. */
 export function testnetExtras(chainId: number): { oracleFactory: Address; keeper: Address } | undefined {

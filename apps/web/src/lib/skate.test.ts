@@ -577,3 +577,15 @@ describe("snapshots are kept by market key, so markets that share a collateral d
     expect(marketReadNotice(galaxy, r)).toBeNull();
   });
 });
+
+describe("Robinhood testnet's NVDA market is Galaxy's: the 77% market and Thesis's take no new positions", () => {
+  it("leaves the closed markets out of what Trade lists, so an old ?m=NVDA link opens Galaxy's", async () => {
+    const { openMarkets, pickMarket } = await import("./skate");
+    const { dV12, galaxy } = await import("./curated.testkit");
+    const open = openMarkets(dV12);
+    expect(open.filter((m) => m.symbol === "NVDA")).toEqual([galaxy]);
+    expect(pickMarket(open, "NVDA")).toBe(galaxy);
+    // Another chain's deployment keeps a market keyed NVDA.
+    expect(openMarkets({ ...dV12, chainId: 31337 }).length).toBe(dV12.markets.length);
+  });
+});

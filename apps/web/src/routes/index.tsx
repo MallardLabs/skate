@@ -15,7 +15,7 @@ import { useFunding } from "../lib/funding";
 import { useLastSeen } from "../lib/lastSeen";
 import { useMarketRates } from "../lib/marketRates";
 import { useViewNetwork } from "../lib/network";
-import { FUNDING_ASSET, isYieldMarket, pickMarket, sortMarkets, useNetwork, useSnapshots } from "../lib/skate";
+import { FUNDING_ASSET, isYieldMarket, openMarkets, pickMarket, sortMarkets, useNetwork, useSnapshots } from "../lib/skate";
 import { useTitle } from "../lib/useTitle";
 
 /**
@@ -36,7 +36,7 @@ function Trade() {
   const navigate = useNavigate({ from: "/" });
   const { deployment, chainId, status } = useNetwork();
   const net = useViewNetwork();
-  const markets = useMemo(() => (deployment ? sortMarkets(deployment.markets.filter((x) => !isYieldMarket(x.symbol))) : []), [deployment]);
+  const markets = useMemo(() => (deployment ? sortMarkets(openMarkets(deployment).filter((x) => !isYieldMarket(x.symbol))) : []), [deployment]);
   const market = pickMarket(markets, wanted);
   const select = useCallback((key: string) => void navigate({ search: { m: key } }), [navigate]);
 
