@@ -10,7 +10,7 @@ import { LeverageReadout, LeverageRuler } from "../LeverageRuler";
 import { FeeRiseNotice, FrozenPriceNotice } from "../MarketNotices";
 import { DepositTile } from "../trade/DepositTile";
 import { ElsewhereNotice, glance, TradeSettings } from "../trade/TradeForm";
-import { DetailsRow, Figure } from "../Figures";
+import { Figure } from "../Figures";
 import { frozenNoticeSays, type Trade } from "../trade/useTrade";
 import { ActionButton, AnimatedNumber, AssetMark, Notice, Skeleton } from "../ui";
 import { fmtApy } from "./fmt";
@@ -25,8 +25,6 @@ export function EarnForm({
   t,
   yieldApy,
   pillRef,
-  details,
-  onDetails,
   onPick,
   onReview,
   onShowTx,
@@ -35,8 +33,6 @@ export function EarnForm({
   yieldApy: number;
   pillRef: Ref<HTMLButtonElement>;
   /** The loop's side panel is open. */
-  details: boolean;
-  onDetails: () => void;
   onPick: () => void;
   onReview: () => void;
   onShowTx: () => void;
@@ -126,7 +122,7 @@ export function EarnForm({
       {t.problem && !frozenNoticeSays(t.problem, t.snap) ? (
         <Notice tone="danger" icon={CircleAlert} lead={t.problem.lead} body={t.problem.body} defaultOpen />
       ) : (
-        t.plan && t.snap && <Glance t={t} apy={netApy(yieldApy, t.snap.borrowApy, t.lev)} details={details} onDetails={onDetails} />
+        t.plan && t.snap && <Glance t={t} apy={netApy(yieldApy, t.snap.borrowApy, t.lev)} />
       )}
       {t.liquidityShort && !t.problem && (
         <Notice tone="danger" icon={TriangleAlert} lead={`Only ${fmtUsd(liquidityUsd, { cents: liquidityUsd < 100 })} left to borrow`} />
@@ -145,15 +141,15 @@ export function EarnForm({
   );
 }
 
-/** Three numbers before acting (App v2): what the loop earns, where it liquidates, and health. Fees open the details. */
-function Glance({ t, apy, details, onDetails }: { t: Trade; apy: number; details: boolean; onDetails: () => void }) {
+/** Three numbers before acting (App v2): what the loop earns, where it liquidates, and health. The panel beside the card has the rest. */
+function Glance({ t, apy }: { t: Trade; apy: number }) {
   const g = glance(t, true);
   const yearly = apy * t.equityUsd;
   return (
     <>
       <dl
         aria-busy={!t.planCurrent}
-        className={cn("mt-1 grid grid-cols-3 border-t border-line px-1 pt-4 transition-opacity duration-150", !t.planCurrent && "opacity-55")}
+        className={cn("mt-1 grid grid-cols-3 border-t border-line px-1 pt-4 pb-3.5 transition-opacity duration-150", !t.planCurrent && "opacity-55")}
       >
         <Figure
           k="Net APY"
@@ -170,7 +166,6 @@ function Glance({ t, apy, details, onDetails }: { t: Trade; apy: number; details
           {g.health}
         </Figure>
       </dl>
-      <DetailsRow open={details} fees={fmtUsd(g.fees, { cents: true })} onClick={onDetails} />
     </>
   );
 }

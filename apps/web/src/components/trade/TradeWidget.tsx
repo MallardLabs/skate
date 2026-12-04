@@ -19,8 +19,6 @@ export function TradeWidget({
   t,
   view,
   onView,
-  details,
-  onDetails,
   markets,
   snaps,
   funding,
@@ -28,8 +26,6 @@ export function TradeWidget({
 }: {
   t: Trade;
   view: WidgetView;
-  details: boolean;
-  onDetails: () => void;
   onView: (v: WidgetView) => void;
   markets: SkateMarket[];
   snaps: Record<string, MarketSnapshot> | undefined;
@@ -120,8 +116,6 @@ export function TradeWidget({
       <TradeForm
         t={t}
         pillRef={pill}
-        details={details}
-        onDetails={onDetails}
         onPick={() => onView("picker")}
         onReview={() => onView("review")}
         onShowTx={() => onView("tx")}

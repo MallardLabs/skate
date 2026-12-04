@@ -12,7 +12,7 @@ import { rise, T } from "../intro/timeline";
 import { LeverageReadout, LeverageRuler } from "../LeverageRuler";
 import { FeeRiseNotice, FrozenPriceNotice, MarketHoursChip } from "../MarketNotices";
 import { ActionButton, AssetMark, IconButton, Notice, Popover, Segmented, Skeleton, Toggle } from "../ui";
-import { DetailsRow, Figure } from "../Figures";
+import { Figure } from "../Figures";
 import { DepositTile } from "./DepositTile";
 import { fmtPctTrim } from "./lib";
 import { snapBorrowApr } from "../../lib/compare";
@@ -26,8 +26,6 @@ const SpinIcon = ({ width, height, className }: SVGProps<SVGSVGElement>) => (
 export function TradeForm({
   t,
   pillRef,
-  details,
-  onDetails,
   onPick,
   onReview,
   onShowTx,
@@ -35,8 +33,6 @@ export function TradeForm({
   t: Trade;
   pillRef: Ref<HTMLButtonElement>;
   /** The payoff panel beside (or under) the card is open. */
-  details: boolean;
-  onDetails: () => void;
   onPick: () => void;
   onReview: () => void;
   onShowTx: () => void;
@@ -134,7 +130,7 @@ export function TradeForm({
       {t.problem && !frozenNoticeSays(t.problem, t.snap) ? (
         <Notice tone="danger" icon={CircleAlert} lead={t.problem.lead} body={t.problem.body} defaultOpen />
       ) : (
-        t.plan && t.snap && <Glance t={t} details={details} onDetails={onDetails} />
+        t.plan && t.snap && <Glance t={t} />
       )}
 
       {t.chunk && t.plan && !t.problem && <RouteRow t={t} />}
@@ -214,14 +210,14 @@ function Row({ k, children, sub, className }: { k: ReactNode; children: ReactNod
   );
 }
 
-/** Three numbers before acting (App v2): where it liquidates, what holding costs, and health. Fees open the details. */
-function Glance({ t, details, onDetails }: { t: Trade; details: boolean; onDetails: () => void }) {
+/** Three numbers before acting (App v2): where it liquidates, what holding costs, and health. The panel beside the card has the rest. */
+function Glance({ t }: { t: Trade }) {
   const g = glance(t);
   return (
     <>
       <dl
         aria-busy={!t.planCurrent}
-        className={cn("mt-1 grid grid-cols-3 border-t border-line px-1 pt-4 transition-opacity duration-150", !t.planCurrent && "opacity-55")}
+        className={cn("mt-1 grid grid-cols-3 border-t border-line px-1 pt-4 pb-3.5 transition-opacity duration-150", !t.planCurrent && "opacity-55")}
       >
         <Figure k="Liquidation" sub={g.liqSub}>
           {g.liq}
@@ -233,7 +229,6 @@ function Glance({ t, details, onDetails }: { t: Trade; details: boolean; onDetai
           {g.health}
         </Figure>
       </dl>
-      <DetailsRow open={details} fees={fmtUsd(g.fees, { cents: true })} onClick={onDetails} />
     </>
   );
 }
