@@ -3,6 +3,8 @@
 # Morpho Blue, AdaptiveCurveIrm and MorphoChainlinkOracleV2 are pinned to their release tags; Bundler3 to the
 # latest main commit, whose src/ is unchanged since its Spearbit + OpenZeppelin audits (Jan–Feb 2025).
 set -euo pipefail
+# lib/ is git-ignored, so a fresh clone doesn't have it.
+mkdir -p "$(dirname "$0")/lib"
 cd "$(dirname "$0")/lib"
 
 fetch() { # name url commit [submodules...]
