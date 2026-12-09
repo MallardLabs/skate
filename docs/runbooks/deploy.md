@@ -200,7 +200,7 @@ A later change goes through the timelock: `DATA=$(cast calldata "setGuardian(add
 
 ## 9. The holiday calendar
 
-Step 3 sent every NYSE closure in `nyseClosures` (`contracts/script/NyseCalendar.sol:12`) that hadn't ended. Today the list runs through 24 Dec 2027, so `calendarEnd` is 25 Dec 2027 02:00 UTC. From `calendarEnd`, keeper fills on stock markets stop until a new list lands (`sessionClosed`, :449), and new chunk orders there are refused (`checkOrder`, :544). Check:
+Step 3 sent every NYSE closure in `nyseClosures` (`contracts/script/NyseCalendar.sol:12`) that hadn't ended. Today the list runs through 24 Dec 2027, so `calendarEnd` is 25 Dec 2027 02:00 UTC. From `calendarEnd`, keeper fills on stock markets stop until a new list lands (`sessionClosed`, `SkateAccountFactory.sol:449`), and new chunk orders there are refused (`checkOrder`, `SkateAccountFactory.sol:544`). Check:
 
 ```bash
 cast call $FACTORY "calendarEnd()(uint256)"
@@ -258,7 +258,7 @@ pnpm exec wrangler secret put TELEGRAM_WEBHOOK_SECRET
 pnpm exec wrangler deploy
 ```
 
-The key that fills must be the factory's `keeper()`. Vars live in `apps/worker/wrangler.jsonc`: the RPC lists, `KEEPER_ALERT_CHAT` (the operator's Telegram chat) and `TELEGRAM_BOT_USERNAME`. The cron runs every minute (`"triggers"`, `wrangler.jsonc:21`), one chain at a time under a KV lease (`apps/worker/src/keeper/schedule.ts:62`), with state in the `KEEPER` KV namespace (`wrangler.jsonc:28`).
+The key that fills must be the factory's `keeper()`. Vars live in `apps/worker/wrangler.jsonc`: the RPC lists, `KEEPER_ALERT_CHAT` (the operator's Telegram chat) and `TELEGRAM_BOT_USERNAME`. The cron runs every minute (`"triggers"`, `apps/worker/wrangler.jsonc:21`), one chain at a time under a KV lease (`apps/worker/src/keeper/schedule.ts:62`), with state in the `KEEPER` KV namespace (`apps/worker/wrangler.jsonc:28`).
 
 Check:
 
