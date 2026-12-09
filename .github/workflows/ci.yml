@@ -127,7 +127,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Typecheck
-        run: pnpm -r typecheck
+        run: pnpm -r --no-bail typecheck
       # Without a chain or a contracts build, the SDK's anvil and compiled-ABI tests skip here; sdk-anvil runs them.
       - name: SDK tests
         run: pnpm --filter @skate/sdk test
