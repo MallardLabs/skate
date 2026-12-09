@@ -298,7 +298,10 @@ abstract contract SkateSystem is NyseCalendar {
         // oraclePaused() (the real ones, and mocks deployed from this source) must keep answering it; older testnet
         // mocks don't have it.
         g.session = isStock(symbol);
-        (bool ok, bytes memory paused) = address(m.token).staticcall(abi.encodeWithSignature("oraclePaused()"));
+        // With a gas cap: WETH9's fallback deposits, which a staticcall can't, so the call fails having burned all
+        // the gas it was handed (Base's WETH).
+        (bool ok, bytes memory paused) =
+            address(m.token).staticcall{gas: 50_000}(abi.encodeWithSignature("oraclePaused()"));
         g.pauseProbe = isStock(symbol) && ok && paused.length == 32;
     }
 
