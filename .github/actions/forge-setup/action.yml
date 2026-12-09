@@ -27,7 +27,7 @@ runs:
         prefix="forge-build-${{ runner.os }}-$(forge --version | sed -n 's/^forge Version: //p')-"
         echo "lib=forge-lib-${{ runner.os }}-${{ hashFiles('contracts/install-deps.sh') }}" >> "$GITHUB_OUTPUT"
         echo "build-prefix=$prefix" >> "$GITHUB_OUTPUT"
-        echo "build=$prefix${{ hashFiles('contracts/foundry.toml', 'contracts/install-deps.sh', 'contracts/src/**', 'contracts/test/**', 'contracts/script/**') }}" >> "$GITHUB_OUTPUT"
+        echo "build=${prefix}${{ hashFiles('contracts/foundry.toml', 'contracts/install-deps.sh', 'contracts/src/**', 'contracts/test/**', 'contracts/script/**') }}" >> "$GITHUB_OUTPUT"
 
     - id: lib
       uses: actions/cache/restore@v6
