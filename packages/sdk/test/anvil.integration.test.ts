@@ -18,6 +18,7 @@ import {
   type Address,
   type Hex,
   type PublicClient,
+  zeroAddress,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -154,6 +155,7 @@ describe.skipIf(!reachable)("Skate on anvil", () => {
     const { timestamp } = await publicClient.getBlock();
     for (const m of d!.markets) {
       for (const feed of [m.collateral.feed, m.loan.feed]) {
+        if (feed === zeroAddress) continue; // a vault market (spUSDG) has no feed
         const [, answer] = await publicClient.readContract({ address: feed, abi: feedAbi, functionName: "latestRoundData" });
         const hash = await deployer.writeContract({ address: feed, abi: setAnswer, functionName: "setAnswer", args: [answer, timestamp] });
         await publicClient.waitForTransactionReceipt({ hash });
