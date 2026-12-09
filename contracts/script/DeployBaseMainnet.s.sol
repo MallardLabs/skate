@@ -9,7 +9,7 @@ import {BaseMainnet} from "./BaseMainnet.sol";
 /// markets and addresses). Not yet run: SkateBaseMainnetFork runs the same deploy on a fork.
 /// @dev Dry run (no transaction is sent; the B20 stock tokens need Base's precompiles):
 ///   FINAL_OWNER=<TimelockController> GUARDIAN=<address> KEEPER=<key-held address> FEE_RECIPIENT=<address> \
-///   forge script script/DeployBaseMainnet.s.sol --rpc-url https://mainnet.base.org --network base
+///   forge script script/DeployBaseMainnet.s.sol --rpc-url https://mainnet.base.org --network base --hardfork base:beryl
 /// Every role is required and none has a default. FINAL_OWNER must be a TimelockController with a delay of at least 7
 /// days: the broadcaster sets the factory up and hands it over, and the timelock accepts. Markets are set up unlisted
 /// unless LIST_NOW=true; the timelock lists them once their fees are in force (7 days), so no trade is fee-free.

@@ -42,8 +42,9 @@ interface IB20Policies {
 /// Morpho's PreLiquidationFactory, Uniswap v4's PoolManager for the price guard and UniversalRouter 2.1.1 as the
 /// route, with a real TimelockController as the owner. Nothing is sent to Base.
 /// @dev Skipped unless BASE_RPC_URL is set. The stock markets are B20 tokens, Base precompiles, so it needs
-/// `--network base`:
-///   BASE_RPC_URL=https://base-rpc.publicnode.com forge test --network base --match-contract SkateBaseMainnetFork -vv
+/// `--network base --hardfork base:beryl` (the hardfork switches the precompiles on):
+///   BASE_RPC_URL=https://base-rpc.publicnode.com \
+///   forge test --network base --hardfork base:beryl --match-contract SkateBaseMainnetFork -vv
 /// BASE_FORK_BLOCK pins another block (FORK_BLOCK by default; Foundry caches its state, so reruns read little).
 contract SkateBaseMainnetForkTest is Test, BaseMainnet {
     using MorphoBalancesLib for IMorpho;
@@ -82,7 +83,7 @@ contract SkateBaseMainnetForkTest is Test, BaseMainnet {
         }
         vm.createSelectFork(rpc, vm.envOr("BASE_FORK_BLOCK", FORK_BLOCK));
         (bool b20,) = GOOGLC.staticcall(abi.encodeWithSignature("decimals()"));
-        require(b20, "run with --network base: the stock tokens are Base's B20 precompiles");
+        require(b20, "run with --network base --hardfork base:beryl: the stock tokens are Base's B20 precompiles");
 
         address[] memory us = new address[](1);
         us[0] = address(this);
