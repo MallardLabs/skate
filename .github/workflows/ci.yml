@@ -18,7 +18,7 @@ jobs:
   contracts-build:
     name: contracts / build and sizes
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - id: forge
@@ -37,10 +37,12 @@ jobs:
           key: ${{ steps.forge.outputs.build-key }}
 
       # foundry.toml ignores solc's code-size warning (UniversalRouter, and the account only fits at 200 runs), so
-      # this is what fails a contract over 24,576 bytes deployed or 49,152 of initcode.
+      # this is what fails a contract over 24,576 bytes deployed or 49,152 of initcode: everything in src/ and lib/
+      # that the scripts deploy. Test files are left out: fixtures such as HAMovesV10's deployer carry a whole old
+      # factory's initcode and never go on chain.
       - name: Contract sizes
         working-directory: contracts
-        run: forge build --sizes
+        run: forge build --sizes --skip test
 
   contracts-test:
     name: contracts / test
