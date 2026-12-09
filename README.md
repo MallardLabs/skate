@@ -58,7 +58,7 @@ contracts/        Foundry: deploy script, mocks, end-to-end tests against the re
 packages/sdk/     @skate/sdk: deployments, Morpho math, leverage planning, Bundler3 encoding, perp cost comparison
 apps/worker/      Cloudflare Worker: GET /v1/funding (5 venues), GET /v1/yields, cron keepers (mainnet Chainlink → testnet feeds; testnet borrow rates → mainnet-like targets; the Base mirror), Telegram liquidation alerts
 apps/web/         Vite + React + TanStack Router/Query + wagmi
-docs/             perp-funding-apis.md, robinhood-chain.md, rates.md (mainnet rates the testnet aims for), base-mirror.md (Base Sepolia's copy of Base mainnet's stock markets), exit-without-skate9.md, fees.md, legal/
+docs/             perp-funding-apis.md, robinhood-chain.md, rates.md (mainnet rates the testnet aims for), base-mirror.md (Base Sepolia's copy of Base mainnet's stock markets), base-mainnet.md (skate9 accounts on Base mainnet's own Morpho markets, tried on a fork), exit-without-skate9.md, fees.md, legal/
 ```
 
 ## Run it locally
