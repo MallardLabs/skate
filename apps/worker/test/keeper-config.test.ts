@@ -1,11 +1,13 @@
 import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { AlertsSignedBody } from '../src/alerts/message';
 import type { Env } from '../src/env';
 import type { AlertsLinkRequest } from '../src/types';
 
 /** wrangler.jsonc without its comments (a // inside a string, as in a URL, stays). */
-function readJsonc(path: URL): Record<string, unknown> {
+function readJsonc(path: string): Record<string, unknown> {
   const text = readFileSync(path, 'utf8');
   let out = '';
   let inString = false;
@@ -26,7 +28,8 @@ function readJsonc(path: URL): Record<string, unknown> {
   return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
 }
 
-const config = readJsonc(new URL('../wrangler.jsonc', import.meta.url));
+// A path, not a URL: the global URL here is workers-types', which node:fs's signatures don't take.
+const config = readJsonc(join(dirname(fileURLToPath(import.meta.url)), '../wrangler.jsonc'));
 
 describe('wrangler.jsonc', () => {
   it('serves no preview URLs, which would run old versions with their old code (A:H681, B:NV-9)', () => {

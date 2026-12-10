@@ -1,0 +1,142 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # A new push to a pull request cancels its older run. On main every merge's run finishes, so main always holds a
+  # fresh contracts build that pull requests start from.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  contracts-build:
+    name: contracts / build and sizes
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - id: forge
+        uses: ./.github/actions/forge-setup
+
+      - name: forge build
+        working-directory: contracts
+        run: forge build
+      # Saved before anything can fail, so the next run starts from this build. The jobs below restore it.
+      - if: steps.forge.outputs.build-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            contracts/out
+            contracts/cache
+          key: ${{ steps.forge.outputs.build-key }}
+
+      # foundry.toml ignores solc's code-size warning (UniversalRouter, and the account only fits at 200 runs), so
+      # this is what fails a contract over 24,576 bytes deployed or 49,152 of initcode: everything in src/ and lib/
+      # that the scripts deploy. Test files are left out: fixtures such as HAMovesV10's deployer carry a whole old
+      # factory's initcode and never go on chain.
+      - name: Contract sizes
+        working-directory: contracts
+        run: forge build --sizes --skip test
+
+  contracts-test:
+    name: contracts / test
+    needs: contracts-build
+    runs-on: ubuntu-latest
+    # About a minute from the build job's cache; 30 leaves room to recompile if that cache is ever gone.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/forge-setup
+      # Fork tests skip themselves without their RPC variables, which CI doesn't set. V12GalaxyToThesisForkTest
+      # instead forks Robinhood mainnet's public RPC when it answers, so it is left out by name.
+      - name: forge test
+        working-directory: contracts
+        run: forge test -vvv --no-match-contract V12GalaxyToThesisForkTest
+
+  sdk-anvil:
+    name: sdk / anvil end-to-end
+    needs: contracts-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/forge-setup
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Start anvil
+        run: |
+          anvil --block-time 1 > "$RUNNER_TEMP/anvil.log" 2>&1 &
+          for _ in $(seq 30); do
+            cast chain-id --rpc-url http://127.0.0.1:8545 > /dev/null 2>&1 && exit 0
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/anvil.log"
+          exit 1
+      # As in the README's "Run it locally": anvil's first dev account, a public key that only exists on this chain.
+      - name: Deploy Skate to anvil
+        working-directory: contracts
+        run: >
+          forge script script/DeploySkate.s.sol --rpc-url http://127.0.0.1:8545 --broadcast
+          --private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
+      - name: Point the SDK at the local chain
+        run: pnpm --filter @skate/sdk sync-deployments --local
+
+      # The SDK tests that need the chain (anvil.integration) or the compiled contracts (v12's ABI check). They skip
+      # themselves without those, so a skip here means the setup above broke: the next step fails on one.
+      - name: SDK tests on anvil
+        working-directory: packages/sdk
+        run: >
+          pnpm exec vitest run test/anvil.integration.test.ts test/v12.test.ts
+          --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/vitest.json"
+      - name: Every test ran
+        run: |
+          node -e '
+            const r = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            console.log(`${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped, ${r.numTodoTests} todo`);
+            if (r.numTotalTests === 0 || r.numPendingTests + r.numTodoTests > 0) process.exit(1);
+          ' "$RUNNER_TEMP/vitest.json"
+
+      # --local wrote anvil's chain into the SDK's committed module: syncing without it must give back the committed
+      # file exactly, and the deploy must have changed nothing tracked (31337.json and broadcast/ are git-ignored).
+      - name: The tree is as committed
+        run: |
+          pnpm --filter @skate/sdk sync-deployments
+          git status --porcelain
+          git diff --exit-code
+          test -z "$(git status --porcelain)"
+
+  node:
+    name: node / typecheck, vitest, web build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm -r --no-bail typecheck
+      # Without a chain or a contracts build, the SDK's anvil and compiled-ABI tests skip here; sdk-anvil runs them.
+      - name: SDK tests
+        run: pnpm --filter @skate/sdk test
+      - name: Worker tests
+        run: pnpm --filter @skate/worker test
+      - name: Web tests
+        run: pnpm --filter @skate/web test
+      - name: Web build
+        run: pnpm --filter @skate/web build

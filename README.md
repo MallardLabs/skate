@@ -79,6 +79,8 @@ pnpm --filter @skate/worker dev        # funding API on :8787
 VITE_ENABLE_ANVIL=1 pnpm dev           # web on :5173
 ```
 
+CI (`.github/workflows/ci.yml`) runs on every pull request and push to main: the contracts build with a size check, `forge test` (fork tests skipped), the SDK's end-to-end tests against `DeploySkate` on anvil, typecheck and vitest in every package, and the web build.
+
 ## Deployments
 
 | | URL / address |

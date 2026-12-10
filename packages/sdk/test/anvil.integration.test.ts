@@ -18,6 +18,7 @@ import {
   type Address,
   type Hex,
   type PublicClient,
+  zeroAddress,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -154,6 +155,7 @@ describe.skipIf(!reachable)("Skate on anvil", () => {
     const { timestamp } = await publicClient.getBlock();
     for (const m of d!.markets) {
       for (const feed of [m.collateral.feed, m.loan.feed]) {
+        if (feed === zeroAddress) continue; // a vault market (spUSDG) has no feed
         const [, answer] = await publicClient.readContract({ address: feed, abi: feedAbi, functionName: "latestRoundData" });
         const hash = await deployer.writeContract({ address: feed, abi: setAnswer, functionName: "setAnswer", args: [answer, timestamp] });
         await publicClient.waitForTransactionReceipt({ hash });
@@ -283,16 +285,22 @@ describe.skipIf(!reachable)("Skate on anvil", () => {
 
     it("refuses to add leverage on a stale price but still closes", async () => {
       const setAnswer = parseAbi(["function setAnswer(int256 answer, uint256 publishedAt)"]);
-      const [, answer] = await publicClient.readContract({ address: nvda.collateral.feed, abi: feedAbi, functionName: "latestRoundData" });
-      const { timestamp } = await publicClient.getBlock();
-      await mined(await owner.writeContract({ address: nvda.collateral.feed, abi: setAnswer, functionName: "setAnswer", args: [answer, timestamp - 7_200n] }));
+      // A feed takes no round older than its last, so the price goes stale as it does on chain: a week with no update,
+      // past every age the factory's guard allows a stock market in or out of session (100 h; USDG's feed 26 h).
+      await publicClient.request({ method: "evm_increaseTime" as never, params: [7 * 24 * 3600] as never });
+      await publicClient.request({ method: "evm_mine" as never, params: [] as never });
       const snap = requirePrice(await readMarketSnapshot(publicClient, d!, nvda));
       expect(snap.priceStale).toBe(true);
       const position = await readPosition(publicClient, d!, snap, account.address);
       await expect(planIncrease({ snap, position, addCollateral: equity, targetLeverage: 3, quoter })).rejects.toBeInstanceOf(StalePriceError);
       const close = await planClose({ snap, position, receive: "collateral", quoter });
       await send(d!.bundler3, encodeMulticall(buildDeleverageBundle({ deployment: d!, market: nvda, user: account.address }, close.args)));
-      await mined(await owner.writeContract({ address: nvda.collateral.feed, abi: setAnswer, functionName: "setAnswer", args: [answer, timestamp] }));
+      // Fresh again for the tests after this one.
+      const { timestamp } = await publicClient.getBlock();
+      for (const feed of [nvda.collateral.feed, nvda.loan.feed]) {
+        const [, answer] = await publicClient.readContract({ address: feed, abi: feedAbi, functionName: "latestRoundData" });
+        await mined(await owner.writeContract({ address: feed, abi: setAnswer, functionName: "setAnswer", args: [answer, timestamp] }));
+      }
     });
 
     it("reverts once the deadline has passed, so a held-back transaction can't be mined later", async () => {
