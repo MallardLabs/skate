@@ -272,9 +272,12 @@ abstract contract SkateSystem is NyseCalendar {
     /// @notice Least USDG per chunk of a chunk order: a fill costs the keeper ~0.4M gas.
     uint128 internal constant MIN_CHUNK_USDG = 100e6;
 
+    /// @notice Everything but crypto and the yield tokens: cbBTC and WETH, and on Base mainnet cbETH, cbXRP and SOL,
+    /// which trade around the clock.
     function isStock(string memory symbol) internal pure returns (bool) {
         bytes32 s = keccak256(bytes(symbol));
-        return s != keccak256("cbBTC") && s != keccak256("WETH") && s != keccak256("LAB") && !isYield(symbol);
+        return s != keccak256("cbBTC") && s != keccak256("WETH") && s != keccak256("LAB") && s != keccak256("cbETH")
+            && s != keccak256("cbXRP") && s != keccak256("SOL") && !isYield(symbol);
     }
 
     /// @notice The price guard for `m`: an age for each feed its oracle reads (the collateral's own feed, and USDG /
@@ -295,14 +298,18 @@ abstract contract SkateSystem is NyseCalendar {
         // oraclePaused() (the real ones, and mocks deployed from this source) must keep answering it; older testnet
         // mocks don't have it.
         g.session = isStock(symbol);
-        (bool ok, bytes memory paused) = address(m.token).staticcall(abi.encodeWithSignature("oraclePaused()"));
+        // With a gas cap: WETH9's fallback deposits, which a staticcall can't, so the call fails having burned all
+        // the gas it was handed (Base's WETH).
+        (bool ok, bytes memory paused) =
+            address(m.token).staticcall{gas: 50_000}(abi.encodeWithSignature("oraclePaused()"));
         g.pauseProbe = isStock(symbol) && ok && paused.length == 32;
     }
 
     /// @notice Deploys Morpho's PreLiquidationFactory and the account factory with `owner` as admin and `keeper` as
     /// the chunk filler, lists every market in `d` at its fee and price guard with a PreLiquidation contract for gentle
     /// trims, and allows UniversalRouter and, once there is one, the vault router. Aggregator routers are added on
-    /// mainnet, where they exist. On mainnet the owner must be a contract (a timelock or multisig), never a single key.
+    /// mainnet, where they exist. On mainnet the owner must be a TimelockController with a delay of at least 7 days,
+    /// never a key or a multisig on its own (checkMainnetRoles).
     function deployAccountFactory(Deployment memory d, address owner, address feeRecipient, address keeper) internal {
         address plFactory =
             VM.deployCode("PreLiquidationFactory.sol:PreLiquidationFactory", abi.encode(address(d.morpho)));
@@ -412,6 +419,21 @@ abstract contract SkateSystem is NyseCalendar {
         }
         if (pl == address(0)) pl = IPreLiquidationFactory(plFactory).createPreLiquidation(m.id, trimParams(m.params));
         d.accountFactory.setPreLiquidation(m.params, pl);
+    }
+
+    /// @dev Outside a testnet the factory must end up with a slow owner and a fast guardian, and fees must go where
+    /// someone chose. A plain key, a key with an EIP-7702 delegation (23 bytes of code that one key still controls) or a
+    /// contract that isn't a timelock with a delay as long as a chunk order's life doesn't count.
+    function checkMainnetRoles(address finalOwner, address feeRecipient, address guardian) internal view {
+        require(feeRecipient != address(0), "FEE_RECIPIENT is required");
+        require(guardian != address(0), "GUARDIAN is required");
+        bytes memory code = finalOwner.code;
+        require(code.length > 0, "FINAL_OWNER must be a timelock");
+        require(!(code.length == 23 && bytes3(code) == 0xef0100), "FINAL_OWNER is a delegated key, not a timelock");
+        (bool ok, bytes memory ret) = finalOwner.staticcall(abi.encodeWithSignature("getMinDelay()"));
+        require(ok && ret.length == 32, "FINAL_OWNER must be a TimelockController");
+        // MAX_ORDER_LIFETIME: a constant of every factory version this script deploys.
+        require(abi.decode(ret, (uint256)) >= 7 days, "FINAL_OWNER's delay is shorter than a chunk order's life");
     }
 
     /// @notice Delists every retired market in `d` that the account factory still lists, keeping its fee.
