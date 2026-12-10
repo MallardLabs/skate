@@ -44,6 +44,7 @@ Robinhood Chain sequences first-come, first-served with no public mempool, so a 
 | AdaptiveCurveIrm | `morpho-org/morpho-blue-irm` v1.0.0 | audited, unmodified |
 | MorphoChainlinkOracleV2 (+Factory) | `morpho-org/morpho-blue-oracles` v2.0.0 | audited, unmodified |
 | Bundler3 + GeneralAdapter1 | `morpho-org/bundler3` (src unchanged since Spearbit/OZ audits) | audited, unmodified |
+| PreLiquidation (+Factory), the gentle-trim contracts | `morpho-org/pre-liquidation` (src only reformatted since Spearbit and ABDK audits) | audited, unmodified |
 | Uniswap v4 PoolManager, V4Quoter, UniversalRouter 2.1.1 | official Robinhood Chain deployments (built from `Uniswap/universal-router` 2.1.1 source on local chains) | audited, unmodified |
 | `SkateMockToken`, `SkateMockFeed`, `SkateMarketMaker` | `contracts/src/mocks` | **testnet-only mocks** (the market maker seeds the pools and arbitrages them back to the oracle, standing in for mainnet LPs and arbitrageurs) |
 
@@ -58,7 +59,7 @@ contracts/        Foundry: deploy script, mocks, end-to-end tests against the re
 packages/sdk/     @skate/sdk: deployments, Morpho math, leverage planning, Bundler3 encoding, perp cost comparison
 apps/worker/      Cloudflare Worker: GET /v1/funding (5 venues), GET /v1/yields, cron keepers (mainnet Chainlink → testnet feeds; testnet borrow rates → mainnet-like targets; the Base mirror), Telegram liquidation alerts
 apps/web/         Vite + React + TanStack Router/Query + wagmi
-docs/             perp-funding-apis.md, robinhood-chain.md, rates.md (mainnet rates the testnet aims for), base-mirror.md (Base Sepolia's copy of Base mainnet's stock markets), exit-without-skate9.md, fees.md, legal/
+docs/             perp-funding-apis.md, robinhood-chain.md, rates.md (mainnet rates the testnet aims for), base-mirror.md (Base Sepolia's copy of Base mainnet's stock markets), exit-without-skate9.md, fees.md, trust-assumptions.md, audit-scope.md (what auditors quote on), runbooks/deploy.md and runbooks/incident.md (mainnet deploy and incident response), legal/
 ```
 
 ## Run it locally
@@ -71,12 +72,17 @@ pnpm install
 anvil --block-time 1 &
 (cd contracts && forge script script/DeploySkate.s.sol --rpc-url http://127.0.0.1:8545 --broadcast \
   --private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80)
-pnpm --filter @skate/sdk sync-deployments
-pnpm --filter @skate/sdk test          # unit + anvil end-to-end
+pnpm --filter @skate/sdk sync-deployments --local   # adds the anvil chain to the SDK's module
+(cd packages/sdk && pnpm exec vitest run test/anvil.integration.test.ts test/v12.test.ts)   # anvil end-to-end
 
 pnpm --filter @skate/worker dev        # funding API on :8787
 VITE_ENABLE_ANVIL=1 pnpm dev           # web on :5173
+
+pnpm --filter @skate/sdk sync-deployments           # before committing: the module without the anvil chain
+pnpm --filter @skate/sdk test                       # unit tests, and the check that the module is as committed
 ```
+
+Without `--local` the SDK leaves the anvil chain out, so its anvil tests skip and the app can't trade on it.
 
 CI (`.github/workflows/ci.yml`) runs on every pull request and push to main: the contracts build with a size check, `forge test` (fork tests skipped), the SDK's end-to-end tests against `DeploySkate` on anvil, typecheck and vitest in every package, and the web build.
 
@@ -131,7 +137,7 @@ cast wallet import skate-deployer --interactive   # paste the key once; saved en
 # then delete DEPLOYER_PK from contracts/.env, and pass --account skate-deployer --sender 0x48b8dEC6329b6514a56BF98aC2188602D4709cF7
 ```
 
-A mainnet deploy should use a fresh key that hands ownership to the timelock in the same run.
+A mainnet deploy should use a fresh key that offers ownership to the timelock in the same run (`transferOwnership`); the timelock takes it with `acceptOwnership` once its delay has passed ([docs/runbooks/deploy.md](docs/runbooks/deploy.md), step 7).
 
 ## Deploy to Robinhood Chain Testnet
 
