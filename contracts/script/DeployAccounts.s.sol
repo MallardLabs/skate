@@ -146,21 +146,6 @@ contract DeployAccounts is Script, BaseMirror {
         require(address(f.MORPHO()) == address(d.morpho), "a factory to move from uses another Morpho");
     }
 
-    /// @dev Outside a testnet the factory must end up with a slow owner and a fast guardian, and fees must go where
-    /// someone chose. A plain key, a key with an EIP-7702 delegation (23 bytes of code that one key still controls) or a
-    /// contract that isn't a timelock with a delay as long as a chunk order's life doesn't count.
-    function checkMainnetRoles(address finalOwner, address feeRecipient, address guardian) internal view {
-        require(feeRecipient != address(0), "FEE_RECIPIENT is required");
-        require(guardian != address(0), "GUARDIAN is required");
-        bytes memory code = finalOwner.code;
-        require(code.length > 0, "FINAL_OWNER must be a timelock");
-        require(!(code.length == 23 && bytes3(code) == 0xef0100), "FINAL_OWNER is a delegated key, not a timelock");
-        (bool ok, bytes memory ret) = finalOwner.staticcall(abi.encodeWithSignature("getMinDelay()"));
-        require(ok && ret.length == 32, "FINAL_OWNER must be a TimelockController");
-        // MAX_ORDER_LIFETIME: a constant of every factory version this script deploys.
-        require(abi.decode(ret, (uint256)) >= 7 days, "FINAL_OWNER's delay is shorter than a chunk order's life");
-    }
-
     function prepend(OlderAccounts memory first, OlderAccounts[] memory rest)
         internal
         pure

@@ -163,9 +163,10 @@ contract SkateAccountMoves is SkateAccountCore {
         // owner's; only the wallet pays.
         (uint256 feeBps, bool off) = factory.moveTerms(p.to, fromId, source, owner);
         if (feeBps > p.maxFeeBps) revert FeeAboveMax(feeBps, p.maxFeeBps);
-        // Trims switched off where the position was stay off where it lands, unless the owner already holds a
-        // position there: then the choice made for that market stands.
-        if (off && !trimsOff[toId] && MORPHO.position(toId, address(this)).collateral == 0) {
+        // Trims switched off where the position was stay off where it lands, unless the account already owes there:
+        // then the choice made for that market stands. Debt, not collateral: anyone can add collateral to any
+        // position on Morpho, and a position without debt has nothing for trims to act on.
+        if (off && !trimsOff[toId] && MORPHO.position(toId, address(this)).borrowShares == 0) {
             trimsOff[toId] = true;
             emit TrimsChosen(toId, false);
         }
