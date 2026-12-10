@@ -3,6 +3,8 @@
 # Morpho Blue, AdaptiveCurveIrm and MorphoChainlinkOracleV2 are pinned to their release tags; Bundler3 to the
 # latest main commit, whose src/ is unchanged since its Spearbit + OpenZeppelin audits (Jan–Feb 2025).
 set -euo pipefail
+# lib/ is git-ignored, so a fresh clone doesn't have it.
+mkdir -p "$(dirname "$0")/lib"
 cd "$(dirname "$0")/lib"
 
 fetch() { # name url commit [submodules...]
@@ -15,7 +17,7 @@ fetch() { # name url commit [submodules...]
 }
 
 # forge-std v1.17.0, pinned by commit like the rest (a tag can move).
-fetch forge-std           https://github.com/foundry-rs/forge-std.git           151c12c8ee481b5373dd70a7a8daa69927c9926e
+fetch forge-std           https://github.com/foundry-rs/forge-std.git           f3dae6e6ee381f25eb6a246f7da9b85c91a68219
 fetch morpho-blue         https://github.com/morpho-org/morpho-blue.git         55d2d99304fb3fb930c688462ae2ccabb1d533ad
 fetch morpho-blue-irm     https://github.com/morpho-org/morpho-blue-irm.git     a7d9cce3451b4a106bfd40933ac57a785b5228f3 lib/morpho-blue lib/solmate
 fetch morpho-blue-oracles https://github.com/morpho-org/morpho-blue-oracles.git 07a9a6988b0e1b316ac2fa97ec62ad485fbd0041 lib/morpho-blue lib/openzeppelin-contracts
