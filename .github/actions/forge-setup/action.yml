@@ -1,0 +1,53 @@
+name: Foundry and the contracts build
+description: >
+  Installs forge, restores contracts/lib (or fetches it with install-deps.sh) and restores the closest contracts build,
+  so forge only recompiles what changed.
+outputs:
+  build-key:
+    description: The build cache's key for this commit's compiler inputs
+    value: ${{ steps.keys.outputs.build }}
+  build-hit:
+    description: Whether the build cache had this exact key
+    value: ${{ steps.build.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    # The forge every contributor builds with (forge --version, 2026-12-08). Bump it here; the cache keys follow.
+    - uses: foundry-rs/foundry-toolchain@v1
+      with:
+        version: v1.8.6
+        # Its cache is forge's RPC cache, for fork tests, and CI skips those.
+        cache: false
+
+    - id: keys
+      shell: bash
+      run: |
+        # lib/ is whatever install-deps.sh pins. The build depends on every compiler input, and forge's own cache
+        # (content hashes) decides what a partial match still has to recompile.
+        prefix="forge-build-${{ runner.os }}-$(forge --version | sed -n 's/^forge Version: //p')-"
+        echo "lib=forge-lib-${{ runner.os }}-${{ hashFiles('contracts/install-deps.sh') }}" >> "$GITHUB_OUTPUT"
+        echo "build-prefix=$prefix" >> "$GITHUB_OUTPUT"
+        echo "build=${prefix}${{ hashFiles('contracts/foundry.toml', 'contracts/install-deps.sh', 'contracts/src/**', 'contracts/test/**', 'contracts/script/**') }}" >> "$GITHUB_OUTPUT"
+
+    - id: lib
+      uses: actions/cache/restore@v6
+      with:
+        path: contracts/lib
+        key: ${{ steps.keys.outputs.lib }}
+    - if: steps.lib.outputs.cache-hit != 'true'
+      shell: bash
+      run: contracts/install-deps.sh
+    - if: steps.lib.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: contracts/lib
+        key: ${{ steps.keys.outputs.lib }}
+
+    - id: build
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          contracts/out
+          contracts/cache
+        key: ${{ steps.keys.outputs.build }}
+        restore-keys: ${{ steps.keys.outputs.build-prefix }}

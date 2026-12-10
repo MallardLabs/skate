@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LINK_RATE_LIMIT, REMIND_AFTER_MS, thresholdFor, THRESHOLDS, YIELD_THRESHOLDS, yieldThreshold } from '../src/alerts/config';
 import {
@@ -384,6 +386,6 @@ describe('scheduled', () => {
   });
 
   it('has one cron trigger, every minute, so the alerts never run beside the keeper', () => {
-    expect(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8')).toContain('"crons": ["* * * * *"]');
+    expect(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../wrangler.jsonc'), 'utf8')).toContain('"crons": ["* * * * *"]');
   });
 });
