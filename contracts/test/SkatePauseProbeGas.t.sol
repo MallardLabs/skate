@@ -16,6 +16,11 @@ contract Weth9Like {
         balanceOf[msg.sender] += msg.value;
         emit Deposit(msg.sender, msg.value);
     }
+
+    receive() external payable {
+        balanceOf[msg.sender] += msg.value;
+        emit Deposit(msg.sender, msg.value);
+    }
 }
 
 /// @notice The factory's `oraclePaused()` probe has a gas cap (PAUSE_PROBE_GAS). Uncapped, a collateral like Base's
