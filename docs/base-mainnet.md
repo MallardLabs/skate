@@ -170,6 +170,13 @@ Smaller points, not code changes:
 - **Monday mornings on stock markets** (see Feeds): opens wait for the first Monday round if it comes after 02:00 UTC.
 - **The SDK and the app** have no Base mainnet entry; the web app doesn't show it. A deployment file needs the `writeDeployment` fix above first.
 
+## Decided (9 Dec 2026)
+
+- **The probe's gas cap (1)** ships with the next account version: the factory's probe gets at most 100k gas (#29).
+- **Base launches with its crypto markets only:** cbBTC, WETH, cbXRP and cbETH. NVDAc and GOOGLc are set up unlisted. They list once the price guard can read the pool where they trade (2), the Friday feed stop is handled, and their Morpho markets have USDC to lend. Change 2 is decided before then, not now.
+- **The route is UniversalRouter 2.1.1** until an aggregator is allowed.
+- **The launch runs through the timelock:** the deploy sets the markets up unlisted, and one timelock batch accepts ownership and lists the launch markets 7 days later ([runbooks/deploy.md](runbooks/deploy.md), steps 6 and 7).
+
 ## Run it
 
 ```bash

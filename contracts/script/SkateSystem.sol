@@ -308,7 +308,8 @@ abstract contract SkateSystem is NyseCalendar {
     /// @notice Deploys Morpho's PreLiquidationFactory and the account factory with `owner` as admin and `keeper` as
     /// the chunk filler, lists every market in `d` at its fee and price guard with a PreLiquidation contract for gentle
     /// trims, and allows UniversalRouter and, once there is one, the vault router. Aggregator routers are added on
-    /// mainnet, where they exist. On mainnet the owner must be a contract (a timelock or multisig), never a single key.
+    /// mainnet, where they exist. On mainnet the owner must be a TimelockController with a delay of at least 7 days,
+    /// never a key or a multisig on its own (checkMainnetRoles).
     function deployAccountFactory(Deployment memory d, address owner, address feeRecipient, address keeper) internal {
         address plFactory =
             VM.deployCode("PreLiquidationFactory.sol:PreLiquidationFactory", abi.encode(address(d.morpho)));
