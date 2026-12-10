@@ -106,6 +106,10 @@ contract SkateAccountFactory is ISkateAccountFactory {
     /// shortest on every chain but the test chains (_testChain).
     uint256 public constant MAX_DELAY = 30 days;
     uint256 public constant MAINNET_MIN_DELAY = 7 days;
+    /// @notice The most gas the collateral's `oraclePaused()` probe gets: ten times what a Robinhood stock token's
+    /// answer costs. A token without the function whose fallback writes (WETH9's deposits, Base's WETH) fails the
+    /// static call by burning all the gas it is handed, so uncapped it would take nearly all of the transaction's.
+    uint256 public constant PAUSE_PROBE_GAS = 100_000;
 
     uint256 internal constant BPS = 10_000;
     uint256 internal constant WAD = 1e18;
@@ -896,8 +900,9 @@ contract SkateAccountFactory is ISkateAccountFactory {
             }
         }
         // An answer is one word: anything but false counts as paused. No answer counts as paused only on a market
-        // whose collateral must answer (pauseProbe).
-        (bool ok, bytes memory paused) = mp.collateralToken.staticcall(abi.encodeWithSignature("oraclePaused()"));
+        // whose collateral must answer (pauseProbe). The probe's gas is capped (PAUSE_PROBE_GAS).
+        (bool ok, bytes memory paused) =
+            mp.collateralToken.staticcall{gas: PAUSE_PROBE_GAS}(abi.encodeWithSignature("oraclePaused()"));
         if (ok && paused.length == 32 ? uint256(bytes32(paused)) != 0 : g.pauseProbe) revert PricePaused();
         _checkPool(mp, g);
     }
