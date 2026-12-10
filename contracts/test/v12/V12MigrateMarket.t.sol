@@ -721,7 +721,7 @@ contract V12MigrateMarketTest is V12Base {
     }
 
     /// v12 (lead's change): trims switched off on `from` don't override the owner's choice on a market where the
-    /// account already holds a position.
+    /// account already owes.
     function test_trims_offOnFromDontOverrideAPositionOnTo() public {
         address pl = _listTrimsOn(GALAXY);
         _openOn(GALAXY, 10e18, 15_000);

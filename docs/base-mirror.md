@@ -39,7 +39,7 @@ The markets the mirror copies: on each asset, Base mainnet's largest Morpho mark
 | Borrow rate | AdaptiveCurveIrm | `SkateMirrorIrm`, a rate the keeper copies from mainnet every minute |
 | Swaps | Aggregators over Aerodrome, Uniswap and market makers | `SkateMirrorRouter`, an aggregator stand-in: the account approves exactly what it sells, as it would KyberSwap's router. It fills at mainnet's aggregator prices, which the keeper copies every ten minutes: the mid (mainnet's market price, which keeps moving while the feeds are frozen), and each side's spread and cost per dollar, fitted to Velora's quotes at $10k and $100k |
 | Pools | Uniswap and Aerodrome pools | Uniswap v4 full-range pools on the official PoolManager, held at the oracle by `SkateMarketMaker`, for the account factory's pool check. Trades don't go through them |
-| skate9 | Not deployed | Account factory v9, gentle-trim contracts, the 10 bps fee, chunk fills, trims and Telegram alerts |
+| skate9 | Not deployed | Account factory v12, gentle-trim contracts, the 10 bps fee, chunk fills, trims and Telegram alerts |
 
 Notes:
 - **The mirror runs its own Morpho.** Morpho is open to any market, but only its owner can enable an IRM. AdaptiveCurveIrm can't be told a rate, and a new market's rate at target starts far from an old one's. So matching mainnet's supply and its rate at once needs `SkateMirrorIrm`, which needs a Morpho the deployer owns. It is the same audited code, at a different address from mainnet's.

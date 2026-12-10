@@ -5,12 +5,13 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IMorpho, MarketParams, Id, Position} from "../../lib/bundler3/lib/morpho-blue/src/interfaces/IMorpho.sol";
 import {IOracle} from "../../lib/bundler3/lib/morpho-blue/src/interfaces/IOracle.sol";
 
-import {SkateAccount, SignedAuthorization, PreLiquidationParams} from "../../src/SkateAccount.sol";
+import {SkateAccount, SignedAuthorization, PreLiquidationParams, Swap} from "../../src/SkateAccount.sol";
 import {SkateAccountCore} from "../../src/SkateAccountCore.sol";
 import {SkateAccountMoves} from "../../src/SkateAccountMoves.sol";
 import {SkateAccountFactory} from "../../src/SkateAccountFactory.sol";
 import {IPreLiquidationFactory} from "../SkateLeverage.t.sol";
 import {IPreLiquidate} from "../SkateAccountBase.sol";
+import {SkateBundles} from "../SkateBundles.sol";
 import {SkateAccountV5Base} from "../SkateAccountV5.t.sol";
 
 /// @dev Review of test/v9/V9Moves.t.sol: variants of the moves, successor and trim attacks that file doesn't cover.
@@ -150,8 +151,9 @@ contract V9ReviewT4Moves is SkateAccountV5Base {
 
     // A:H585 (note e): the new account already holds a position on the market with trims on. Up to v11 a move from an
     // older account with trims off switched them off for the whole position without the owner acting on the new
-    // account. Since v12 (review L-3) the choice carries over only onto an empty market, so the trims the owner has on
-    // the new account's own position stay on for the combined position.
+    // account. Since v12 (review L-3) the choice carries over only onto a market where the new account owes nothing
+    // (collateral alone doesn't count: anyone can add it, 2026-12-09 review R-01), so the trims the owner has on the new
+    // account's own position stay on for the combined position.
     function test_RV_AH585_trimsOffKeepsExistingPositionTrims() public {
         address pl = _listTrims();
         openFirst(10e18, 30_000);
@@ -159,15 +161,27 @@ contract V9ReviewT4Moves is SkateAccountV5Base {
         account().setTrims(mp(), false);
         (SkateAccountFactory next, address b) = _successorGranted();
         next.setPreLiquidation(mp(), pl);
+        next.setRouter(d.uniswap.universalRouter, true);
 
-        SkateAccount.OpenParams memory p;
-        p.market = mp();
-        p.depositCollateral = 1e18;
-        p.deadline = type(uint256).max;
+        // The new account's own position, with debt (the pool brought back in line after the first open's buy).
+        d.marketMaker.align(market(NVDA).poolIndex);
+        SkateAccount.OpenParams memory p = openArgs(
+            1e18,
+            15_000,
+            Swap({
+                target: d.uniswap.universalRouter,
+                spender: address(0),
+                prefund: true,
+                data: SkateBundles.swapCalldata(
+                    market(NVDA).poolKey, address(d.usdg), SkateBundles.Bounds(0, 0), b, vm.getBlockTimestamp()
+                )
+            })
+        );
         vm.startPrank(user);
         nvda().approve(b, type(uint256).max);
         SkateAccount(b).open(p);
         vm.stopPrank();
+        assertGt(pos(NVDA, b).borrowShares, 0, "the new account owes on the market");
         assertEq(SkateAccount(b).trimmer(_id()), pl, "the new account's own position has trims");
 
         vm.prank(user);
