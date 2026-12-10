@@ -290,28 +290,29 @@ contract SkateBaseMainnetForkTest is Test, BaseMainnet {
         assertApproxEqAbs(_ltv(c, acct), 0.667e18, 0.02e18);
     }
 
-    /* NEEDS A CHANGE */
+    /* WETH AND THE PAUSE PROBE */
 
-    /// @dev The factory probes each collateral for `oraclePaused()` with all the gas it has left. Base's WETH is WETH9,
-    /// whose fallback deposits: in a staticcall that halts and burns everything the probe was handed, 63/64 of what
-    /// the guard had. So a WETH open needs a gas limit many times its real cost, and spends it; so does every keeper
-    /// fill and checkOpen. A gas cap on the probe would fix it (SkateAccountFactory._checkGuard).
-    function test_WETH_pauseProbeBurnsGas() public {
+    /// @dev The factory probes each collateral for `oraclePaused()`. Base's WETH is WETH9, whose fallback deposits: in
+    /// a staticcall that halts and burns everything the probe was handed. Uncapped, that was 63/64 of what the guard
+    /// had, and a $10k WETH open needed a 16.05M gas limit against cbBTC's 0.85M. The probe now gets at most
+    /// PAUSE_PROBE_GAS, so WETH costs about what cbBTC does.
+    function test_WETH_pauseProbeCapped() public {
         _launch();
         uint256 btc = _leastGasToOpen(market("cbBTC"));
         uint256 eth = _leastGasToOpen(market("WETH"));
         console2.log("least gas limit for a $10k 3x open, cbBTC", btc);
         console2.log("least gas limit for a $10k 3x open, WETH", eth);
-        assertGt(eth, btc * 10);
+        assertLt(eth, btc * 2);
 
-        // checkOpen alone, handed 1M gas: on cbBTC it uses a few thousand, on WETH all of it.
+        // checkOpen alone, handed 1M gas: on WETH the probe fails at its cap and the check passes.
         uint256 g = gasleft();
         factory.checkOpen{gas: 1_000_000}(params(market("cbBTC")));
         console2.log("checkOpen gas, cbBTC", g - gasleft());
         g = gasleft();
-        try factory.checkOpen{gas: 1_000_000}(params(market("WETH"))) {} catch {}
-        console2.log("checkOpen gas, WETH", g - gasleft());
-        assertGt(g - gasleft(), 980_000);
+        factory.checkOpen{gas: 1_000_000}(params(market("WETH")));
+        uint256 used = g - gasleft();
+        console2.log("checkOpen gas, WETH", used);
+        assertLt(used, factory.PAUSE_PROBE_GAS() + 150_000);
     }
 
     /// @dev The smallest gas limit a $10k 3x open from USDC (the account created on the way) goes through with.

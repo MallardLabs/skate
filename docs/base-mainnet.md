@@ -6,8 +6,8 @@ Code: `contracts/script/BaseMainnet.sol` (the launch markets and every address, 
 
 ## Summary
 
-- **The account system works on Base unchanged, with one costly exception.** The v12 factory, account implementation and moves module deploy against Base's Morpho, Morpho's PreLiquidationFactory and Uniswap's PoolManager. Opens from USDC and from the asset, reductions, closes to the asset and to USDC, a chunk order filled by the keeper, skate9's fees and the oracle limits all behave as on Robinhood Chain, for 6-, 8- and 18-decimal collateral against 6-decimal USDC, and for two B20 stock tokens (all 14 fork tests pass).
-- **WETH opens burn gas.** The factory probes every collateral for `oraclePaused()` with all the gas it has. Base's WETH is WETH9, whose fallback deposits, which a staticcall can't, so the probe burns 63/64 of the gas it is handed. A $10k open needs a 16.05M gas limit on WETH against 0.85M on cbBTC, and spends all of it; so does every keeper fill and `checkOpen`. It is cheap at today's fees (about $0.11) but sits just under the 16.78M per-transaction cap of EIP-7825. A gas cap on the probe fixes it (Needs a change).
+- **The account system works on Base unchanged, with one costly exception, fixed in the next account version.** The v12 factory, account implementation and moves module deploy against Base's Morpho, Morpho's PreLiquidationFactory and Uniswap's PoolManager. Opens from USDC and from the asset, reductions, closes to the asset and to USDC, a chunk order filled by the keeper, skate9's fees and the oracle limits all behave as on Robinhood Chain, for 6-, 8- and 18-decimal collateral against 6-decimal USDC, and for two B20 stock tokens (all 14 fork tests pass).
+- **WETH opens burned gas.** The factory probed every collateral for `oraclePaused()` with all the gas it had. Base's WETH is WETH9, whose fallback deposits, which a static call can't, so the probe burned 63/64 of the gas it was handed. A $10k open needed a 16.05M gas limit on WETH against 0.85M on cbBTC, and spent all of it, just under the 16.78M per-transaction cap of EIP-7825. Every keeper fill and `checkOpen` paid it too. The next account version caps the probe at 100k gas (#29): a WETH open then needs 0.85M, as cbBTC does.
 - **6 of the 11 launch markets can be listed today:** cbBTC, WETH, cbXRP, cbETH, NVDAc and GOOGLc. SOL, AAPLc, METAc and SPCXc can't, because off the test chains the factory only lists a market whose price guard names a hookless Uniswap v4 pool of its collateral and USDC, and Base has none for them. deSPXA can't, because its NAV feed only answers callers Centrifuge allows, and the factory isn't one.
 - **Uniswap is not where Base's liquidity is.** Through UniversalRouter, only cbBTC (about $320k) and WETH (about $4M) trade sizeable amounts within the SDK's 1.5%. The stocks manage $1k to $5k, cbXRP about $180. Most stock depth is on Aerodrome Slipstream, which UniversalRouter can't reach. The planned aggregator (0x or KyberSwap) is needed for anything beyond small trades.
 - **The stock markets are tiny.** On the fork block NVDAc had $786 supplied and $75 borrowable, METAc $391 and $38, GOOGLc $5.5k and $589. The NVDAc test lends its own USDC first.
@@ -125,21 +125,21 @@ Coinbase's tokenized stocks are B20 tokens, Base precompiles at `0xb200…` addr
 
 ## Gas
 
-Gas used per action in the fork test at block 67,985,000. Each call was sent with a 30M gas limit.
+Gas used per action in the fork test at block 67,985,000, with the probe's gas cap (#29). Each call was sent with a 30M gas limit.
 
 | Market | Size | Open from USDC (creates the account) | Reduce | Close to the asset | Open from the asset | Close to USDC |
 |---|---|---|---|---|---|---|
 | cbBTC | $10k, 3x | 870k | 439k | 544k | 584k | 469k |
-| WETH | $10k, 3x | 28.69M | 385k | 487k | 29.04M | 369k |
-| cbXRP | $40, 2x | 787k | 415k | 522k | 531k | 396k |
+| WETH | $10k, 3x | 862k | 385k | 487k | 599k | 369k |
+| cbXRP | $40, 2x | 787k | 415k | 523k | 531k | 397k |
 | cbETH | $2k, 3x | 853k | 477k | 576k | 593k | 459k |
 | GOOGLc | $100, 3x | 825k | 423k | 494k | 534k | 375k |
 | NVDAc | $500, 2x | 825k | 423k | 494k | 533k | 405k |
 
-- **WETH opens spend most of the gas they're sent with**, because of the `oraclePaused()` probe (Needs a change 1). The smallest limit a $10k 3x WETH open goes through with is 16.05M, against 0.85M on cbBTC. Reduces and closes don't run the probe.
+- **WETH opens before the cap:** 28.69M from USDC and 29.04M from the asset, sent with 30M. The probe burned most of whatever limit they were sent with, and the smallest that went through was 16.05M. With the cap it is 0.85M, against 0.85M on cbBTC (`test_WETH_pauseProbeCapped`). Reduces and closes don't run the probe.
 - **A keeper chunk fill** on cbBTC: 578k and 597k.
-- **`checkOpen`:** 82k on cbBTC. On WETH it uses all of the 1M it is handed.
-- **The deploy:** 22.56M gas in all for the factory, the account implementation, the moves module, six guards and six trim contracts. The test runs it as one call. A real deploy sends it as several transactions.
+- **`checkOpen`:** 82k on cbBTC, 179k on WETH (the probe fails at its 100k cap). Before the cap, WETH's used all of the 1M it was handed.
+- **The deploy:** 22.62M gas in all for the factory, the account implementation, the moves module, six guards and six trim contracts. The test runs it as one call. A real deploy sends it as several transactions.
 
 ## The deploy
 
@@ -160,9 +160,9 @@ Two things to know before running it:
 
 ## Needs a change
 
-These are in `contracts/src`, which this branch doesn't touch.
+These are in `contracts/src`. The first is done (#29); the others are open.
 
-1. **Cap the gas of the `oraclePaused()` probe** (`SkateAccountFactory._checkGuard`). It forwards all the gas it has; on Base's WETH (WETH9, fallback `deposit()`) the staticcall halts and burns 63/64 of it. Measured on the fork: a $10k 3x WETH open needs a 16.05M gas limit (cbBTC: 0.85M) and spends it; `checkOpen` handed 1M uses all of it on WETH and 82k on cbBTC. Keeper fills on WETH pay it on every chunk. A fixed cap (say 30k, well above what a real `oraclePaused()` costs) leaves the probe's answers as they are: a token that answers still answers, and one that fails still counts as paused only when `pauseProbe` is set. `test_WETH_pauseProbeBurnsGas` passes today and shows the cost; it should be turned around (WETH within a few times cbBTC) once the cap is in. The deploy script's own probe now has the cap.
+1. **Cap the gas of the `oraclePaused()` probe** (`SkateAccountFactory._checkGuard`). Done in #29, for the next account version. The probe forwarded all the gas it had; on Base's WETH (WETH9, fallback `deposit()`) the static call halts and burns 63/64 of it. Now it gets at most `PAUSE_PROBE_GAS`, 100k: ten times what a Robinhood stock token's answer costs. The probe's answers are as they were: a token that answers still answers, and one that fails still counts as paused only when `pauseProbe` is set. `test_WETH_pauseProbeCapped` shows a WETH open needing what cbBTC's does. The deploy script's own probe has the same cap.
 2. **Let the price guard read the pool where the market is.** Off the test chains `setGuard` only takes a hookless Uniswap v4 pool of exactly the market's two tokens. On Base that keeps SOL, AAPLc, METAc and SPCXc off (no such pool), leaves cbETH guarded by an $80 pool anyone can push to stop opens, and has every other market guarded by a different pool from the one it trades through. Reading a Uniswap v3 or Aerodrome Slipstream pool's `slot0()` (the same first word, `sqrtPriceX96`) as well would let each market name its deepest pool: NVDAc's Slipstream pool holds $4.2M against $50k in its hookless v4 one. `test_marketsTheFactoryRefuses` shows SOL refused.
 3. **deSPXA needs Centrifuge's allowlist, not code.** Its NAV feed reverts `NotTolled(caller)` for anyone Centrifuge hasn't allowed, so every guard read from the factory reverts. The factory's address would have to be tolled (it is known before the deploy: the broadcaster's address and nonce). Its feed also reports the current block's time as `updatedAt`, so the age check can't tell a stale NAV, and its only Uniswap pool sits 1.5% over the NAV.
 
@@ -172,7 +172,7 @@ Smaller points, not code changes:
 
 ## Decided (9 Dec 2026)
 
-- **The probe's gas cap (1)** ships with the next account version: the factory's probe gets at most 100k gas (#29).
+- **The probe's gas cap (1)** ships with the next account version: the factory's probe gets at most 100k gas (#29, done).
 - **Base launches with its crypto markets only:** cbBTC, WETH, cbXRP and cbETH. NVDAc and GOOGLc are set up unlisted. They list once the price guard can read the pool where they trade (2), the Friday feed stop is handled, and their Morpho markets have USDC to lend. Change 2 is decided before then, not now.
 - **The route is UniversalRouter 2.1.1** until an aggregator is allowed.
 - **The launch runs through the timelock:** the deploy sets the markets up unlisted, and one timelock batch accepts ownership and lists the launch markets 7 days later ([runbooks/deploy.md](runbooks/deploy.md), steps 6 and 7).
