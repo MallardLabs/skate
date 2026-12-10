@@ -147,7 +147,7 @@ Every owner call is scheduled in public on the timelock and waits at least 7 day
    cast calldata "cancel(bytes32)" <operation id>    # sent to the timelock by a canceller
    ```
 
-   The owner Safe, as proposer, is a canceller. If the attacker controls the Safe, only a canceller outside it can cancel, and that has to be set up before launch (to decide).
+   The owner Safe, as proposer, is a canceller. If the attacker controls the Safe, the cancel Safe cancels: a canceller outside it, with cold keys, set up before launch ([deploy.md](deploy.md), step 1). It has the timelock's 7 days to do it.
 2. If a scheduled call threatens users, the guardian blunts it at once: delist, stop the keeper, cancel the successor.
 3. Replace the Safe's signers, if they still hold the threshold.
 4. If a call lands anyway:

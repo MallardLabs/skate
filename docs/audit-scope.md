@@ -168,7 +168,7 @@ Still open in the internal reviews, all by design or Info:
 
 ## Prior reviews
 
-All of these are **internal, AI-assisted reviews**: the team ran AI models (Claude, Gemini and Grok) with security-review skills, checklists, Semgrep and Slither. **None is an external audit.** Their reports live outside this repo and can be shared on request.
+All of these are **internal, AI-assisted reviews**: the team ran AI models (Claude, Gemini and Grok) with security-review skills, checklists, Semgrep and Slither. **None is an external audit.** Their reports live outside this repo and go to the auditors with the quote request, so a quote can leave out what they already found and fixed.
 
 | Date | Review | Code | Result |
 |---|---|---|---|
@@ -180,8 +180,9 @@ All of these are **internal, AI-assisted reviews**: the team ran AI models (Clau
 | 29 Oct 2026 | Deep review | v10 at `73df636`; contracts, SDK, web, worker | No High or Medium; 8 Low, 10 Info. Fixed in v11 |
 | 29 Oct 2026 | Final review | v11 at `52c5cb1`; contracts, and the off-chain code against v10 and v11 | 1 Medium (off chain), 5 Low, 16 Info. Of 71 earlier contract items: 48 fixed, 17 accepted, 4 open, 0 regressed |
 | 29–31 Oct 2026 | Final remediation | v11 as released (`0d62ecb`) | Every final-review item fixed or accepted. Its contract changes (a buy held to what its route kept, the vault router's pull path) were checked by that pass's own re-review, not by a new full review |
+| 9 Dec 2026 | v12 moves review | Everything in `contracts/src` since `d6a8d78` (v11's follow-up and v12), and the SDK's `movePlan.ts` | 1 Medium (R-01: anyone's 1 wei of collateral on a move's target cancelled the trims-off carry), fixed in the next account version with its PoC as a regression test. 16 hypotheses checked, none confirmed |
 
-**Not covered by any of them:** account v12, that is `SkateAccountMoves.sol`, `SkateAccountCore.sol` (split out of the account for it) and `migrateMarket`. v12 has run on both testnets since 8 Nov 2026 and was committed on 23 Nov 2026, after the last review. A separate internal review of it is under way.
+Account v12 (`SkateAccountMoves.sol`, `SkateAccountCore.sol`, split out of the account for it, and `migrateMarket`) has run on both testnets since 8 Nov 2026 and was committed on 23 Nov 2026. Only the 9 Dec review covers it, one internal pass against the eight before it.
 
 The PoCs from the 29 Oct final review are in `contracts/test/audit-poc/`.
 

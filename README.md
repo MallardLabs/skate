@@ -72,12 +72,17 @@ pnpm install
 anvil --block-time 1 &
 (cd contracts && forge script script/DeploySkate.s.sol --rpc-url http://127.0.0.1:8545 --broadcast \
   --private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80)
-pnpm --filter @skate/sdk sync-deployments
-pnpm --filter @skate/sdk test          # unit + anvil end-to-end
+pnpm --filter @skate/sdk sync-deployments --local   # adds the anvil chain to the SDK's module
+(cd packages/sdk && pnpm exec vitest run test/anvil.integration.test.ts test/v12.test.ts)   # anvil end-to-end
 
 pnpm --filter @skate/worker dev        # funding API on :8787
 VITE_ENABLE_ANVIL=1 pnpm dev           # web on :5173
+
+pnpm --filter @skate/sdk sync-deployments           # before committing: the module without the anvil chain
+pnpm --filter @skate/sdk test                       # unit tests, and the check that the module is as committed
 ```
+
+Without `--local` the SDK leaves the anvil chain out, so its anvil tests skip and the app can't trade on it.
 
 CI (`.github/workflows/ci.yml`) runs on every pull request and push to main: the contracts build with a size check, `forge test` (fork tests skipped), the SDK's end-to-end tests against `DeploySkate` on anvil, typecheck and vitest in every package, and the web build.
 

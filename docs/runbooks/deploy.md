@@ -11,21 +11,24 @@ export TIMELOCK=<the owner timelock, from step 1>
 export ZERO=0x0000000000000000000000000000000000000000000000000000000000000000
 ```
 
-## 0. Decide the roles
+## 0. The roles
 
-| Role | What the code requires | To decide |
+Decided on 9 Dec 2026. Which people sign for each Safe, and its threshold, are set when the Safes are made (step 1).
+
+| Role | What the code requires | Decided |
 |---|---|---|
-| Owner | Off the testnets, a contract that answers `getMinDelay()` with at least 7 days, not a key and not an EIP-7702 delegated key (`checkMainnetRoles`, `contracts/script/DeployAccounts.s.sol:152-162`) | A TimelockController whose proposer, canceller and executor is a Safe |
-| Guardian | Non-zero off the testnets (`DeployAccounts.s.sol:154`). It is the only role that acts at once | Who can sign within minutes: a low-threshold Safe or a hardware key, kept apart from the owner Safe |
-| Fee recipient | Non-zero off the testnets (`DeployAccounts.s.sol:153`) | A treasury Safe |
-| Keeper | A key with no code (`DeployAccounts.s.sol:59`), read from the deployment file's `keeper` | A fresh key; the worker's chunk-fill key (step 11) |
-| Deployer | Any key. It owns the factory until the timelock accepts ownership (step 7) | A fresh key, in a Foundry keystore or a hardware wallet (README, "Deployer key") |
+| Owner | Off the testnets, a contract that answers `getMinDelay()` with at least 7 days, not a key and not an EIP-7702 delegated key (`checkMainnetRoles`, `contracts/script/DeployAccounts.s.sol:152-162`) | A TimelockController with a 7-day delay and no admin. The owner Safe is its only proposer and executor. A separate cancel Safe can also cancel (step 1) |
+| Guardian | Non-zero off the testnets (`DeployAccounts.s.sol:154`). It is the only role that acts at once | A Safe of its own, with no signer key shared with the owner Safe, and a threshold its signers can meet within the hour. Its calls only take risk away, so speed matters more than a high threshold |
+| Fee recipient | Non-zero off the testnets (`DeployAccounts.s.sol:153`) | The owner Safe, which serves as the treasury. Never a key |
+| Keeper | A key with no code (`DeployAccounts.s.sol:59`), read from the deployment file's `keeper` | A fresh key, used only by the mainnet keeper worker (step 11) |
+| Deployer | Any key. It owns the factory until the timelock accepts ownership (step 7) | A fresh hardware-wallet key used for nothing else. It stays the owner for the 7 days the handover takes, so it goes offline once steps 3, 5 and 7's batch are sent |
+| Canceller | Not a factory role: the timelock's `CANCELLER_ROLE` | The owner Safe (as proposer) and a cancel Safe with cold keys. It has 7 days to cancel a call scheduled by a compromised owner Safe, so it can be slow. A hot key here could cancel everything, so it is not the guardian |
 
 Only one skate9 contract has an owner on mainnet: `SkateAccountFactory` (`owner`, :129). Each account belongs to its wallet for good. `SkateAccountMoves`, `SkateVaultRouter`, Morpho's `PreLiquidationFactory` and the PreLiquidation contracts it makes have no owner. Morpho, its oracles and IRM, Uniswap and the tokens aren't ours. The mocks and their owners exist only on testnets: every script path that deploys them refuses elsewhere (`requireTestnet`, `contracts/script/SkateSystem.sol:130`).
 
 ## 1. Safes and the timelock (Gap: no script)
 
-Create the Safes with Safe's own tools. Deploy OpenZeppelin's `TimelockController(minDelay, proposers, executors, admin)` (from the copy Bundler3 pins, `lib/bundler3/lib/openzeppelin-contracts/contracts/governance/TimelockController.sol`) with `minDelay` of at least 604800 (7 days), the owner Safe as the only proposer and executor, and `admin` zero. Proposers also get the canceller role. Nothing in the repo deploys either.
+Create the owner, guardian and cancel Safes with Safe's own tools. Deploy OpenZeppelin's `TimelockController(minDelay, proposers, executors, admin)` (from the copy Bundler3 pins, `lib/bundler3/lib/openzeppelin-contracts/contracts/governance/TimelockController.sol`) with `minDelay` 604800 (7 days) and the owner Safe as the only proposer and executor. Proposers also get the canceller role. To add the cancel Safe, pass the deployer as `admin`, then have the deployer call `grantRole(CANCELLER_ROLE, <cancel Safe>)` and `renounceRole(DEFAULT_ADMIN_ROLE, <deployer>)`. The timelock then administers itself. Nothing in the repo deploys either.
 
 Check:
 
@@ -34,6 +37,7 @@ cast call $TIMELOCK "getMinDelay()(uint256)"                                    
 cast call $TIMELOCK "hasRole(bytes32,address)(bool)" $(cast keccak "PROPOSER_ROLE") <owner Safe>   # true
 cast call $TIMELOCK "hasRole(bytes32,address)(bool)" $(cast keccak "EXECUTOR_ROLE") <owner Safe>   # true
 cast call $TIMELOCK "hasRole(bytes32,address)(bool)" $(cast keccak "CANCELLER_ROLE") <owner Safe>  # true
+cast call $TIMELOCK "hasRole(bytes32,address)(bool)" $(cast keccak "CANCELLER_ROLE") <cancel Safe> # true
 cast call $TIMELOCK "hasRole(bytes32,address)(bool)" $ZERO <deployer>                              # false: no admin
 ```
 
@@ -72,7 +76,7 @@ In one broadcast (`deployAccountFactory`, `contracts/script/SkateSystem.sol:306-
 
 Then it sets the keeper and sends the NYSE closures that haven't ended (`SkateSystem.sol:326-328`). For each market it sets the price guard, the fee (unlisted, from `LIST_LATER`) and a PreLiquidation contract for trims (`listAccountMarket`, `SkateSystem.sol:394-417`). It allows UniversalRouter (`SkateSystem.sol:332`), names the guardian and offers ownership to `FINAL_OWNER` (`DeployAccounts.s.sol:119-120`), and writes the addresses to the deployment file.
 
-The script deploys its own copy of Morpho's audited `PreLiquidationFactory`. To use an official one Morpho has deployed on that chain instead, the script needs a change (the variant that takes one is used only when replacing a version).
+The script deploys its own copy of Morpho's audited `PreLiquidationFactory`. Decided: use the official one where Morpho has deployed it, and our own copy only on a chain where it hasn't. On Base that is `0x8cd16b62E170Ee0bA83D80e1F80E6085367e2aef`, which `DeployBaseMainnet` uses ([base-mainnet.md](../base-mainnet.md)). `DeployAccounts` needs a change to take one (Gap: the variant that does is used only when replacing a version).
 
 Check:
 
@@ -144,7 +148,11 @@ and the file records `vaultRouter` and `"vaultRouterPull": true`.
 
 ## 6. List the markets once their fees are in force
 
-A market's first fee applies `FEE_DELAY` after it is set, so step 3 left every market unlisted. Seven days after step 3, while the deployer still owns the factory:
+A market's first fee applies `FEE_DELAY` after it is set, so step 3 left every market unlisted.
+
+Decided: the timelock lists them, in the same batch that accepts ownership (step 7). The owner Safe schedules that batch right after steps 3 and 5. It runs 7 days later, when the fees are in force, so launch day is 7 days after the deploy and the deployer sends nothing after step 5. Gap: no script prints the batch's calldata yet. `SkateBaseMainnetFork` builds it and runs it through a real TimelockController (`test_timelockListsOnceFeesAreInForce`).
+
+The fallback, if the batch isn't ready: seven days after step 3, while the deployer still owns the factory:
 
 ```bash
 forge script script/ListAccountMarkets.s.sol --rpc-url $ETH_RPC_URL --broadcast --account <deployer keystore> --sender <deployer>
@@ -182,7 +190,7 @@ cast call $FACTORY "owner()(address)"                       # after execute: the
 cast call $FACTORY "pendingOwner()(address)"                # after execute: 0x0
 ```
 
-Schedule it right after step 3 and execute it after steps 5 and 6, which need the deployer as owner. Until it executes, the deployer key holds every owner power at once, for at least 7 days: keep it offline, and watch for the factory's `OwnershipTransferStarted` event, since another `transferOwnership` from the deployer replaces the pending owner. If ownership was offered to the wrong address, the deployer sends `transferOwnership(<timelock>)` again before anyone accepts.
+As decided in step 6, send it as one batch with the listings: `scheduleBatch` and `executeBatch` take the same arguments with arrays, and `acceptOwnership` goes first, so the timelock owns the factory before it lists. Schedule it right after steps 3 and 5, which need the deployer as owner. Until it executes, the deployer key holds every owner power at once, for at least 7 days: keep it offline, and watch for the factory's `OwnershipTransferStarted` event, since another `transferOwnership` from the deployer replaces the pending owner. If ownership was offered to the wrong address, the deployer sends `transferOwnership(<timelock>)` again before anyone accepts.
 
 From here every owner call goes through the timelock the same way: `DATA=$(cast calldata "<function>" <args>)`, schedule, wait the delay, execute. Allow the delay plus signing time for anything the owner must do.
 
@@ -218,6 +226,11 @@ Run by anyone but the owner, it prints the `setClosures` calldata instead of sen
 
 On Base, the list doesn't cover Coinbase's feeds stopping on Friday about 20:00 UTC, four hours before the factory's weekend close: [audit-scope.md](../audit-scope.md), S-13 and T-01.
 
+Decided: Base launches with its crypto markets only (cbBTC, WETH, cbXRP, cbETH), which trade all week. NVDAc and GOOGLc are set up unlisted and list only once three things hold:
+- the price guard can read the pool where they trade (today it reads only hookless v4 pools: [base-mainnet.md](../base-mainnet.md), "Needs a change");
+- the Friday stop is handled;
+- their Morpho markets have USDC to lend (NVDAc had $75 borrowable on 9 Dec 2026).
+
 ## 10. The SDK and the web app
 
 ```bash
@@ -244,7 +257,7 @@ The worker's keeper runs on Robinhood Chain testnet and Base Sepolia only (`KEEP
 - the testnet steps off: feed copies, vault rates, the rate keeper and the Base mirror;
 - on Base, a fee bump for a stuck send (open in the last internal review).
 
-Decide whether mainnet runs in this worker, beside the testnets and under the same lease, or in its own.
+Decided: mainnet runs in its own worker. It is the same code deployed under another name, with its own keeper keys, KV namespace and signing RPC, so a testnet bug, a stuck lease or a testnet key never touches mainnet.
 
 Until then, exits work without it, anyone can run a trim through the PreLiquidation contract, and live chunk orders end at their deadline (`expireOrder`, anyone). What exists for the worker's deploy once that is done:
 
